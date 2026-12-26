@@ -26,9 +26,10 @@ import { describeOptions, FRESH } from "./sources.ts";
 import { type ExtensionInfo, install as installExtension, listExtensions, newer as newerExtension, proposalText, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
 import { localTime } from "./timers.ts";
 import { agoText, sizeText } from "./cleanup.ts";
-import { cleanDesignFile, type DesignPreset, type DesignScope, formatDesignStatus, isDesignPreset, isDesignScope, slugifyWorkspaceName } from "./design.ts";
+import { cleanDesignFile, type DesignPreset, type DesignScope, formatDesignStatus, isDesignA2UIFile, isDesignPreset, isDesignScope, slugifyWorkspaceName } from "./design.ts";
+import { type A2UIMessage, formatA2UICatalogForAgent } from "./design-a2ui.ts";
 import { isDesignExportFormat } from "./design-export.ts";
-import { copyDesignWorkspace, ensureDesignWorkspace, exportWorkspaceFrameFile, listDesignWorkspaces, moveDesignWorkspace, readDesignWorkspace, resolveWorkspaceDir, saveWorkspaceExport, syncWorkspaceFrames } from "./design-store.ts";
+import { copyDesignWorkspace, ensureDesignWorkspace, exportWorkspaceFrameFile, listDesignCatalogs, listDesignWorkspaces, moveDesignWorkspace, readDesignCatalogManifest, readDesignWorkspace, resolveWorkspaceDir, saveWorkspaceExport, syncWorkspaceFrames, writeDesignA2UI } from "./design-store.ts";
 import { cleanName, errText, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
 
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
@@ -1419,14 +1420,37 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				name: "design",
 				label: "Design pane",
 				description:
-					'Open, inspect, move, hand off, or export artboards in the interactive Design pane. Each workspace is a folder holding HTML artboards and/or reference images side by side on one infinite canvas. Workspaces live in two scopes: "session" (default — tied to this conversation at conversations/<session>/designs/<workspace>/) and "agent" (shared across all your conversations at designs/<workspace>/). Default to "session" for app, feature, prototype, and task-specific designs so they stay with the conversation that made them; use "agent" only for assets meant to be reused across sessions (brand guidelines, design systems, shared templates) or when your owner explicitly asks for an agent-wide design. Call "list" first to see both scopes and their exact folder paths. Write HTML/CSS files (using :root CSS variables for theme tokens and optional <meta name="pine-artboard" content="WxH" data-label="Name">) or images into the chosen folder, then call "open". Call "status" to read the open workspace, frames, selection, and pins. Call "export" ("pdf" or "png") to render an HTML frame into exports/. Call "move" (with toScope) to switch a workspace between "session" and "agent" scope. Call "handoff" to copy a workspace to another session or agent (omitting target during a delegated task hands it back to the calling session); to pull a design from another session or agent, ask that session with ask_conversation to call design handoff. Call "clear_pins" after applying annotations.',
+					'Open, inspect, stream A2UI surfaces, move, hand off, or export artboards in the interactive Design pane. Each workspace is a folder holding HTML artboards, A2UI v1.0 (.a2ui.jsonl) surfaces, and/or reference images side by side on one infinite canvas. Workspaces live in two scopes: "session" (default — tied to this conversation at conversations/<session>/designs/<workspace>/) and "agent" (shared across all your conversations at designs/<workspace>/). Default to "session" for app, feature, prototype, and task-specific designs; use "agent" only for reusable assets (brand kits, design systems, shared templates) or when asked. Call "list" to see both scopes and their folder paths. Call "catalogs" to list owner-installed A2UI catalogs (metadata only) and "catalog" (with catalogId or slug, and optional components filter) to inspect a catalog schema on demand. Call "a2ui" (with file ending in .a2ui.jsonl and messages as an array or JSONL string) to create or incrementally stream an A2UI surface live to open Design clients. For HTML/image frames, write files into the workspace folder and call "open". Call "status" to read the open workspace, active catalogs, frames, selection, and pins (including A2UI componentId). Call "export" ("pdf" or "png") to render a frame into exports/. Call "move" (with toScope) to switch scope, "handoff" to copy a workspace to another session or agent, and "clear_pins" after applying annotations.',
 				parameters: Type.Object({
-					action: Type.Union([Type.Literal("open"), Type.Literal("status"), Type.Literal("list"), Type.Literal("export"), Type.Literal("move"), Type.Literal("handoff"), Type.Literal("clear_pins"), Type.Literal("close")], { description: '"open", "status", "list", "export", "move", "handoff", "clear_pins", or "close"' }),
+					action: Type.Union(
+						[
+							Type.Literal("open"),
+							Type.Literal("status"),
+							Type.Literal("list"),
+							Type.Literal("catalogs"),
+							Type.Literal("catalog"),
+							Type.Literal("a2ui"),
+							Type.Literal("export"),
+							Type.Literal("move"),
+							Type.Literal("handoff"),
+							Type.Literal("clear_pins"),
+							Type.Literal("close"),
+						],
+						{ description: '"open", "status", "list", "catalogs", "catalog", "a2ui", "export", "move", "handoff", "clear_pins", or "close"' },
+					),
 					scope: Type.Optional(Type.Union([Type.Literal("session"), Type.Literal("agent")], { description: 'Workspace scope: "session" (default, this conversation only) or "agent" (shared across all conversations — only for reusable assets like branding or when asked).' })),
-					workspace: Type.Optional(Type.String({ description: 'Workspace slug or name (for "open", "export", "move", or "handoff"), e.g. "checkout-flow". Omit to use the currently open workspace.' })),
-					file: Type.Optional(Type.String({ description: 'Relative path of an HTML or image frame inside the workspace to focus/add/export, e.g. "index.html", "landscape.html", or "mood-1.png"' })),
-					files: Type.Optional(Type.Array(Type.String(), { description: 'Relative paths of multiple HTML or image frames inside the workspace to register and display side by side (for "open")' })),
+					workspace: Type.Optional(Type.String({ description: 'Workspace slug or name (for "open", "catalogs", "catalog", "a2ui", "export", "move", or "handoff"), e.g. "checkout-flow". Omit to use the currently open workspace.' })),
+					file: Type.Optional(Type.String({ description: 'Relative path of an HTML, A2UI (.a2ui.jsonl), or image frame inside the workspace to focus/add/write/export, e.g. "index.html", "screen.a2ui.jsonl", or "mood-1.png"' })),
+					files: Type.Optional(Type.Array(Type.String(), { description: 'Relative paths of multiple HTML, A2UI (.a2ui.jsonl), or image frames inside the workspace to register and display side by side (for "open")' })),
 					preset: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("desktop"), Type.Literal("tablet"), Type.Literal("mobile"), Type.Literal("flyer-a4"), Type.Literal("flyer-letter"), Type.Literal("square"), Type.Literal("story"), Type.Literal("slide")], { description: "Viewport or print format preset for the focused frame" })),
+					catalogId: Type.Optional(Type.String({ description: 'Catalog ID or slug to inspect (for "catalog")' })),
+					components: Type.Optional(Type.Array(Type.String(), { description: 'Optional component names to filter the catalog schema (for "catalog")' })),
+					messages: Type.Optional(
+						Type.Union([Type.Array(Type.Record(Type.String(), Type.Any())), Type.String()], {
+							description: 'A2UI v1.0 messages (array of message objects or JSONL string) to append or write to a .a2ui.jsonl frame (for "a2ui")',
+						}),
+					),
+					replace: Type.Optional(Type.Boolean({ description: 'When true on "a2ui", replace the existing .a2ui.jsonl file instead of appending' })),
 					format: Type.Optional(Type.Union([Type.Literal("pdf"), Type.Literal("png")], { description: 'Output format for "export": "pdf" or "png"' })),
 					scale: Type.Optional(Type.Number({ description: 'Pixel scale factor for PNG "export" (1–4, default 2)' })),
 					ids: Type.Optional(Type.Array(Type.String(), { description: 'Pin IDs to clear (for "clear_pins"); leave out to clear all pins' })),
@@ -1485,8 +1509,230 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (p.action === "status") {
 						const cur = manager.designOf(agent.id, session);
 						const activeScope: DesignScope = cur.scope === "session" ? "session" : "agent";
-						const wsDir = cur.workspace ? resolveWorkspaceDir(rootFor(activeScope), cur.workspace) : undefined;
-						return ok(formatDesignStatus(cur, wsDir));
+						const wsRoot = rootFor(activeScope);
+						const wsDir = cur.workspace ? resolveWorkspaceDir(wsRoot, cur.workspace) : undefined;
+						const ws = cur.workspace ? readDesignWorkspace(wsRoot, cur.workspace) : undefined;
+						let statusText = formatDesignStatus(cur, wsDir);
+						if (ws?.catalogs?.length) {
+							const installed = listDesignCatalogs(wsDir, agentRoot);
+							const byId = new Map(installed.map((c) => [c.catalogId, c]));
+							const catList = ws.catalogs
+								.map((id) => {
+									const info = byId.get(id);
+									return info ? `${info.title} (${info.catalogId}, slug: ${info.slug}, ${info.components.length} components)` : `${id} (not installed)`;
+								})
+								.join(", ");
+							const lines = statusText.split("\n");
+							const insertAt = lines.findIndex((l) => l.startsWith("Frames on canvas:"));
+							const wsIdx = lines.findIndex((l) => l.startsWith("Workspace:"));
+							const line = `Active catalogs: ${catList}`;
+							if (insertAt >= 0) lines.splice(insertAt + 1, 0, line);
+							else if (wsIdx >= 0) lines.splice(wsIdx + 1, 0, line);
+							else lines.push(line);
+							statusText = lines.join("\n");
+						}
+						return ok(statusText);
+					}
+					if (p.action === "catalogs") {
+						const cur = manager.designOf(agent.id, session);
+						let wsInfo: { scope: DesignScope; root: string; ws: NonNullable<ReturnType<typeof readDesignWorkspace>> } | undefined;
+						if (typeof p.workspace === "string" && p.workspace.trim()) {
+							wsInfo = resolveExisting(cur, p.workspace.trim());
+						} else if (cur.workspace) {
+							try {
+								wsInfo = resolveExisting(cur);
+							} catch {
+								wsInfo = undefined;
+							}
+						}
+						const wsDir = wsInfo ? resolveWorkspaceDir(wsInfo.root, wsInfo.ws.slug) : undefined;
+						const activeSet = new Set(wsInfo?.ws.catalogs ?? []);
+						const catalogs = listDesignCatalogs(wsDir, agentRoot);
+						if (!catalogs.length) {
+							const where = wsInfo ? `workspace "${wsInfo.ws.slug}" (${wsInfo.scope}) or agent shared catalogs` : "agent shared catalogs";
+							return ok(`No A2UI catalogs installed in ${where}. Ask your owner to import a Catalog Pack in the Design pane (Catalogs > Import catalog…).`);
+						}
+						const header = wsInfo
+							? `Installed A2UI catalogs for workspace "${wsInfo.ws.slug}" (scope: ${wsInfo.scope}):`
+							: "Installed agent-scoped A2UI catalogs (no workspace open):";
+						const lines = [
+							header,
+							...catalogs.map((c) => {
+								const active = activeSet.has(c.catalogId);
+								const names = c.components.length ? c.components.join(", ") : "(none)";
+								return `- ${c.title} (slug: ${c.slug}, catalogId: ${c.catalogId}, scope: ${c.scope}, active: ${active ? "yes" : "no"}, componentCount: ${c.components.length}): ${names}`;
+							}),
+						];
+						const installedIds = new Set(catalogs.map((c) => c.catalogId));
+						const missingActive = [...activeSet].filter((id) => !installedIds.has(id));
+						if (missingActive.length) {
+							lines.push(`Missing active catalogs (referenced by workspace but not installed): ${missingActive.join(", ")}`);
+						}
+						return ok(lines.join("\n"));
+					}
+					if (p.action === "catalog") {
+						const idOrSlug = typeof p.catalogId === "string" ? p.catalogId.trim() : "";
+						if (!idOrSlug) throw new Error('catalogId (catalog ID or slug) is required for action "catalog"');
+						const cur = manager.designOf(agent.id, session);
+						let wsDir: string | undefined;
+						if (typeof p.workspace === "string" && p.workspace.trim()) {
+							const resolved = resolveExisting(cur, p.workspace.trim());
+							wsDir = resolveWorkspaceDir(resolved.root, resolved.ws.slug);
+						} else if (cur.workspace) {
+							try {
+								const resolved = resolveExisting(cur);
+								wsDir = resolveWorkspaceDir(resolved.root, resolved.ws.slug);
+							} catch {
+								wsDir = undefined;
+							}
+						}
+						const found = readDesignCatalogManifest(wsDir, agentRoot, idOrSlug);
+						if (!found) {
+							const avail = listDesignCatalogs(wsDir, agentRoot)
+								.map((c) => `${c.slug} (${c.catalogId})`)
+								.join(", ");
+							throw new Error(`no such A2UI catalog: "${idOrSlug}"${avail ? ` (installed: ${avail})` : ""}`);
+						}
+						const filter = Array.isArray(p.components)
+							? p.components.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+							: undefined;
+						return ok(formatA2UICatalogForAgent(found.manifest, filter?.length ? filter : undefined));
+					}
+					if (p.action === "a2ui") {
+						const rawFile = typeof p.file === "string" ? p.file.trim() : "";
+						const cleanFile = cleanDesignFile(rawFile);
+						if (!cleanFile || !isDesignA2UIFile(cleanFile)) {
+							throw new Error('file must be a valid relative .a2ui.jsonl path inside the workspace (e.g. "screen.a2ui.jsonl")');
+						}
+						const replace = p.replace === true;
+						let rawMessages: A2UIMessage[] | string;
+						if (typeof p.messages === "string") {
+							if (!p.messages.trim() && !replace) {
+								throw new Error('messages is required for action "a2ui"');
+							}
+							rawMessages = p.messages;
+						} else if (Array.isArray(p.messages)) {
+							if (!p.messages.length && !replace) {
+								throw new Error('messages must be a non-empty array of A2UI messages or a JSONL string');
+							}
+							for (let i = 0; i < p.messages.length; i++) {
+								const item = p.messages[i];
+								if (!item || typeof item !== "object" || Array.isArray(item)) {
+									throw new Error(`Invalid A2UI message at index ${i}: expected a JSON object`);
+								}
+							}
+							rawMessages = p.messages as A2UIMessage[];
+						} else {
+							throw new Error('messages (array of A2UI v1.0 message objects or JSONL string) is required for action "a2ui"');
+						}
+
+						const cur = manager.designOf(agent.id, session);
+						let wsName = typeof p.workspace === "string" && p.workspace.trim() ? p.workspace.trim() : undefined;
+						let targetScope: DesignScope | undefined = requestedScope;
+
+						if (!wsName && cur.workspace) {
+							const curScope: DesignScope = cur.scope === "session" ? "session" : "agent";
+							if (!targetScope || targetScope === curScope) {
+								if (readDesignWorkspace(rootFor(curScope), cur.workspace)) {
+									wsName = cur.workspace;
+									targetScope = curScope;
+								}
+							}
+						}
+						if (!wsName) {
+							const existingSess = !targetScope || targetScope === "session" ? listDesignWorkspaces(sessionRoot, "session") : [];
+							if (existingSess.length) {
+								wsName = existingSess[0].slug;
+								targetScope = "session";
+							} else {
+								const existingAgent = !targetScope || targetScope === "agent" ? listDesignWorkspaces(agentRoot, "agent") : [];
+								if (existingAgent.length && targetScope === "agent") {
+									wsName = existingAgent[0].slug;
+								} else {
+									wsName = "design";
+									targetScope ??= "session";
+								}
+							}
+						}
+						if (!targetScope) {
+							targetScope = readDesignWorkspace(sessionRoot, wsName)
+								? "session"
+								: readDesignWorkspace(agentRoot, wsName)
+									? "agent"
+									: "session";
+						}
+
+						const designsRoot = rootFor(targetScope);
+						const preset = p.preset && isDesignPreset(p.preset) ? (p.preset as DesignPreset) : undefined;
+						const ensured = await ensureDesignWorkspace(designsRoot, wsName);
+						const written = await writeDesignA2UI(designsRoot, ensured.slug, cleanFile, rawMessages, {
+							replace,
+							...(preset ? { preset } : {}),
+						});
+
+						const allFrameFiles = written.workspace.frames.map((f) => f.file);
+						const needsStateUpdate =
+							!cur.open ||
+							cur.workspace !== written.workspace.slug ||
+							(cur.scope ?? "agent") !== targetScope ||
+							cur.activeFile !== written.frame.file ||
+							!cur.files.includes(written.frame.file) ||
+							(preset !== undefined && cur.preset !== preset);
+						if (needsStateUpdate) {
+							manager.setDesign(
+								agent.id,
+								session,
+								{
+									open: true,
+									workspace: written.workspace.slug,
+									scope: targetScope,
+									files: allFrameFiles,
+									activeFile: written.frame.file,
+									...(preset ? { preset } : {}),
+								},
+								"agent",
+							);
+						}
+
+						manager.publishDesignA2UI(agent.id, session, {
+							scope: targetScope,
+							workspace: written.workspace.slug,
+							file: written.frame.file,
+							messages: written.appended,
+							state: written.state,
+						});
+
+						manager.recordDesignTouch(live.current?.task, {
+							workspace: written.workspace.slug,
+							scope: targetScope,
+							workspaceName: written.workspace.name,
+							file: written.frame.file,
+							label: written.frame.label ?? path.posix.basename(written.frame.file),
+							frameKind: "a2ui",
+							kind: "updated",
+							at: Date.now(),
+						});
+
+						const wsDir = resolveWorkspaceDir(designsRoot, written.workspace.slug);
+						const installedCatalogs = listDesignCatalogs(wsDir, agentRoot);
+						const installedIds = new Set(installedCatalogs.map((c) => c.catalogId));
+						const installedSlugs = new Set(installedCatalogs.map((c) => c.slug));
+						const referencedIds = new Set<string>();
+						if (written.state.catalogId) referencedIds.add(written.state.catalogId);
+						for (const node of Object.values(written.state.components)) {
+							if (typeof node["@catalogId"] === "string" && node["@catalogId"].trim()) {
+								referencedIds.add(node["@catalogId"].trim());
+							}
+						}
+						const missingCatalogs = [...referencedIds].filter((id) => !installedIds.has(id) && !installedSlugs.has(id));
+						const compCount = Object.keys(written.state.components).length;
+						const verb = replace ? "Replaced" : "Appended";
+						const missingNote = missingCatalogs.length
+							? `\nWarning: referenced catalog(s) not installed: ${missingCatalogs.join(", ")}. Call design({ action: "catalogs" }) to see installed catalogs.`
+							: "";
+						return ok(
+							`${verb} ${written.appended.length} A2UI message${written.appended.length === 1 ? "" : "s"} in ${written.frame.file} (${targetScope}-scoped workspace "${written.workspace.name}" / ${written.workspace.slug}). Surface "${written.state.surfaceId || "(unnamed)"}"${written.state.catalogId ? ` (catalog: ${written.state.catalogId})` : ""}: ${compCount} component${compCount === 1 ? "" : "s"}, ${written.frame.width}×${written.frame.height}.${missingNote}`,
+						);
 					}
 					if (p.action === "close") {
 						manager.setDesign(agent.id, session, { open: false }, "agent");
@@ -1598,12 +1844,13 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 							? cleanDesignFile(p.file)
 							: cur.workspace === ws.slug && (cur.scope ?? "agent") === wsScope && cur.activeFile
 								? cur.activeFile
-								: ws.frames.find((f) => f.kind === "html")?.file;
-						if (!targetFile) throw new Error(`no HTML frame found in workspace "${ws.slug}"`);
+								: ws.frames.find((f) => f.kind === "html" || f.kind === "a2ui")?.file;
+						if (!targetFile) throw new Error(`no HTML or A2UI frame found in workspace "${ws.slug}"`);
 						const rendered = await exportWorkspaceFrameFile(designsRoot, ws.slug, targetFile, p.format, {
 							scale: typeof p.scale === "number" ? p.scale : undefined,
+							agentDesignsRoot: agentRoot,
 						});
-						if (!rendered) throw new Error(`HTML design file not found: ${targetFile}`);
+						if (!rendered) throw new Error(`design file not found: ${targetFile}`);
 						const saved = await saveWorkspaceExport(designsRoot, ws.slug, targetFile, p.format, rendered.bytes);
 						manager.recordDesignTouch(live.current?.task, {
 							workspace: ws.slug,

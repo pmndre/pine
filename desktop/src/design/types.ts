@@ -15,7 +15,7 @@ import {
 import { bytesOf } from "../api.ts";
 
 export type ToolMode = "select" | "annotate" | "preview";
-export type InspectorTab = "style" | "layers" | "tokens" | "notes";
+export type InspectorTab = "style" | "layers" | "tokens" | "catalogs" | "notes";
 export type ResizeDir = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
 export const IMAGE_NODE_ID = "__frame__";

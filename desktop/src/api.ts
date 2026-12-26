@@ -7,8 +7,19 @@ import type { SentReference } from "../../src/references.ts";
 import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
+import type { A2UICatalogInfo, A2UISurfaceState } from "../../src/design-a2ui.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
+
+export interface DesignA2UIBundle {
+	file: string;
+	etag: string;
+	source: string;
+	state?: A2UISurfaceState;
+	catalogs: Array<{ catalogId: string; slug: string; scope: DesignScope; js: string; css?: string }>;
+	themeCss?: string;
+	missingCatalogs?: string[];
+}
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -1220,8 +1231,19 @@ export const api = {
 		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/move-scope`, body),
 	updateDesignLayout: (agent: string, workspace: string, frames: DesignFrameLayout[], opts?: { session?: string; scope?: DesignScope }) =>
 		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/layout`, { workspace, frames, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
-	createDesignFrame: (agent: string, body: { workspace: string; title?: string; preset?: DesignPreset; file?: string; session?: string; scope?: DesignScope }) =>
-		post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/frame/create`, body),
+	createDesignFrame: (
+		agent: string,
+		body: {
+			workspace: string;
+			title?: string;
+			preset?: DesignPreset;
+			file?: string;
+			kind?: "html" | "a2ui";
+			catalogId?: string;
+			session?: string;
+			scope?: DesignScope;
+		},
+	) => post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/frame/create`, body),
 	writeDesignFrame: (agent: string, workspace: string, file: string, text: string, opts?: { session?: string; scope?: DesignScope }) =>
 		post<{ size: number }>(`${a(agent)}/design/frame/write`, { workspace, file, text, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
 	duplicateDesignFrame: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
@@ -1257,6 +1279,64 @@ export const api = {
 		get<{ mime: string; base64: string }>(
 			`${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
 		),
+	designCatalogs: (agent: string, opts?: { workspace?: string; scope?: DesignScope; session?: string }) =>
+		get<{ catalogs: A2UICatalogInfo[]; active: string[] }>(
+			`${a(agent)}/design/catalogs${qs({ workspace: opts?.workspace, scope: opts?.scope, session: opts?.session })}`,
+		),
+	designImportCatalog: (
+		agent: string,
+		body: {
+			workspace?: string;
+			scope?: DesignScope;
+			session?: string;
+			catalogScope?: DesignScope;
+			sourceDir?: string;
+			slug?: string;
+			files?: { manifest: string; js: string; css?: string; tokens?: string };
+		},
+	) => post<{ catalog: A2UICatalogInfo; workspace?: DesignWorkspaceInfo }>(`${a(agent)}/design/catalog/import`, body),
+	designRemoveCatalog: (
+		agent: string,
+		body: {
+			slug: string;
+			workspace?: string;
+			scope?: DesignScope;
+			session?: string;
+			catalogScope?: DesignScope;
+		},
+	) => post<{ ok: boolean; workspace?: DesignWorkspaceInfo }>(`${a(agent)}/design/catalog/remove`, body),
+	designSetWorkspaceCatalogs: (
+		agent: string,
+		workspace: string,
+		catalogs: string[],
+		opts?: { session?: string; scope?: DesignScope },
+	) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/catalogs`, {
+			workspace,
+			catalogs,
+			...(opts?.scope ? { scope: opts.scope } : {}),
+			...(opts?.session ? { session: opts.session } : {}),
+		}),
+	designA2UI: (
+		agent: string,
+		workspace: string,
+		file: string,
+		opts?: { etag?: string; scope?: DesignScope; session?: string },
+	) =>
+		get<{ unchanged: true; etag: string } | DesignA2UIBundle>(
+			`${a(agent)}/design/a2ui${qs({ workspace, file, etag: opts?.etag, scope: opts?.scope, session: opts?.session })}`,
+		),
+	designDetachA2UI: (
+		agent: string,
+		body: {
+			workspace: string;
+			file: string;
+			html: string;
+			themeCss?: string;
+			scope?: DesignScope;
+			session?: string;
+		},
+	) => post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/a2ui/detach`, body),
 	/** This app shows the browser itself: said again and again, so that the agent's browser opens no window of its own. */
 	browserEmbedded: () => post<{ ok: boolean }>("/browser/embedded"),
 	/** A command of an answer that the owner ran in the app's terminal is still running, or has ended: the conversation is told. */

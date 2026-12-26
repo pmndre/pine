@@ -13064,6 +13064,13 @@ export class Store extends Model {
 			if (t?.kind === "chat" && (p.scope === "global" || (p.agent === t.agent && (p.scope === "agent" || p.session === t.session)))) void this.refreshBoards(t);
 			return;
 		}
+		// Live A2UI surface delta streamed from the daemon to open Design panels.
+		if (e.topic === "pine/design/a2ui" && e.payload) {
+			if (typeof window !== "undefined") {
+				window.dispatchEvent(new CustomEvent("pine:design-a2ui", { detail: e.payload }));
+			}
+			return;
+		}
 		// Design pane state changed (e.g. the agent called the `design` tool to open/update artboards or clear pins).
 		if (e.topic === "pine/design") {
 			const agent = typeof p.agent === "string" ? p.agent : "";

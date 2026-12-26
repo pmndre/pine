@@ -49,6 +49,7 @@ import {
 	sanitizeDesignState,
 	type SentDesignChip,
 } from "./design.ts";
+import type { A2UIMessage, A2UISurfaceState } from "./design-a2ui.ts";
 import { copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
@@ -11238,6 +11239,29 @@ export class AgentManager {
 		this.kv.set(`design:${perm}`, next);
 		this.bus.publish("pine/design", { agent: agentId, session: key, source, state: next }, { persist: false, source: source === "agent" ? `agent:${agentId}` : "pine" });
 		return next;
+	}
+
+	/** Streams an A2UI surface delta to open Design UIs on `pine/design/a2ui`. */
+	publishDesignA2UI(
+		agentId: string,
+		session: string,
+		payload: { scope: DesignScope; workspace: string; file: string; messages: A2UIMessage[]; state?: A2UISurfaceState },
+	): void {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session);
+		this.bus.publish(
+			"pine/design/a2ui",
+			{
+				agent: agentId,
+				session: key,
+				scope: payload.scope,
+				workspace: payload.workspace,
+				file: payload.file,
+				messages: payload.messages,
+				...(payload.state ? { state: payload.state } : {}),
+			},
+			{ persist: false, source: `agent:${agentId}` },
+		);
 	}
 
 	/** Opens an existing file inside the conversation's folder (or workspace) in the owner's side-panel file viewer via `pine/file`. */

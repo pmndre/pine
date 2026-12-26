@@ -1,5 +1,6 @@
 import {
 	ArrowLeftRightIcon,
+	BlocksIcon,
 	ChevronDownIcon,
 	DownloadIcon,
 	EllipsisIcon,
@@ -68,12 +69,14 @@ export interface DesignToolbarProps {
 	saving: boolean;
 	exporting?: string;
 	pinCount: number;
+	hasActiveCatalogs?: boolean;
 	zoomReadoutRef: RefObject<HTMLSpanElement | null>;
 	onPickerOpen: () => void;
 	onOpenWorkspace: (slug: string, scope: DesignScope, firstFile?: string) => void;
 	onCloseWorkspace: () => void;
 	onCreateWorkspace: (preset: DesignPreset, scope?: DesignScope) => void;
 	onAddFrame: (preset: DesignPreset) => void;
+	onCreateA2UIFrame?: () => void;
 	onTriggerFilePicker: (target: "current" | "new", scope?: DesignScope) => void;
 	onOpenFolder: (scope?: DesignScope) => void;
 	onRenameWorkspace: () => void;
@@ -114,12 +117,14 @@ export const DesignToolbar = memo(function DesignToolbar({
 	saving,
 	exporting,
 	pinCount,
+	hasActiveCatalogs = false,
 	zoomReadoutRef,
 	onPickerOpen,
 	onOpenWorkspace,
 	onCloseWorkspace,
 	onCreateWorkspace,
 	onAddFrame,
+	onCreateA2UIFrame,
 	onTriggerFilePicker,
 	onOpenFolder,
 	onRenameWorkspace,
@@ -335,6 +340,16 @@ export const DesignToolbar = memo(function DesignToolbar({
 										{p.addLabel}
 									</DropdownMenuItem>
 								))}
+								<DropdownMenuItem
+									data-action="design-add-a2ui"
+									className="whitespace-nowrap"
+									disabled={!hasActiveCatalogs || !onCreateA2UIFrame}
+									title={hasActiveCatalogs ? undefined : "Import and enable a catalog in the Catalogs tab first"}
+									onClick={() => onCreateA2UIFrame?.()}
+								>
+									<BlocksIcon />
+									New A2UI frame
+								</DropdownMenuItem>
 								<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker("current")}>
 									<UploadIcon />
 									Load file (HTML or image)…
@@ -506,7 +521,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</Button>
 					) : null}
 
-					{activeFrame?.kind === "html" ? (
+					{activeFrame?.kind === "html" || activeFrame?.kind === "a2ui" ? (
 						<DropdownMenu>
 							<DropdownMenuTrigger
 								render={
@@ -514,7 +529,11 @@ export const DesignToolbar = memo(function DesignToolbar({
 										variant="ghost"
 										size="icon-xs"
 										data-action="design-export"
-										title={`Export ${activeFrame.label || activeFrame.file} (PDF, PNG, HTML)`}
+										title={
+											activeFrame.kind === "html"
+												? `Export ${activeFrame.label || activeFrame.file} (PDF, PNG, HTML)`
+												: `Export ${activeFrame.label || activeFrame.file} (PDF, PNG)`
+										}
 										aria-label={`Export ${activeFrame.label || activeFrame.file}`}
 										disabled={Boolean(exporting)}
 									/>
@@ -537,16 +556,18 @@ export const DesignToolbar = memo(function DesignToolbar({
 										<ImageIcon />
 										Export PNG (1×)
 									</DropdownMenuItem>
-									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onExportHtml(activeFrame.file)}>
-										<DownloadIcon />
-										Export standalone HTML
-									</DropdownMenuItem>
+									{activeFrame.kind === "html" ? (
+										<DropdownMenuItem className="whitespace-nowrap" onClick={() => onExportHtml(activeFrame.file)}>
+											<DownloadIcon />
+											Export standalone HTML
+										</DropdownMenuItem>
+									) : null}
 								</DropdownMenuGroup>
 							</DropdownMenuContent>
 						</DropdownMenu>
 					) : null}
 
-					{activeFrame ? <HoverTooltip>
+					<HoverTooltip>
 						<TooltipTrigger
 							render={
 								<Button
@@ -561,7 +582,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 							{inspectorWide ? <PanelRightIcon /> : <PanelBottomIcon />}
 						</TooltipTrigger>
 						<TooltipContent>{inspectorOpen ? "Hide Inspector" : "Show Inspector"}</TooltipContent>
-					</HoverTooltip> : null}
+					</HoverTooltip>
 					{fullscreenButton}
 					</div>
 				</>

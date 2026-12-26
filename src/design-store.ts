@@ -13,6 +13,7 @@ import {
 	cleanDesignFile,
 	cleanWorkspaceSlug,
 	DESIGN_PRESETS,
+	type DesignA2UIBundle,
 	type DesignFrameLayout,
 	type DesignPreset,
 	type DesignScope,
@@ -20,6 +21,7 @@ import {
 	type DesignWorkspaceManifest,
 	designFrameKind,
 	extractArtboardMeta,
+	isDesignA2UIFile,
 	isDesignHtmlFile,
 	isDesignImageFile,
 	nextFramePosition,
@@ -27,15 +29,35 @@ import {
 	sanitizeWorkspaceManifest,
 	slugifyWorkspaceName,
 } from "./design.ts";
-import { type DesignExportFormat, type DesignExportResult, exportFileName, renderDesignExport } from "./design-export.ts";
+import {
+	blankA2UIFrame,
+	cleanCatalogSlug,
+	DESIGN_A2UI_RE,
+	extractA2UIMeta,
+	parseA2UIJsonl,
+	parseCatalogManifest,
+	reduceA2UIMessages,
+	scopeCatalogCss,
+	serializeA2UIMessages,
+	type A2UICatalogInfo,
+	type A2UICatalogManifest,
+	type A2UIMessage,
+	type A2UISurfaceState,
+} from "./design-a2ui.ts";
+import { buildA2UIExportHtml, type DesignExportFormat, type DesignExportResult, exportFileName, renderDesignExport } from "./design-export.ts";
 import { helperArgv, INSTRUCTION_FILES, isInside, realish } from "./security.ts";
 import { expandHome } from "./util.ts";
 import { bundleDesignFile, type DesignBundle, exportStandaloneHtml, inFolder, MAX_EDIT, putInto } from "./workspace-view.ts";
 
 const MANIFEST_FILE = "workspace.json";
+export const AGENT_CATALOGS_DIR = "_catalogs";
+export const WORKSPACE_CATALOGS_DIR = "catalogs";
 const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_IMPORT_FOLDER_FILES = 500;
 const MAX_IMPORT_FOLDER_BYTES = 100 * 1024 * 1024;
+const MAX_CATALOG_BYTES = 50 * 1024 * 1024;
+const MAX_CATALOG_FILES = 100;
+const MAX_CATALOG_MANIFEST_BYTES = 2 * 1024 * 1024;
 const SKIP_FOLDER_ENTRIES = new Set([".git", "node_modules", ".DS_Store", "Thumbs.db", ".pine"]);
 /** Names that are read as instructions if copied between agents (Rule 15). */
 const INSTRUCTION_NAMES = new Set([...INSTRUCTION_FILES, ...WORKSPACE_FILES, ...SHARED_FILES, "SKILL.md"].map((n) => n.toLowerCase()));
@@ -137,7 +159,7 @@ async function safeWriteFile(dir: string, file: string, bytes: Buffer): Promise<
 /** Resolves a workspace directory strictly inside `designsRoot`, verifying it exists and is a real directory. */
 export function resolveWorkspaceDir(designsRoot: string, slug: string): string | undefined {
 	const clean = cleanWorkspaceSlug(slug);
-	if (!clean || !fs.existsSync(designsRoot)) return undefined;
+	if (!clean || clean === AGENT_CATALOGS_DIR || !fs.existsSync(designsRoot)) return undefined;
 	const base = realish(designsRoot);
 	const candidate = path.join(base, clean);
 	try {
@@ -234,6 +256,19 @@ function canvasImageSize(natural?: { width: number; height: number }): { width: 
 
 function defaultFrameDimensions(file: string, source: string | Buffer, preset?: DesignPreset): { width: number; height: number; label?: string; preset?: DesignPreset } {
 	const head = () => typeof source === "string" ? readBoundedFile(source, 64 * 1024, "prefix") : source.subarray(0, 64 * 1024);
+	if (isDesignA2UIFile(file)) {
+		const info = preset ? DESIGN_PRESETS.find((p) => p.id === preset) : undefined;
+		try {
+			const meta = extractA2UIMeta(head().toString("utf8"));
+			if (meta.width && meta.height) {
+				const matched = DESIGN_PRESETS.find((p) => p.width === meta.width && p.height === meta.height)?.id;
+				return { width: meta.width, height: meta.height, label: meta.label, preset: matched ?? preset };
+			}
+			return { width: info?.width ?? 1280, height: info?.height ?? 900, label: meta.label, preset: info?.width ? preset : undefined };
+		} catch {
+			return { width: info?.width ?? 1280, height: info?.height ?? 900, preset };
+		}
+	}
 	if (isDesignHtmlFile(file)) {
 		const info = preset ? DESIGN_PRESETS.find((p) => p.id === preset) : undefined;
 		try {
@@ -301,14 +336,14 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 		}
 		seen.add(frame.file);
 		frameMtimes[frame.file] = mtime;
-		if (frame.kind === "html" && !frame.label) {
+		if ((frame.kind === "html" || frame.kind === "a2ui") && !frame.label) {
 			const { label } = defaultFrameDimensions(frame.file, real);
 			if (label) frame.label = label;
 		}
 		kept.push(frame);
 	}
 
-	// Auto-discover any new top-level HTML files added directly (e.g. by the agent via write).
+	// Auto-discover any new top-level HTML or A2UI files added directly (e.g. by the agent via write).
 	// Folder-imported workspaces (`indexed: true`) keep `index.html` as their entry unless frames are
 	// explicitly added, and bare images are only shown as frames when explicitly added (so flyer/page
 	// `<img src="...">` assets in the same folder don't duplicate onto the canvas).
@@ -326,7 +361,15 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 		});
 		let next = nextFramePosition(kept);
 		for (const entry of entries) {
-			if (entry.name.startsWith(".") || entry.name === MANIFEST_FILE || seen.has(entry.name)) continue;
+			if (
+				entry.name.startsWith(".") ||
+				entry.name === MANIFEST_FILE ||
+				entry.name === WORKSPACE_CATALOGS_DIR ||
+				entry.name === AGENT_CATALOGS_DIR ||
+				seen.has(entry.name)
+			) {
+				continue;
+			}
 			const full = path.join(dir, entry.name);
 			let st: fs.Stats;
 			let real: string;
@@ -338,12 +381,13 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 			}
 			if (!isInside(dir, real)) continue;
 			if (st.mtimeMs > newestMtime) newestMtime = Math.round(st.mtimeMs);
-			if (!st.isFile() || !isDesignHtmlFile(entry.name)) continue;
+			if (!st.isFile() || (!isDesignHtmlFile(entry.name) && !isDesignA2UIFile(entry.name))) continue;
+			const kind = isDesignA2UIFile(entry.name) ? "a2ui" : "html";
 			frameMtimes[entry.name] = Math.round(st.mtimeMs);
 			const dims = defaultFrameDimensions(entry.name, real);
 			kept.push({
 				file: entry.name,
-				kind: "html",
+				kind,
 				...(dims.label ? { label: dims.label } : {}),
 				...next,
 				width: dims.width,
@@ -361,6 +405,7 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 		createdAt: manifest.createdAt,
 		updatedAt: newestMtime,
 		...(manifest.indexed ? { indexed: true } : {}),
+		...(manifest.catalogs?.length ? { catalogs: manifest.catalogs } : {}),
 		frames: kept,
 		frameMtimes,
 	};
@@ -377,7 +422,7 @@ export function listDesignWorkspaces(designsRoot: string, scope?: DesignScope): 
 	}
 	const out: DesignWorkspaceInfo[] = [];
 	for (const e of entries) {
-		if (e.name.startsWith(".")) continue;
+		if (e.name.startsWith(".") || e.name === AGENT_CATALOGS_DIR) continue;
 		if (!e.isDirectory()) continue;
 		const info = readDesignWorkspace(designsRoot, e.name);
 		if (info) out.push(scope ? { ...info, scope } : info);
@@ -398,7 +443,7 @@ function uniqueSlug(designsRoot: string, wanted: string): string {
 function uniqueFileName(wsDir: string, wanted: string): string {
 	const clean = path.basename(wanted).replace(/[/\\:\0]/g, "-").trim() || "frame.html";
 	if (!fs.existsSync(path.join(wsDir, clean))) return clean;
-	const ext = path.extname(clean);
+	const ext = isDesignA2UIFile(clean) ? ".a2ui.jsonl" : path.extname(clean);
 	const stem = clean.slice(0, clean.length - ext.length) || "frame";
 	for (let i = 2; i < 1000; i++) {
 		const cand = `${stem}-${i}${ext}`;
@@ -492,7 +537,7 @@ export async function syncWorkspaceFrames(
 		if (!kind) continue;
 		const existing = byFile.get(clean);
 		if (existing) {
-			if (preset && preset !== "auto" && kind === "html") {
+			if (preset && preset !== "auto" && (kind === "html" || kind === "a2ui")) {
 				const info = DESIGN_PRESETS.find((p) => p.id === preset);
 				if (info?.width && info?.height && (existing.width !== info.width || existing.height !== info.height)) {
 					existing.width = info.width;
@@ -532,6 +577,7 @@ export async function syncWorkspaceFrames(
 		createdAt: cur.createdAt,
 		updatedAt: Date.now(),
 		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
 		frames,
 	});
 }
@@ -542,7 +588,14 @@ export async function renameDesignWorkspace(designsRoot: string, slug: string, n
 	if (!cur) throw new Error(`design workspace "${slug}" not found`);
 	const trimmed = name.trim().slice(0, 120);
 	if (!trimmed) throw new Error("workspace name cannot be empty");
-	return writeManifest(designsRoot, cur.slug, { name: trimmed, createdAt: cur.createdAt, updatedAt: Date.now(), ...(cur.indexed ? { indexed: true } : {}), frames: cur.frames });
+	return writeManifest(designsRoot, cur.slug, {
+		name: trimmed,
+		createdAt: cur.createdAt,
+		updatedAt: Date.now(),
+		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
+		frames: cur.frames,
+	});
 }
 
 /** Permanently removes a design workspace folder under `designsRoot`. */
@@ -571,19 +624,28 @@ export async function updateWorkspaceLayout(designsRoot: string, slug: string, r
 	for (const f of cur.frames) {
 		if (!seen.has(f.file)) next.push(f);
 	}
-	return writeManifest(designsRoot, cur.slug, { name: cur.name, createdAt: cur.createdAt, updatedAt: Date.now(), ...(cur.indexed ? { indexed: true } : {}), frames: next });
+	return writeManifest(designsRoot, cur.slug, {
+		name: cur.name,
+		createdAt: cur.createdAt,
+		updatedAt: Date.now(),
+		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
+		frames: next,
+	});
 }
 
-/** Adds a new blank HTML frame inside an existing workspace, placed beside existing frames. */
+/** Adds a new blank HTML or A2UI frame inside an existing workspace, placed beside existing frames. */
 export async function createDesignFrame(
 	designsRoot: string,
 	slug: string,
-	opts: { title?: string; preset?: DesignPreset; file?: string } = {},
+	opts: { title?: string; preset?: DesignPreset; file?: string; kind?: "html" | "a2ui"; catalogId?: string } = {},
 ): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }> {
 	const cur = readDesignWorkspace(designsRoot, slug);
 	if (!cur) throw new Error(`design workspace "${slug}" not found`);
 	const dir = resolveWorkspaceDir(designsRoot, cur.slug)!;
-	const preset: DesignPreset = opts.preset && opts.preset !== "auto" ? opts.preset : "flyer-a4";
+	const wanted = opts.file ? cleanDesignFile(opts.file) : undefined;
+	const isA2UI = opts.kind === "a2ui" || Boolean(wanted && isDesignA2UIFile(wanted));
+	const preset: DesignPreset = opts.preset && opts.preset !== "auto" ? opts.preset : isA2UI ? "desktop" : "flyer-a4";
 	const baseName =
 		preset === "flyer-a4" || preset === "flyer-letter"
 			? "flyer"
@@ -591,7 +653,9 @@ export async function createDesignFrame(
 				? "slide"
 				: preset === "square" || preset === "story"
 					? "post"
-					: "frame";
+					: isA2UI
+						? "screen"
+						: "frame";
 	const title =
 		(opts.title ?? "").trim().slice(0, 120) ||
 		(preset === "flyer-a4" || preset === "flyer-letter"
@@ -601,22 +665,36 @@ export async function createDesignFrame(
 				: preset === "square" || preset === "story"
 					? "Untitled Post"
 					: "Untitled Frame");
-	const wanted = opts.file ? cleanDesignFile(opts.file) : undefined;
-	const file = wanted && !wanted.includes("/") && isDesignHtmlFile(wanted) && !fs.existsSync(path.join(dir, wanted))
-		? wanted
-		: uniqueFileName(dir, `${baseName}.html`);
-	const html = blankDesignHtml(title, preset);
-	await safeWriteFile(dir, file, Buffer.from(html, "utf8"));
-	const pos = nextFramePosition(cur.frames, 80);
 	const info = DESIGN_PRESETS.find((p) => p.id === preset);
+	const width = info?.width ?? 1280;
+	const height = info?.height ?? 900;
+	let file: string;
+	if (isA2UI) {
+		file =
+			wanted && !wanted.includes("/") && isDesignA2UIFile(wanted) && !fs.existsSync(path.join(dir, wanted))
+				? wanted
+				: uniqueFileName(dir, `${baseName}.a2ui.jsonl`);
+		const surfaceId = slugifyWorkspaceName(file.replace(DESIGN_A2UI_RE, ""), "main");
+		const catalogId = opts.catalogId?.trim() || cur.catalogs?.[0] || "pine-ui";
+		const content = blankA2UIFrame({ surfaceId, catalogId, label: title, width, height });
+		await safeWriteFile(dir, file, Buffer.from(content, "utf8"));
+	} else {
+		file =
+			wanted && !wanted.includes("/") && isDesignHtmlFile(wanted) && !fs.existsSync(path.join(dir, wanted))
+				? wanted
+				: uniqueFileName(dir, `${baseName}.html`);
+		const html = blankDesignHtml(title, preset);
+		await safeWriteFile(dir, file, Buffer.from(html, "utf8"));
+	}
+	const pos = nextFramePosition(cur.frames, 80);
 	const frame: DesignFrameLayout = {
 		file,
-		kind: "html",
+		kind: isA2UI ? "a2ui" : "html",
 		label: title,
 		x: pos.x,
 		y: pos.y,
-		width: info?.width ?? 1280,
-		height: info?.height ?? 900,
+		width,
+		height,
 		preset,
 	};
 	const workspace = await writeManifest(designsRoot, cur.slug, {
@@ -624,6 +702,7 @@ export async function createDesignFrame(
 		createdAt: cur.createdAt,
 		updatedAt: Date.now(),
 		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
 		frames: [...cur.frames, frame],
 	});
 	return { workspace, frame };
@@ -679,6 +758,7 @@ export async function duplicateDesignFrame(
 		createdAt: cur.createdAt,
 		updatedAt: Date.now(),
 		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
 		frames: [...cur.frames, frame],
 	});
 	return { workspace, frame };
@@ -712,6 +792,7 @@ export async function renameDesignFrame(
 		createdAt: cur.createdAt,
 		updatedAt: Date.now(),
 		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
 		frames,
 	});
 	return { workspace, file: toClean };
@@ -732,12 +813,13 @@ export async function deleteDesignFrame(designsRoot: string, slug: string, file:
 		createdAt: cur.createdAt,
 		updatedAt: Date.now(),
 		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
 		frames,
 	});
 }
 
 /**
- * Copies a single HTML or image file into `designsRoot`. If `workspace` is given and exists,
+ * Copies a single HTML, A2UI, or image file into `designsRoot`. If `workspace` is given and exists,
  * adds it as a frame in that workspace; otherwise creates a new workspace named after the file.
  */
 export async function importDesignFile(
@@ -747,7 +829,7 @@ export async function importDesignFile(
 	const rawName = path.basename(opts.name).replace(/[/\\:\0]/g, "-").trim();
 	const kind = designFrameKind(rawName);
 	if (!kind) {
-		throw new Error(`Cannot load "${rawName}": only HTML files (.html) and images (PNG, JPG, WebP, GIF, SVG, AVIF) are supported.`);
+		throw new Error(`Cannot load "${rawName}": only HTML (.html), A2UI (.a2ui.jsonl), and image files (PNG, JPG, WebP, GIF, SVG, AVIF) are supported.`);
 	}
 	if (opts.bytes.length > MAX_IMPORT_FILE_BYTES) {
 		throw new Error(`"${rawName}" is too large (${Math.round(opts.bytes.length / 1024 / 1024)} MB; max 25 MB).`);
@@ -756,7 +838,7 @@ export async function importDesignFile(
 
 	let cur = opts.workspace ? readDesignWorkspace(designsRoot, opts.workspace) : undefined;
 	if (!cur) {
-		const stem = rawName.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim() || "Imported Design";
+		const stem = rawName.replace(DESIGN_A2UI_RE, "").replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim() || "Imported Design";
 		cur = await createDesignWorkspace(designsRoot, { name: stem, blank: false });
 	}
 	const dir = resolveWorkspaceDir(designsRoot, cur.slug)!;
@@ -786,6 +868,7 @@ export async function importDesignFile(
 		createdAt: cur.createdAt,
 		updatedAt: Date.now(),
 		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
 		frames: [...cur.frames, frame],
 	});
 	return { workspace, frame };
@@ -927,16 +1010,42 @@ export function exportWorkspaceFrame(designsRoot: string, slug: string, file: st
 	return exportStandaloneHtml(dir, file);
 }
 
-/** Renders an HTML frame inside a workspace to PDF or PNG bytes using its canvas/artboard dimensions. */
+/** Renders an HTML or `.a2ui.jsonl` frame inside a workspace to PDF or PNG bytes using its canvas/artboard dimensions. */
 export async function exportWorkspaceFrameFile(
 	designsRoot: string,
 	slug: string,
 	file: string,
 	format: DesignExportFormat,
-	opts: { width?: number; height?: number; scale?: number; tmpDir?: string; signal?: AbortSignal } = {},
+	opts: { width?: number; height?: number; scale?: number; tmpDir?: string; signal?: AbortSignal; agentDesignsRoot?: string } = {},
 ): Promise<DesignExportResult | undefined> {
 	const clean = cleanDesignFile(file);
-	if (!clean || !isDesignHtmlFile(clean)) return undefined;
+	if (!clean || (!isDesignHtmlFile(clean) && !isDesignA2UIFile(clean))) return undefined;
+	if (isDesignA2UIFile(clean)) {
+		return renderDesignExport({
+			signal: opts.signal,
+			prepare() {
+				const bundle = readDesignA2UIBundle(designsRoot, slug, clean, opts.agentDesignsRoot);
+				if (!bundle || "unchanged" in bundle) return undefined;
+				let width = opts.width && Number.isFinite(opts.width) && opts.width > 0 ? opts.width : undefined;
+				let height = opts.height && Number.isFinite(opts.height) && opts.height > 0 ? opts.height : undefined;
+				if (!width || !height) {
+					const ws = readDesignWorkspace(designsRoot, slug);
+					const dims = ws?.frames.find((f) => f.file === clean);
+					width ??= dims?.width ?? bundle.state?.width ?? 1280;
+					height ??= dims?.height ?? bundle.state?.height ?? 900;
+				}
+				return {
+					html: buildA2UIExportHtml(bundle),
+					fileName: bundle.file,
+					format,
+					width,
+					height,
+					scale: opts.scale,
+					tmpDir: opts.tmpDir,
+				};
+			},
+		});
+	}
 	return renderDesignExport({
 		signal: opts.signal,
 		prepare() {
@@ -993,7 +1102,7 @@ export function resolveDesignFileTarget(
 	if (slash <= 0) return undefined;
 	const workspace = cleanWorkspaceSlug(relFromRoot.slice(0, slash));
 	const rel = cleanDesignFile(relFromRoot.slice(slash + 1));
-	if (!workspace || !rel || rel === MANIFEST_FILE) return undefined;
+	if (!workspace || workspace === AGENT_CATALOGS_DIR || !rel || rel === MANIFEST_FILE) return undefined;
 	if (rel.split("/").some((part) => part.startsWith("."))) return undefined;
 	let exists = false;
 	try {
@@ -1060,7 +1169,7 @@ export async function pruneOldDesigns(designsRoot: string, days: number, keepSlu
 	const cutoff = Date.now() - days * DAY;
 	const stale: string[] = [];
 	for (const e of entries) {
-		if (!e.isDirectory() || cleanWorkspaceSlug(e.name) !== e.name || keep.has(e.name)) continue;
+		if (!e.isDirectory() || e.name === AGENT_CATALOGS_DIR || cleanWorkspaceSlug(e.name) !== e.name || keep.has(e.name)) continue;
 		const full = path.join(base, e.name);
 		let st: fs.Stats;
 		try {
@@ -1162,6 +1271,7 @@ export async function copyDesignWorkspace(
 			createdAt: now,
 			updatedAt: now,
 			...(srcInfo.indexed ? { indexed: true } : {}),
+			...(srcInfo.catalogs?.length ? { catalogs: srcInfo.catalogs } : {}),
 			frames: keptFrames,
 		});
 		return opts.destScope ? { ...written, scope: opts.destScope } : written;
@@ -1192,4 +1302,721 @@ export async function moveDesignWorkspace(
 	});
 	await deleteDesignWorkspace(sourceRoot, sourceSlug);
 	return copied;
+}
+
+// ---- A2UI Frames & Catalog Packs ---------------------------------------------------------------
+
+/**
+ * Appends or replaces A2UI v1.0 JSONL messages in `<workspace>/<file>`, updating `workspace.json`
+ * atomically via sandboxed file helpers (`putInto` / `helperArgv`).
+ */
+export async function writeDesignA2UI(
+	designsRoot: string,
+	slug: string,
+	file: string,
+	messages: ReadonlyArray<A2UIMessage> | string,
+	opts: { replace?: boolean; preset?: DesignPreset } = {},
+): Promise<{
+	workspace: DesignWorkspaceInfo;
+	frame: DesignFrameLayout;
+	state: A2UISurfaceState;
+	appended: A2UIMessage[];
+}> {
+	const cur = readDesignWorkspace(designsRoot, slug);
+	if (!cur) throw new Error(`design workspace "${slug}" not found`);
+	const dir = resolveWorkspaceDir(designsRoot, cur.slug)!;
+	const clean = cleanDesignFile(file);
+	if (!clean || !isDesignA2UIFile(clean)) {
+		throw new Error(`invalid A2UI frame path (must end with .a2ui.jsonl): ${file}`);
+	}
+	const topSegment = clean.split("/")[0];
+	if (topSegment === WORKSPACE_CATALOGS_DIR || topSegment === AGENT_CATALOGS_DIR) {
+		throw new Error(`cannot write A2UI frame inside reserved "${topSegment}" folder`);
+	}
+
+	const rawText = typeof messages === "string" ? messages : serializeA2UIMessages(messages);
+	const parsed = parseA2UIJsonl(rawText);
+	if (parsed.errors.length > 0) {
+		const first = parsed.errors[0];
+		throw new Error(`Invalid A2UI message on line ${first.line}: ${first.message}`);
+	}
+	const appended = parsed.messages;
+
+	let existingMessages: A2UIMessage[] = [];
+	const target = path.join(dir, clean);
+	if (!opts.replace && fs.existsSync(target)) {
+		const real = realish(target);
+		if (!isInside(dir, real)) throw new Error("file lies outside the design workspace");
+		if (fs.lstatSync(real).isFile()) {
+			const prev = readBoundedFile(real, MAX_EDIT).toString("utf8");
+			existingMessages = parseA2UIJsonl(prev).messages;
+		}
+	}
+
+	const combined = opts.replace ? appended : [...existingMessages, ...appended];
+	const serialized = serializeA2UIMessages(combined);
+	const bytes = Buffer.from(serialized, "utf8");
+	if (bytes.length > MAX_EDIT) {
+		throw new Error(`A2UI frame is too large (${bytes.length} bytes, max ${MAX_EDIT})`);
+	}
+
+	await safeWriteFile(dir, clean, bytes);
+	const state = reduceA2UIMessages(combined);
+
+	const existingFrame = cur.frames.find((f) => f.file === clean);
+	const meta = extractA2UIMeta(serialized);
+	let frames = [...cur.frames];
+	let frame: DesignFrameLayout;
+	if (existingFrame) {
+		frame = {
+			...existingFrame,
+			kind: "a2ui",
+			...(meta.label && (!existingFrame.label || opts.replace) ? { label: meta.label } : {}),
+			...(opts.replace && meta.width ? { width: Math.max(80, Math.min(8000, Math.round(meta.width))) } : {}),
+			...(opts.replace && meta.height ? { height: Math.max(80, Math.min(8000, Math.round(meta.height))) } : {}),
+		};
+		frames = frames.map((f) => (f.file === clean ? frame : f));
+	} else {
+		const pos = nextFramePosition(cur.frames, 80);
+		const dims = defaultFrameDimensions(clean, bytes, opts.preset);
+		frame = {
+			file: clean,
+			kind: "a2ui",
+			...(dims.label ? { label: dims.label } : {}),
+			x: pos.x,
+			y: pos.y,
+			width: dims.width,
+			height: dims.height,
+			...(dims.preset ? { preset: dims.preset } : {}),
+		};
+		frames.push(frame);
+	}
+
+	const workspace = await writeManifest(designsRoot, cur.slug, {
+		name: cur.name,
+		createdAt: cur.createdAt,
+		updatedAt: Date.now(),
+		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
+		frames,
+	});
+	return { workspace, frame, state, appended };
+}
+
+/**
+ * Detaches a rendered A2UI frame into a sibling `<stem>.html` frame (and writes `theme.css` when
+ * provided and missing), placing the new HTML frame next to the source A2UI frame.
+ */
+export async function detachDesignA2UIFrame(
+	designsRoot: string,
+	slug: string,
+	file: string,
+	html: string,
+	themeCss?: string,
+): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }> {
+	const cur = readDesignWorkspace(designsRoot, slug);
+	if (!cur) throw new Error(`design workspace "${slug}" not found`);
+	const dir = resolveWorkspaceDir(designsRoot, cur.slug)!;
+	const clean = cleanDesignFile(file);
+	if (!clean || !isDesignA2UIFile(clean)) {
+		throw new Error(`expected an .a2ui.jsonl frame path: ${file}`);
+	}
+	if (typeof html !== "string" || !html.trim()) throw new Error("html content required");
+	const htmlBytes = Buffer.from(html, "utf8");
+	if (htmlBytes.length > MAX_EDIT) {
+		throw new Error(`detached HTML is too large (${htmlBytes.length} bytes, max ${MAX_EDIT})`);
+	}
+
+	const relDir = path.posix.dirname(clean);
+	const stem = path.posix.basename(clean).replace(DESIGN_A2UI_RE, "") || "frame";
+	const targetDir = relDir === "." ? dir : path.join(dir, relDir);
+	if (!isInside(dir, realish(targetDir))) throw new Error("frame lies outside the design workspace");
+	const htmlName = uniqueFileName(targetDir, `${stem}.html`);
+	const htmlRel = relDir === "." ? htmlName : `${relDir}/${htmlName}`;
+
+	if (typeof themeCss === "string" && themeCss.trim()) {
+		const themeBytes = Buffer.from(themeCss, "utf8");
+		if (themeBytes.length > MAX_EDIT) {
+			throw new Error(`theme.css is too large (${themeBytes.length} bytes, max ${MAX_EDIT})`);
+		}
+		const themePath = path.join(dir, "theme.css");
+		if (!fs.existsSync(themePath)) {
+			await safeWriteFile(dir, "theme.css", themeBytes);
+		}
+	}
+
+	await safeWriteFile(dir, htmlRel, htmlBytes);
+
+	const sourceFrame = cur.frames.find((f) => f.file === clean);
+	const pos = sourceFrame
+		? { x: Math.round(sourceFrame.x + sourceFrame.width + 80), y: sourceFrame.y }
+		: nextFramePosition(cur.frames, 80);
+	const dims = sourceFrame
+		? { width: sourceFrame.width, height: sourceFrame.height, preset: sourceFrame.preset }
+		: defaultFrameDimensions(htmlRel, htmlBytes);
+	const frame: DesignFrameLayout = {
+		file: htmlRel,
+		kind: "html",
+		...(sourceFrame?.label ? { label: `${sourceFrame.label} (HTML)` } : {}),
+		x: pos.x,
+		y: pos.y,
+		width: dims.width,
+		height: dims.height,
+		...(dims.preset ? { preset: dims.preset } : {}),
+	};
+
+	const workspace = await writeManifest(designsRoot, cur.slug, {
+		name: cur.name,
+		createdAt: cur.createdAt,
+		updatedAt: Date.now(),
+		...(cur.indexed ? { indexed: true } : {}),
+		...(cur.catalogs?.length ? { catalogs: cur.catalogs } : {}),
+		frames: [...cur.frames, frame],
+	});
+	return { workspace, frame };
+}
+
+interface ResolvedCatalogEntry {
+	info: A2UICatalogInfo;
+	manifest: A2UICatalogManifest;
+	dir: string;
+}
+
+function readCatalogEntry(catalogsDir: string, slug: string, scope: DesignScope): ResolvedCatalogEntry | undefined {
+	const clean = cleanCatalogSlug(slug);
+	if (!clean || !fs.existsSync(catalogsDir)) return undefined;
+	const base = realish(catalogsDir);
+	const candidate = path.join(base, clean);
+	let dirStat: fs.Stats;
+	try {
+		dirStat = fs.lstatSync(candidate);
+	} catch {
+		return undefined;
+	}
+	if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return undefined;
+	const dir = realish(candidate);
+	if (!isInside(base, dir) || dir === base) return undefined;
+
+	const manifestPath = path.join(dir, "catalog.json");
+	const jsPath = path.join(dir, "catalog.js");
+	let manifest: A2UICatalogManifest;
+	let updatedAt = Math.round(dirStat.mtimeMs);
+	try {
+		const mStat = fs.lstatSync(manifestPath);
+		const jStat = fs.lstatSync(jsPath);
+		if (!mStat.isFile() || mStat.isSymbolicLink() || !jStat.isFile() || jStat.isSymbolicLink() || jStat.size <= 0) {
+			return undefined;
+		}
+		updatedAt = Math.max(updatedAt, Math.round(mStat.mtimeMs), Math.round(jStat.mtimeMs));
+		const raw = readBoundedFile(manifestPath, MAX_CATALOG_MANIFEST_BYTES).toString("utf8");
+		manifest = parseCatalogManifest(raw);
+	} catch {
+		return undefined;
+	}
+
+	let hasCss = false;
+	const cssPath = path.join(dir, "catalog.css");
+	try {
+		const st = fs.lstatSync(cssPath);
+		if (st.isFile() && !st.isSymbolicLink()) {
+			hasCss = true;
+			updatedAt = Math.max(updatedAt, Math.round(st.mtimeMs));
+		}
+	} catch {
+		hasCss = false;
+	}
+
+	let hasTokens = false;
+	const tokensPath = path.join(dir, "tokens.json");
+	try {
+		const st = fs.lstatSync(tokensPath);
+		if (st.isFile() && !st.isSymbolicLink()) {
+			hasTokens = true;
+			updatedAt = Math.max(updatedAt, Math.round(st.mtimeMs));
+		}
+	} catch {
+		hasTokens = false;
+	}
+
+	const info: A2UICatalogInfo = {
+		slug: clean,
+		catalogId: manifest.catalogId,
+		title: manifest.title || manifest.catalogId,
+		...(manifest.description ? { description: manifest.description } : {}),
+		scope,
+		components: Object.keys(manifest.components),
+		hasCss,
+		hasTokens,
+		updatedAt,
+	};
+	return { info, manifest, dir };
+}
+
+function listCatalogEntriesInDir(catalogsDir: string, scope: DesignScope): ResolvedCatalogEntry[] {
+	if (!fs.existsSync(catalogsDir)) return [];
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(catalogsDir, { withFileTypes: true });
+	} catch {
+		return [];
+	}
+	const out: ResolvedCatalogEntry[] = [];
+	for (const e of entries) {
+		if (e.name.startsWith(".") || !e.isDirectory()) continue;
+		const resolved = readCatalogEntry(catalogsDir, e.name, scope);
+		if (resolved) out.push(resolved);
+	}
+	return out.sort((a, b) => a.info.title.localeCompare(b.info.title) || a.info.slug.localeCompare(b.info.slug));
+}
+
+function collectCatalogEntries(workspaceDir: string | undefined, agentDesignsRoot: string | undefined): ResolvedCatalogEntry[] {
+	const out: ResolvedCatalogEntry[] = [];
+	if (workspaceDir) {
+		out.push(...listCatalogEntriesInDir(path.join(workspaceDir, WORKSPACE_CATALOGS_DIR), "session"));
+	}
+	if (agentDesignsRoot) {
+		out.push(...listCatalogEntriesInDir(path.join(agentDesignsRoot, AGENT_CATALOGS_DIR), "agent"));
+	}
+	return out;
+}
+
+function findCatalogEntry(
+	workspaceDir: string | undefined,
+	agentDesignsRoot: string | undefined,
+	idOrSlug: string,
+): ResolvedCatalogEntry | undefined {
+	const needle = typeof idOrSlug === "string" ? idOrSlug.trim() : "";
+	if (!needle) return undefined;
+	const entries = collectCatalogEntries(workspaceDir, agentDesignsRoot);
+	return (
+		entries.find((e) => e.info.catalogId === needle) ??
+		entries.find((e) => e.info.slug === needle)
+	);
+}
+
+/** Lists available A2UI catalog packs across workspace (`session`) and agent (`agent`) scopes. */
+export function listDesignCatalogs(workspaceDir?: string, agentDesignsRoot?: string): A2UICatalogInfo[] {
+	return collectCatalogEntries(workspaceDir, agentDesignsRoot).map((e) => e.info);
+}
+
+/** Reads one catalog pack's metadata and parsed `catalog.json` manifest (preferring workspace over agent scope). */
+export function readDesignCatalogManifest(
+	workspaceDir: string | undefined,
+	agentDesignsRoot: string | undefined,
+	idOrSlug: string,
+): { info: A2UICatalogInfo; manifest: A2UICatalogManifest } | undefined {
+	const entry = findCatalogEntry(workspaceDir, agentDesignsRoot, idOrSlug);
+	if (!entry) return undefined;
+	return { info: entry.info, manifest: entry.manifest };
+}
+
+/** Reads a full catalog pack (`manifest`, `js`, optional `css` and `tokens`). */
+export function readDesignCatalogPack(
+	workspaceDir: string | undefined,
+	agentDesignsRoot: string | undefined,
+	idOrSlug: string,
+): { info: A2UICatalogInfo; manifest: A2UICatalogManifest; js: string; css?: string; tokens?: string } | undefined {
+	const entry = findCatalogEntry(workspaceDir, agentDesignsRoot, idOrSlug);
+	if (!entry) return undefined;
+	try {
+		const js = readBoundedFile(path.join(entry.dir, "catalog.js"), MAX_CATALOG_BYTES).toString("utf8");
+		if (!js.trim()) return undefined;
+		const css = entry.info.hasCss
+			? readBoundedFile(path.join(entry.dir, "catalog.css"), MAX_CATALOG_BYTES).toString("utf8")
+			: undefined;
+		const tokens = entry.info.hasTokens
+			? readBoundedFile(path.join(entry.dir, "tokens.json"), MAX_CATALOG_BYTES).toString("utf8")
+			: undefined;
+		return {
+			info: entry.info,
+			manifest: entry.manifest,
+			js,
+			...(css !== undefined ? { css } : {}),
+			...(tokens !== undefined ? { tokens } : {}),
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+function deriveCatalogSlug(preferred: string | undefined, fallbackFolder: string | undefined, catalogId: string): string {
+	if (preferred !== undefined) {
+		const clean = cleanCatalogSlug(preferred);
+		if (!clean) {
+			throw new Error(`Invalid catalog slug "${preferred}": use lowercase letters, digits, "-" or "_" (max 64 chars).`);
+		}
+		return clean;
+	}
+	if (fallbackFolder) {
+		const fromFolder = cleanCatalogSlug(fallbackFolder.toLowerCase());
+		if (fromFolder) return fromFolder;
+	}
+	return cleanCatalogSlug(slugifyWorkspaceName(catalogId, "catalog")) ?? "catalog";
+}
+
+async function writeCatalogPack(
+	catalogsParentDir: string,
+	scope: DesignScope,
+	targetSlug: string,
+	pack: { manifestBytes: Buffer; jsBytes: Buffer; cssBytes?: Buffer; tokensBytes?: Buffer },
+): Promise<A2UICatalogInfo> {
+	fs.mkdirSync(catalogsParentDir, { recursive: true });
+	const base = realish(catalogsParentDir);
+	const destDir = path.join(base, targetSlug);
+	if (!isInside(base, destDir) || destDir === base) {
+		throw new Error("invalid catalog destination path");
+	}
+	let existed = false;
+	try {
+		const st = fs.lstatSync(destDir);
+		if (!st.isDirectory() || st.isSymbolicLink()) {
+			throw new Error(`catalog path "${targetSlug}" is not a regular folder`);
+		}
+		if (realish(destDir) !== destDir) throw new Error("catalog path escapes its parent folder");
+		existed = true;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+		fs.mkdirSync(destDir);
+	}
+
+	try {
+		await safeWriteFile(destDir, "catalog.json", pack.manifestBytes);
+		await safeWriteFile(destDir, "catalog.js", pack.jsBytes);
+		if (pack.cssBytes) {
+			await safeWriteFile(destDir, "catalog.css", pack.cssBytes);
+		} else if (existed && fs.existsSync(path.join(destDir, "catalog.css"))) {
+			await removeFrameEntry(destDir, resolveFrameEntry(destDir, "catalog.css"));
+		}
+		if (pack.tokensBytes) {
+			await safeWriteFile(destDir, "tokens.json", pack.tokensBytes);
+		} else if (existed && fs.existsSync(path.join(destDir, "tokens.json"))) {
+			await removeFrameEntry(destDir, resolveFrameEntry(destDir, "tokens.json"));
+		}
+	} catch (e) {
+		if (!existed) await removeAll(base, [destDir]).catch(() => undefined);
+		throw e;
+	}
+
+	const entry = readCatalogEntry(base, targetSlug, scope);
+	if (!entry) throw new Error(`imported catalog "${targetSlug}" could not be read back`);
+	return entry.info;
+}
+
+/**
+ * Owner-only bounded import of a local Catalog Pack folder (`catalog.json`, `catalog.js`, optional
+ * `catalog.css` and `tokens.json`) into `catalogsParentDir/<slug>/` via `putInto` / `helperArgv`.
+ */
+export async function importDesignCatalogFolder(
+	catalogsParentDir: string,
+	scope: DesignScope,
+	sourceDir: string,
+	slug?: string,
+): Promise<A2UICatalogInfo> {
+	if (!sourceDir || typeof sourceDir !== "string" || sourceDir.includes("\0")) {
+		throw new Error("A catalog folder path is required.");
+	}
+	const srcReal = realish(expandHome(sourceDir.trim()));
+	let srcStat: fs.Stats;
+	try {
+		srcStat = fs.statSync(srcReal);
+	} catch {
+		throw new Error(`Catalog folder not found: ${sourceDir}`);
+	}
+	if (!srcStat.isDirectory()) {
+		throw new Error(`"${path.basename(srcReal)}" is not a folder.`);
+	}
+
+	const folderName = path.basename(srcReal) || "catalog";
+	let fileCount = 0;
+	let totalBytes = 0;
+	const seenDirs = new Set<string>([srcReal]);
+
+	const walk = (dir: string, relDir: string) => {
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const e of entries) {
+			if (INSTRUCTION_NAMES.has(e.name.toLowerCase())) {
+				throw new Error(`Cannot import catalog "${folderName}": forbidden instruction filename "${e.name}".`);
+			}
+			if (SKIP_FOLDER_ENTRIES.has(e.name) || (e.name.startsWith(".") && e.name !== ".well-known")) continue;
+			const full = path.join(dir, e.name);
+			const rel = relDir ? `${relDir}/${e.name}` : e.name;
+			let lst: fs.Stats;
+			try {
+				lst = fs.lstatSync(full);
+			} catch {
+				continue;
+			}
+			if (lst.isSymbolicLink()) {
+				throw new Error(`Cannot import catalog "${folderName}": symlinks are not allowed ("${rel}").`);
+			}
+			const real = realish(full);
+			if (!isInside(srcReal, real)) {
+				throw new Error(`Cannot import catalog "${folderName}": "${rel}" lies outside the catalog folder.`);
+			}
+			if (lst.isDirectory()) {
+				if (seenDirs.has(real)) continue;
+				seenDirs.add(real);
+				walk(full, rel);
+			} else if (lst.isFile()) {
+				fileCount++;
+				if (fileCount > MAX_CATALOG_FILES) {
+					throw new Error(`Cannot import catalog "${folderName}": folder has more than ${MAX_CATALOG_FILES} files.`);
+				}
+				totalBytes += lst.size;
+				if (totalBytes > MAX_CATALOG_BYTES) {
+					throw new Error(`Cannot import catalog "${folderName}": folder exceeds the 50 MB catalog limit.`);
+				}
+			}
+		}
+	};
+	walk(srcReal, "");
+
+	const readPackFile = (name: string, maxBytes: number, required: boolean): Buffer | undefined => {
+		const target = path.join(srcReal, name);
+		if (!fs.existsSync(target)) {
+			if (required) throw new Error(`Cannot import catalog "${folderName}": missing required ${name} at folder root.`);
+			return undefined;
+		}
+		const real = realish(target);
+		if (!isInside(srcReal, real)) {
+			throw new Error(`Cannot import catalog "${folderName}": ${name} lies outside the catalog folder.`);
+		}
+		return readBoundedFile(target, maxBytes);
+	};
+
+	const manifestBytes = readPackFile("catalog.json", MAX_CATALOG_MANIFEST_BYTES, true)!;
+	const manifest = parseCatalogManifest(manifestBytes.toString("utf8"));
+
+	const jsBytes = readPackFile("catalog.js", MAX_CATALOG_BYTES, true)!;
+	if (!jsBytes.toString("utf8").trim()) {
+		throw new Error(`Cannot import catalog "${folderName}": catalog.js cannot be empty.`);
+	}
+
+	const cssBytes = readPackFile("catalog.css", MAX_CATALOG_BYTES, false);
+	const tokensBytes = readPackFile("tokens.json", MAX_CATALOG_BYTES, false);
+	if (tokensBytes) {
+		try {
+			JSON.parse(tokensBytes.toString("utf8"));
+		} catch (err) {
+			throw new Error(`Invalid tokens.json JSON: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	const packBytes = manifestBytes.length + jsBytes.length + (cssBytes?.length ?? 0) + (tokensBytes?.length ?? 0);
+	if (packBytes > MAX_CATALOG_BYTES) {
+		throw new Error(`Cannot import catalog "${folderName}": pack exceeds the 50 MB catalog limit.`);
+	}
+
+	const targetSlug = deriveCatalogSlug(slug, folderName, manifest.catalogId);
+	return writeCatalogPack(catalogsParentDir, scope, targetSlug, {
+		manifestBytes,
+		jsBytes,
+		...(cssBytes ? { cssBytes } : {}),
+		...(tokensBytes ? { tokensBytes } : {}),
+	});
+}
+
+/**
+ * Owner-only bounded import of uploaded Catalog Pack file contents (`manifest`, `js`, optional
+ * `css` and `tokens`) into `catalogsParentDir/<slug>/` via `putInto` / `helperArgv`.
+ */
+export async function importDesignCatalogFiles(
+	catalogsParentDir: string,
+	scope: DesignScope,
+	files: { manifest: string; js: string; css?: string; tokens?: string; slug?: string },
+	slug?: string,
+): Promise<A2UICatalogInfo> {
+	if (!files || typeof files !== "object") {
+		throw new Error("Catalog files object required.");
+	}
+	if (typeof files.manifest !== "string" || !files.manifest.trim()) {
+		throw new Error("catalog.json manifest content is required.");
+	}
+	if (typeof files.js !== "string" || !files.js.trim()) {
+		throw new Error("catalog.js content is required.");
+	}
+
+	const manifestBytes = Buffer.from(files.manifest, "utf8");
+	if (manifestBytes.length > MAX_CATALOG_MANIFEST_BYTES) {
+		throw new Error(`catalog.json exceeds maximum size (${MAX_CATALOG_MANIFEST_BYTES} bytes).`);
+	}
+	const manifest = parseCatalogManifest(files.manifest);
+
+	const jsBytes = Buffer.from(files.js, "utf8");
+	const cssBytes = typeof files.css === "string" && files.css.length > 0 ? Buffer.from(files.css, "utf8") : undefined;
+	const tokensBytes =
+		typeof files.tokens === "string" && files.tokens.length > 0 ? Buffer.from(files.tokens, "utf8") : undefined;
+
+	if (tokensBytes) {
+		try {
+			JSON.parse(files.tokens!);
+		} catch (err) {
+			throw new Error(`Invalid tokens.json JSON: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	const totalBytes = manifestBytes.length + jsBytes.length + (cssBytes?.length ?? 0) + (tokensBytes?.length ?? 0);
+	if (totalBytes > MAX_CATALOG_BYTES) {
+		throw new Error("Catalog pack exceeds the 50 MB limit.");
+	}
+
+	const targetSlug = deriveCatalogSlug(slug ?? files.slug, undefined, manifest.catalogId);
+	return writeCatalogPack(catalogsParentDir, scope, targetSlug, {
+		manifestBytes,
+		jsBytes,
+		...(cssBytes ? { cssBytes } : {}),
+		...(tokensBytes ? { tokensBytes } : {}),
+	});
+}
+
+/** Removes a catalog pack folder strictly inside `catalogsParentDir` via `removeAll`. */
+export async function removeDesignCatalog(catalogsParentDir: string, slug: string): Promise<boolean> {
+	const clean = cleanCatalogSlug(slug);
+	if (!clean) throw new Error(`invalid catalog slug: ${slug}`);
+	if (!fs.existsSync(catalogsParentDir)) return false;
+	const base = realish(catalogsParentDir);
+	const candidate = path.join(base, clean);
+	let st: fs.Stats;
+	try {
+		st = fs.lstatSync(candidate);
+	} catch {
+		return false;
+	}
+	if (st.isSymbolicLink() || !st.isDirectory()) {
+		throw new Error(`catalog "${clean}" is not a regular folder`);
+	}
+	const real = realish(candidate);
+	if (!isInside(base, real) || real === base) {
+		throw new Error("catalog path lies outside its catalogs folder");
+	}
+	await removeAll(base, [real]);
+	return true;
+}
+
+/** Persists the ordered list of active A2UI `catalogId`s on a workspace's `workspace.json`. */
+export async function setWorkspaceCatalogs(
+	designsRoot: string,
+	slug: string,
+	catalogs: ReadonlyArray<string>,
+): Promise<DesignWorkspaceInfo> {
+	const cur = readDesignWorkspace(designsRoot, slug);
+	if (!cur) throw new Error(`design workspace "${slug}" not found`);
+	const clean = Array.isArray(catalogs) ? catalogs.filter((c): c is string => typeof c === "string") : [];
+	return writeManifest(designsRoot, cur.slug, {
+		name: cur.name,
+		createdAt: cur.createdAt,
+		updatedAt: Date.now(),
+		...(cur.indexed ? { indexed: true } : {}),
+		catalogs: clean,
+		frames: cur.frames,
+	});
+}
+
+/**
+ * Reads an `.a2ui.jsonl` frame, reduces its surface state, resolves all needed catalog packs
+ * (workspace active catalogs + surface `catalogId` + component `@catalogId` overrides), scopes each
+ * `catalog.css` into `@layer a2ui-catalog-<slug>`, includes workspace `theme.css` when present, and
+ * returns `{ unchanged: true, etag }` when the client already holds the current bundle.
+ */
+export function readDesignA2UIBundle(
+	designsRoot: string,
+	slug: string,
+	file: string,
+	agentDesignsRoot?: string,
+	etag?: string,
+): { unchanged: true; etag: string } | DesignA2UIBundle | undefined {
+	const ws = readDesignWorkspace(designsRoot, slug);
+	const dir = ws ? resolveWorkspaceDir(designsRoot, ws.slug) : undefined;
+	if (!ws || !dir) return undefined;
+
+	const clean = cleanDesignFile(file);
+	if (!clean || !isDesignA2UIFile(clean)) return undefined;
+
+	const full = realish(path.join(dir, clean));
+	if (!isInside(dir, full)) return undefined;
+	let source: string;
+	try {
+		source = readBoundedFile(full, MAX_EDIT).toString("utf8");
+	} catch {
+		return undefined;
+	}
+
+	const parsed = parseA2UIJsonl(source);
+	const state = parsed.messages.length > 0 ? reduceA2UIMessages(parsed.messages) : undefined;
+
+	const wantedIds = new Set<string>();
+	for (const id of ws.catalogs ?? []) {
+		if (id.trim()) wantedIds.add(id.trim());
+	}
+	if (state?.catalogId?.trim()) wantedIds.add(state.catalogId.trim());
+	if (state) {
+		for (const node of Object.values(state.components)) {
+			const override = typeof node["@catalogId"] === "string" ? node["@catalogId"].trim() : "";
+			if (override) wantedIds.add(override);
+		}
+	}
+
+	const catalogs: DesignA2UIBundle["catalogs"] = [];
+	const seenPacks = new Set<string>();
+	const missingCatalogs: string[] = [];
+
+	for (const id of wantedIds) {
+		const pack = readDesignCatalogPack(dir, agentDesignsRoot, id);
+		if (!pack) {
+			missingCatalogs.push(id);
+			continue;
+		}
+		const key = `${pack.info.scope}\0${pack.info.slug}`;
+		if (seenPacks.has(key)) continue;
+		seenPacks.add(key);
+		const scopedCss = pack.css ? scopeCatalogCss(pack.css, pack.info.slug) : undefined;
+		catalogs.push({
+			catalogId: pack.info.catalogId,
+			slug: pack.info.slug,
+			scope: pack.info.scope,
+			js: pack.js,
+			...(scopedCss ? { css: scopedCss } : {}),
+		});
+	}
+
+	let themeCss: string | undefined;
+	const themePath = path.join(dir, "theme.css");
+	try {
+		const st = fs.lstatSync(themePath);
+		if (st.isFile() && !st.isSymbolicLink()) {
+			const realTheme = realish(themePath);
+			if (isInside(dir, realTheme)) {
+				themeCss = readBoundedFile(realTheme, MAX_EDIT).toString("utf8");
+			}
+		}
+	} catch {
+		themeCss = undefined;
+	}
+
+	const hash = crypto.createHash("sha256");
+	hash.update(clean).update("\0").update(source).update("\0").update(themeCss ?? "").update("\0");
+	for (const c of catalogs) {
+		hash.update(c.catalogId).update("\0").update(c.slug).update("\0").update(c.scope).update("\0").update(c.js).update("\0").update(c.css ?? "").update("\0");
+	}
+	hash.update(missingCatalogs.join(","));
+	const computedEtag = hash.digest("hex");
+
+	if (etag && etag === computedEtag) {
+		return { unchanged: true, etag: computedEtag };
+	}
+
+	return {
+		file: clean,
+		etag: computedEtag,
+		source,
+		...(state ? { state } : {}),
+		catalogs,
+		...(themeCss !== undefined ? { themeCss } : {}),
+		...(missingCatalogs.length ? { missingCatalogs } : {}),
+	};
 }

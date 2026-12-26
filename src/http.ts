@@ -20,26 +20,37 @@ import { parsePermissionRule } from "./permissions.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer, updateServer } from "./mcp-config.ts";
 import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
-import { formatDesignRefsNote, isDesignPreset, isDesignScope, readDesignChips, type DesignPreset, type DesignScope } from "./design.ts";
+import { formatDesignRefsNote, isDesignPreset, isDesignScope, readDesignChips, type DesignPreset, type DesignScope, type DesignWorkspaceInfo } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import {
+	AGENT_CATALOGS_DIR,
 	bundleWorkspaceFrame,
 	createDesignFrame,
 	createDesignWorkspace,
 	deleteDesignFrame,
 	deleteDesignWorkspace,
+	detachDesignA2UIFrame,
 	duplicateDesignFrame,
 	exportWorkspaceFrame,
 	exportWorkspaceFrameFile,
+	importDesignCatalogFiles,
+	importDesignCatalogFolder,
 	importDesignFile,
 	importDesignFolder,
+	listDesignCatalogs,
 	listDesignWorkspaces,
 	moveDesignWorkspace,
+	readDesignA2UIBundle,
+	readDesignCatalogManifest,
 	readDesignWorkspace,
 	readWorkspaceAsset,
+	removeDesignCatalog,
 	renameDesignFrame,
 	renameDesignWorkspace,
+	resolveWorkspaceDir,
+	setWorkspaceCatalogs,
 	updateWorkspaceLayout,
+	WORKSPACE_CATALOGS_DIR,
 	writeDesignFrame,
 } from "./design-store.ts";
 import { writeZip } from "./zip.ts";
@@ -585,6 +596,16 @@ export class HttpServer {
 									workspaces: [...sessList, ...agentList],
 								});
 							}
+							if (parts[3] === "catalogs") {
+								const workspaceSlug = q.get("workspace")?.trim() || undefined;
+								if (workspaceSlug && !designsRoot) throw new HttpError(400, "session required for session-scoped designs");
+								const ws = workspaceSlug && designsRoot ? readDesignWorkspace(designsRoot, workspaceSlug) : undefined;
+								const wsDir = ws && designsRoot ? resolveWorkspaceDir(designsRoot, ws.slug) : undefined;
+								return send(200, {
+									catalogs: listDesignCatalogs(wsDir, agentRoot),
+									active: ws?.catalogs ?? [],
+								});
+							}
 							if (!designsRoot) throw new HttpError(400, "session required for session-scoped designs");
 							if (parts[3] === "workspace") {
 								const ws = readDesignWorkspace(designsRoot, q.get("name") ?? "");
@@ -598,6 +619,17 @@ export class HttpServer {
 								if (clientEtag && bundled.etag && clientEtag === bundled.etag) {
 									return send(200, { unchanged: true, etag: bundled.etag });
 								}
+								return send(200, bundled);
+							}
+							if (parts[3] === "a2ui") {
+								const bundled = readDesignA2UIBundle(
+									designsRoot,
+									q.get("workspace") ?? "",
+									q.get("file") ?? "",
+									agentRoot,
+									q.get("etag") || undefined,
+								);
+								if (!bundled) throw new HttpError(404, "no such design file");
 								return send(200, bundled);
 							}
 							if (parts[3] === "export") {
@@ -723,7 +755,12 @@ export class HttpServer {
 			const isFile =
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
-				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
+				(parts[0] === "agents" &&
+					parts[2] === "design" &&
+					(parts[3] === "import-file" ||
+						(parts[3] === "frame" && parts[4] === "write") ||
+						(parts[3] === "catalog" && parts[4] === "import") ||
+						(parts[3] === "a2ui" && parts[4] === "detach")));
 			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
@@ -1368,10 +1405,11 @@ export class HttpServer {
 				const session = String(body.session ?? "main");
 				return send(200, this.manager.setDesign(parts[1], session, body, "owner"));
 			}
-			// Design workspace and frame CRUD + file/folder import and scope moves.
+			// Design workspace and frame CRUD + file/folder import, catalogs, A2UI detach, and scope moves.
 			if (parts[0] === "agents" && parts[2] === "design" && parts.length >= 4) {
 				const agentId = parts[1];
-				if (!this.manager.designsDir(agentId)) throw new HttpError(404, "no such agent");
+				const agentRoot = this.manager.designsDir(agentId, undefined, "agent");
+				if (!agentRoot) throw new HttpError(404, "no such agent");
 				const session = typeof body.session === "string" && body.session.trim() ? body.session.trim() : undefined;
 				const scope: DesignScope = isDesignScope(body.scope) ? body.scope : "agent";
 				const designsRoot = this.manager.designsDir(agentId, session, scope);
@@ -1414,13 +1452,113 @@ export class HttpServer {
 						if (typeof body.workspace !== "string" || !Array.isArray(body.frames)) throw new HttpError(400, "workspace and frames required");
 						return send(200, { workspace: withScope(await updateWorkspaceLayout(designsRoot, body.workspace, body.frames)) });
 					}
+					if (parts[3] === "workspace" && parts[4] === "catalogs" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || !Array.isArray(body.catalogs)) throw new HttpError(400, "workspace and catalogs required");
+						const catalogs = body.catalogs.filter((c: unknown): c is string => typeof c === "string");
+						return send(200, { workspace: withScope(await setWorkspaceCatalogs(designsRoot, body.workspace, catalogs)) });
+					}
+					if (parts[3] === "catalog" && parts[4] === "import" && parts.length === 5) {
+						const workspaceSlug = typeof body.workspace === "string" && body.workspace.trim() ? body.workspace.trim() : undefined;
+						const catalogScope: DesignScope = isDesignScope(body.catalogScope)
+							? body.catalogScope
+							: workspaceSlug
+								? "session"
+								: "agent";
+						let catalogsParentDir: string;
+						if (catalogScope === "agent") {
+							catalogsParentDir = path.join(agentRoot, AGENT_CATALOGS_DIR);
+						} else {
+							if (!workspaceSlug) throw new HttpError(400, "workspace required for session-scoped catalog import");
+							const wsDir = resolveWorkspaceDir(designsRoot, workspaceSlug);
+							if (!wsDir) throw new HttpError(404, "no such design workspace");
+							catalogsParentDir = path.join(wsDir, WORKSPACE_CATALOGS_DIR);
+						}
+						const slug = typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : undefined;
+						let catalog;
+						if (typeof body.sourceDir === "string" && body.sourceDir.trim()) {
+							catalog = await importDesignCatalogFolder(catalogsParentDir, catalogScope, body.sourceDir.trim(), slug);
+						} else if (body.files && typeof body.files === "object") {
+							catalog = await importDesignCatalogFiles(catalogsParentDir, catalogScope, body.files, slug);
+						} else {
+							throw new HttpError(400, "sourceDir or files required");
+						}
+						let workspace: DesignWorkspaceInfo | undefined;
+						if (workspaceSlug) {
+							const existingWs = readDesignWorkspace(designsRoot, workspaceSlug);
+							if (!existingWs) throw new HttpError(404, "no such design workspace");
+							const curCatalogs = existingWs.catalogs ?? [];
+							const nextCatalogs = curCatalogs.includes(catalog.catalogId) ? curCatalogs : [...curCatalogs, catalog.catalogId];
+							workspace = withScope(await setWorkspaceCatalogs(designsRoot, existingWs.slug, nextCatalogs));
+						}
+						return send(200, { catalog, ...(workspace ? { workspace } : {}) });
+					}
+					if (parts[3] === "catalog" && parts[4] === "remove" && parts.length === 5) {
+						if (typeof body.slug !== "string" || !body.slug.trim()) throw new HttpError(400, "slug required");
+						const catSlug = body.slug.trim();
+						const workspaceSlug = typeof body.workspace === "string" && body.workspace.trim() ? body.workspace.trim() : undefined;
+						const catalogScope: DesignScope = isDesignScope(body.catalogScope)
+							? body.catalogScope
+							: workspaceSlug
+								? "session"
+								: "agent";
+						const wsDir = workspaceSlug ? resolveWorkspaceDir(designsRoot, workspaceSlug) : undefined;
+						let catalogsParentDir: string;
+						if (catalogScope === "agent") {
+							catalogsParentDir = path.join(agentRoot, AGENT_CATALOGS_DIR);
+						} else {
+							if (!workspaceSlug) throw new HttpError(400, "workspace required for session-scoped catalog remove");
+							if (!wsDir) throw new HttpError(404, "no such design workspace");
+							catalogsParentDir = path.join(wsDir, WORKSPACE_CATALOGS_DIR);
+						}
+						const before =
+							catalogScope === "agent"
+								? readDesignCatalogManifest(undefined, agentRoot, catSlug)
+								: readDesignCatalogManifest(wsDir, undefined, catSlug);
+						const ok = await removeDesignCatalog(catalogsParentDir, catSlug);
+						let workspace: DesignWorkspaceInfo | undefined;
+						if (workspaceSlug) {
+							const existingWs = readDesignWorkspace(designsRoot, workspaceSlug);
+							if (existingWs) {
+								const removedId = before?.info.catalogId;
+								const remainingIds = new Set(listDesignCatalogs(wsDir, agentRoot).map((c) => c.catalogId));
+								const curCatalogs = existingWs.catalogs ?? [];
+								const nextCatalogs = curCatalogs.filter(
+									(id) => id !== catSlug && (!removedId || id !== removedId || remainingIds.has(removedId)),
+								);
+								if (nextCatalogs.length !== curCatalogs.length) {
+									workspace = withScope(await setWorkspaceCatalogs(designsRoot, existingWs.slug, nextCatalogs));
+								} else {
+									workspace = withScope(existingWs);
+								}
+							}
+						}
+						return send(200, { ok, ...(workspace ? { workspace } : {}) });
+					}
+					if (parts[3] === "a2ui" && parts[4] === "detach" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || typeof body.file !== "string" || typeof body.html !== "string") {
+							throw new HttpError(400, "workspace, file, and html required");
+						}
+						const detached = await detachDesignA2UIFrame(
+							designsRoot,
+							body.workspace,
+							body.file,
+							body.html,
+							typeof body.themeCss === "string" ? body.themeCss : undefined,
+						);
+						return send(200, { ...detached, workspace: withScope(detached.workspace) });
+					}
 					if (parts[3] === "frame" && parts[4] === "create" && parts.length === 5) {
 						if (typeof body.workspace !== "string") throw new HttpError(400, "workspace required");
+						if (body.kind !== undefined && body.kind !== "html" && body.kind !== "a2ui") {
+							throw new HttpError(400, 'kind must be "html" or "a2ui"');
+						}
 						const preset = isDesignPreset(body.preset) ? (body.preset as DesignPreset) : undefined;
 						const created = await createDesignFrame(designsRoot, body.workspace, {
 							title: typeof body.title === "string" ? body.title : undefined,
 							preset,
 							file: typeof body.file === "string" ? body.file : undefined,
+							kind: body.kind === "a2ui" ? "a2ui" : body.kind === "html" ? "html" : undefined,
+							catalogId: typeof body.catalogId === "string" ? body.catalogId : undefined,
 						});
 						return send(200, { ...created, workspace: withScope(created.workspace) });
 					}
@@ -1478,6 +1616,7 @@ export class HttpServer {
 								height: typeof body.height === "number" ? body.height : undefined,
 								scale: typeof body.scale === "number" ? body.scale : undefined,
 								signal: gone.signal,
+								agentDesignsRoot: agentRoot,
 							});
 							if (!rendered) throw new HttpError(404, "no such design file");
 							if (res.writableEnded || res.destroyed) return;

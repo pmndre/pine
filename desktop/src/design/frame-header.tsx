@@ -1,4 +1,5 @@
 import {
+	Code2Icon,
 	CopyIcon,
 	DownloadIcon,
 	EllipsisIcon,
@@ -8,6 +9,7 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { memo, useCallback } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -23,10 +25,12 @@ import type { DesignFrameLayout } from "../../../src/design.ts";
 interface FrameMenuProps {
 	frame: DesignFrameLayout;
 	exporting?: string;
+	detachingA2UI?: boolean;
 	onRename: (file: string) => void;
 	onDuplicate: (file: string) => void;
 	onExportFile: (file: string, format: "pdf" | "png", scale?: number) => void;
 	onExportHtml: (file: string) => void;
+	onDetachA2UI?: (file: string) => void;
 	onDelete: (file: string) => void;
 }
 
@@ -70,6 +74,11 @@ export const FrameHeader = memo(function FrameHeader({
 				title={`${frame.label || file} · ${Math.round(frame.width)}×${Math.round(frame.height)}`}
 			>
 				{frame.kind === "image" ? <ImageIcon className="size-3 shrink-0 opacity-75" /> : null}
+				{frame.kind === "a2ui" ? (
+					<Badge variant="outline" data-slot="design-frame-a2ui-badge" className="h-4 shrink-0 px-1 py-0 text-[10px]">
+						A2UI
+					</Badge>
+				) : null}
 				<span className="truncate">{frame.label || file}</span>
 			</span>
 			<span className="hidden font-mono text-[11px] @[175px]:inline">
@@ -80,7 +89,7 @@ export const FrameHeader = memo(function FrameHeader({
 	);
 });
 
-export function FrameMenu({ frame, exporting, onRename, onDuplicate, onExportFile, onExportHtml, onDelete, className }: FrameMenuProps & { className?: string }) {
+export function FrameMenu({ frame, exporting, detachingA2UI, onRename, onDuplicate, onExportFile, onExportHtml, onDetachA2UI, onDelete, className }: FrameMenuProps & { className?: string }) {
 	const file = frame.file;
 	return (
 		<DropdownMenu>
@@ -97,8 +106,19 @@ export function FrameMenu({ frame, exporting, onRename, onDuplicate, onExportFil
 						<CopyIcon />
 						Duplicate frame
 					</DropdownMenuItem>
+					{frame.kind === "a2ui" && onDetachA2UI ? (
+						<DropdownMenuItem
+							data-action="a2ui-convert-to-html"
+							className="whitespace-nowrap"
+							disabled={Boolean(detachingA2UI)}
+							onClick={() => onDetachA2UI(file)}
+						>
+							<Code2Icon />
+							Convert to HTML
+						</DropdownMenuItem>
+					) : null}
 				</DropdownMenuGroup>
-				{frame.kind === "html" ? (
+				{frame.kind === "html" || frame.kind === "a2ui" ? (
 					<>
 						<DropdownMenuSeparator />
 						<DropdownMenuGroup>
@@ -114,10 +134,12 @@ export function FrameMenu({ frame, exporting, onRename, onDuplicate, onExportFil
 								<ImageIcon />
 								Export PNG (1×)
 							</DropdownMenuItem>
-							<DropdownMenuItem className="whitespace-nowrap" onClick={() => onExportHtml(file)}>
-								<DownloadIcon />
-								Export standalone HTML
-							</DropdownMenuItem>
+							{frame.kind === "html" ? (
+								<DropdownMenuItem className="whitespace-nowrap" onClick={() => onExportHtml(file)}>
+									<DownloadIcon />
+									Export standalone HTML
+								</DropdownMenuItem>
+							) : null}
 						</DropdownMenuGroup>
 					</>
 				) : null}

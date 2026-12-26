@@ -4,6 +4,15 @@
 // port transferred on boot before any design script runs, so design JavaScript can never spoof
 // host messages or trigger file writes.
 import { type DesignTokenMode, rewriteCssUrls } from "../../src/design.ts";
+import type {
+	A2UIActionEvent,
+	A2UIMessage,
+	A2UISurfaceState,
+	PineA2UICatalogAdapter,
+	PineA2UIRenderExternalArgs,
+	PineA2UIRenderExternalHandle,
+	PineA2UIUpdatePayload,
+} from "../../src/design-a2ui.ts";
 
 type ToolMode = "select" | "annotate" | "preview";
 
@@ -13,6 +22,13 @@ type PatchDomMsg =
 	| { type: "patch-dom"; op: "setAttr"; nodeId: string; name: string; value: string | null }
 	| { type: "patch-dom"; op: "setToken"; name: string; value: string; mode?: string }
 	| { type: "patch-dom"; op: "setTokens"; tokens: Array<{ name: string; value: string }>; mode?: string };
+
+interface A2UICatalogPayload {
+	catalogId: string;
+	slug: string;
+	js: string;
+	css?: string;
+}
 
 type InMsg =
 	| {
@@ -24,6 +40,28 @@ type InMsg =
 			selectedId?: string;
 			mode: ToolMode;
 			pinNodeIds?: string[];
+	  }
+	| {
+			type: "render-a2ui";
+			file: string;
+			state?: A2UISurfaceState;
+			catalogs: A2UICatalogPayload[];
+			themeCss?: string;
+			selectedId?: string;
+			mode: ToolMode;
+			pinNodeIds?: string[];
+			missingCatalogs?: string[];
+	  }
+	| {
+			type: "a2ui-delta";
+			file: string;
+			state: A2UISurfaceState;
+			messages?: A2UIMessage[];
+	  }
+	| {
+			type: "snapshot-html";
+			file: string;
+			reqId: string;
 	  }
 	| PatchDomMsg
 	| {
@@ -55,6 +93,8 @@ interface BoxRect {
 interface ElementInfo {
 	nodeId: string;
 	dynamic?: boolean;
+	componentId?: string;
+	componentType?: string;
 	tag: string;
 	id?: string;
 	classes: string[];
@@ -86,6 +126,66 @@ let renderSeq = 0;
 let hasRenderedOnce = false;
 let lastHadScripts = false;
 
+// ---- A2UI runtime state (catalog scripts live once per iframe lifetime) ------------------------
+
+interface A2UIMountHandle {
+	update(next: PineA2UIUpdatePayload): void;
+	unmount(): void;
+}
+
+let a2uiActive = false;
+let a2uiFile = "";
+let a2uiCatalogId = "";
+let a2uiSurfaceId = "";
+let a2uiState: A2UISurfaceState | undefined;
+let a2uiMounted: A2UIMountHandle | undefined;
+let a2uiMountRoot: HTMLElement | undefined;
+let a2uiThemeCss: string | undefined;
+let a2uiMissingCatalogs: string[] = [];
+
+const loadedCatalogKeys = new Set<string>();
+const pendingCatalogLoads = new Map<string, Promise<boolean>>();
+
+function catalogRegistry(): Record<string, PineA2UICatalogAdapter> {
+	const g = globalThis as unknown as { __PINE_A2UI_CATALOGS__?: Record<string, PineA2UICatalogAdapter> };
+	if (!g.__PINE_A2UI_CATALOGS__) g.__PINE_A2UI_CATALOGS__ = {};
+	return g.__PINE_A2UI_CATALOGS__;
+}
+
+function simpleHash(input: string): string {
+	let h1 = 0x811c9dc5;
+	let h2 = 0x01000193;
+	for (let i = 0; i < input.length; i++) {
+		const c = input.charCodeAt(i);
+		h1 = Math.imul(h1 ^ c, 0x01000193);
+		h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+	}
+	return `${input.length.toString(36)}-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
+}
+
+function nearestA2UIElement(el: Element | null): HTMLElement | SVGElement | undefined {
+	let cur: Element | null = el;
+	while (cur) {
+		if ((cur instanceof HTMLElement || cur instanceof SVGElement) && nativeHasAttribute.call(cur, "data-a2ui-id")) {
+			return cur;
+		}
+		cur = cur.parentElement;
+	}
+	return undefined;
+}
+
+function a2uiInfoOf(el: Element): { componentId?: string; componentType?: string; el?: HTMLElement | SVGElement } {
+	const match = nearestA2UIElement(el);
+	if (!match) return {};
+	const componentId = nativeGetAttribute.call(match, "data-a2ui-id")?.trim() || undefined;
+	const componentType = nativeGetAttribute.call(match, "data-a2ui-type")?.trim() || undefined;
+	return {
+		...(componentId ? { componentId } : {}),
+		...(componentType ? { componentType } : {}),
+		el: match,
+	};
+}
+
 const THEME_ATTRS = ["data-theme", "data-mode", "data-color-scheme"] as const;
 let baseHtmlClass = "";
 const baseThemeAttrs = new Map<string, string>();
@@ -109,6 +209,10 @@ const inspected = new Map<string, WeakRef<HTMLElement | SVGElement>>();
 function idOf(el: Element): { id: string; dynamic: boolean } {
 	const staticId = el.getAttribute("data-pine-id");
 	if (staticId) return { id: staticId, dynamic: false };
+	if (a2uiActive) {
+		const a2ui = a2uiInfoOf(el);
+		if (a2ui.componentId) return { id: a2ui.componentId, dynamic: true };
+	}
 	let dyn = dynByEl.get(el);
 	if (!dyn) {
 		dyn = `dyn${++dynSeq}`;
@@ -129,6 +233,18 @@ function findEl(nodeId: string | undefined): HTMLElement | SVGElement | undefine
 	if (!nodeId) return undefined;
 	const cached = inspected.get(nodeId)?.deref();
 	const dynamic = nodeId.startsWith("dyn");
+	if (a2uiActive) {
+		const stripped = nodeId.startsWith("a2ui:") ? nodeId.slice(5) : nodeId;
+		if (cached?.isConnected && (dynamic || cached.getAttribute("data-a2ui-id") === stripped)) return cached;
+		inspected.delete(nodeId);
+		if (dynamic) return undefined;
+		const found =
+			document.querySelector(`[data-a2ui-id="${CSS.escape(nodeId)}"]`) ??
+			(stripped !== nodeId ? document.querySelector(`[data-a2ui-id="${CSS.escape(stripped)}"]`) : null);
+		if (!(found instanceof HTMLElement || found instanceof SVGElement)) return undefined;
+		inspected.set(nodeId, new WeakRef(found));
+		return found;
+	}
 	if (cached?.isConnected && (dynamic || cached.getAttribute("data-pine-id") === nodeId)) return cached;
 	inspected.delete(nodeId);
 	if (dynamic) return undefined;
@@ -139,6 +255,20 @@ function findEl(nodeId: string | undefined): HTMLElement | SVGElement | undefine
 }
 
 function designTarget(raw: EventTarget | null): HTMLElement | SVGElement | undefined {
+	if (a2uiActive) {
+		let cur = raw instanceof Node ? raw : null;
+		let fallback: HTMLElement | SVGElement | undefined;
+		while (cur) {
+			if (cur instanceof HTMLElement || cur instanceof SVGElement) {
+				const tag = cur.tagName.toLowerCase();
+				if (tag === "html" || tag === "body" || cur.id === "pine-a2ui-root") break;
+				if (!fallback) fallback = cur;
+				if (nativeHasAttribute.call(cur, "data-a2ui-id")) return cur;
+			}
+			cur = cur.parentNode;
+		}
+		return fallback;
+	}
 	let cur = raw instanceof Node ? raw : null;
 	let fallback: HTMLElement | SVGElement | undefined;
 	while (cur) {
@@ -171,11 +301,22 @@ function rectOf(el: Element): BoxRect {
 }
 
 function labelOf(el: Element, rect: BoxRect): string {
+	if (a2uiActive) {
+		const a2ui = a2uiInfoOf(el);
+		if (a2ui.componentId) {
+			const head = a2ui.componentType ? `${a2ui.componentType}#${a2ui.componentId}` : `#${a2ui.componentId}`;
+			return `${head} · ${Math.round(rect.width)}×${Math.round(rect.height)}`;
+		}
+	}
 	const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).filter(Boolean)[0] : "";
 	return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : cls ? `.${cls}` : ""} · ${Math.round(rect.width)}×${Math.round(rect.height)}`;
 }
 
 function selectorFor(el: Element): string {
+	if (a2uiActive) {
+		const cid = nativeGetAttribute.call(el, "data-a2ui-id")?.trim();
+		if (cid) return `[data-a2ui-id="${cid.replace(/["\\]/g, "\\$&")}"]`;
+	}
 	const parts: string[] = [];
 	let cur: Element | null = el;
 	while (cur && parts.length < 4) {
@@ -295,9 +436,12 @@ function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 	// Strip ephemeral data-pine-id attributes without deep-cloning large DOM subtrees.
 	const html = el.outerHTML.slice(0, 4000).replace(/\sdata-pine-id="[^"]*"/g, "").slice(0, 1400);
 	const text = (el instanceof HTMLElement ? el.innerText : el.textContent ?? "").trim().slice(0, 500);
+	const a2ui = a2uiActive ? a2uiInfoOf(el) : {};
 	return {
 		nodeId,
 		...(dynamic ? { dynamic: true } : {}),
+		...(a2ui.componentId ? { componentId: a2ui.componentId } : {}),
+		...(a2ui.componentType ? { componentType: a2ui.componentType } : {}),
 		tag,
 		...(id ? { id } : {}),
 		classes,
@@ -325,12 +469,25 @@ function measurePinRects(ids: string[]): Record<string, BoxRect> {
 	return out;
 }
 
+function selectedBoxPayload(selEl: HTMLElement | SVGElement | undefined): Record<string, unknown> | null {
+	if (!selEl || !selectedId) return null;
+	const selRect = rectOf(selEl);
+	const a2ui = a2uiActive ? a2uiInfoOf(selEl) : {};
+	return {
+		nodeId: selectedId,
+		rect: selRect,
+		label: labelOf(selEl, selRect),
+		dynamic: a2uiActive || selectedId.startsWith("dyn"),
+		...(a2ui.componentId ? { componentId: a2ui.componentId } : {}),
+		...(a2ui.componentType ? { componentType: a2ui.componentType } : {}),
+	};
+}
+
 function emitRects() {
 	const selEl = findEl(selectedId);
-	const selRect = selEl ? rectOf(selEl) : null;
 	tell({
 		type: "rects",
-		selected: selEl && selRect ? { nodeId: selectedId, rect: selRect, label: labelOf(selEl, selRect), dynamic: selectedId?.startsWith("dyn") || false } : null,
+		selected: selectedBoxPayload(selEl),
 		pinRects: measurePinRects(pinNodeIds),
 	});
 }
@@ -761,9 +918,535 @@ function morphChildren(dst: Element, src: Element) {
 	}
 }
 
+function teardownA2UI() {
+	if (a2uiMounted) {
+		try {
+			a2uiMounted.unmount();
+		} catch {
+			// ignore adapter unmount errors
+		}
+		a2uiMounted = undefined;
+	}
+	a2uiActive = false;
+	a2uiFile = "";
+	a2uiCatalogId = "";
+	a2uiSurfaceId = "";
+	a2uiState = undefined;
+	a2uiMountRoot = undefined;
+	a2uiThemeCss = undefined;
+	a2uiMissingCatalogs = [];
+	document.getElementById("pine-a2ui-base")?.remove();
+	document.getElementById("pine-design-theme")?.remove();
+	for (const el of document.head.querySelectorAll("style[data-pine-a2ui-catalog]")) el.remove();
+}
+
+function ensureCatalogLoaded(cat: A2UICatalogPayload): Promise<boolean> {
+	const key = `${cat.catalogId}:${simpleHash(cat.js)}`;
+	if (loadedCatalogKeys.has(key) && catalogRegistry()[cat.catalogId]) return Promise.resolve(false);
+	const inflight = pendingCatalogLoads.get(key);
+	if (inflight) return inflight;
+
+	const task = new Promise<boolean>((resolve) => {
+		const blobUrl = URL.createObjectURL(new Blob([cat.js], { type: "text/javascript; charset=utf-8" }));
+		const script = document.createElement("script");
+		script.setAttribute("data-pine-a2ui-catalog-script", cat.slug);
+		script.src = blobUrl;
+
+		let settled = false;
+		const finish = (ok: boolean) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			script.removeEventListener("load", onLoad);
+			script.removeEventListener("error", onError);
+			URL.revokeObjectURL(blobUrl);
+			script.remove();
+			const registered = ok || Boolean(catalogRegistry()[cat.catalogId]);
+			if (registered) {
+				loadedCatalogKeys.add(key);
+			}
+			resolve(registered);
+		};
+		const onLoad = () => finish(true);
+		const onError = () => finish(false);
+		const timer = window.setTimeout(() => finish(false), 10_000);
+		script.addEventListener("load", onLoad);
+		script.addEventListener("error", onError);
+		document.head.appendChild(script);
+	}).finally(() => {
+		pendingCatalogLoads.delete(key);
+	});
+
+	pendingCatalogLoads.set(key, task);
+	return task;
+}
+
+function syncA2UIStyles(catalogs: A2UICatalogPayload[], themeCss?: string) {
+	let baseStyle = document.getElementById("pine-a2ui-base") as HTMLStyleElement | null;
+	if (!baseStyle) {
+		baseStyle = document.createElement("style");
+		baseStyle.id = "pine-a2ui-base";
+		baseStyle.textContent = "html, body { margin: 0; padding: 0; min-height: 100%; }";
+		document.head.appendChild(baseStyle);
+	}
+
+	const existing = new Map<string, HTMLStyleElement>();
+	for (const el of document.head.querySelectorAll("style[data-pine-a2ui-catalog]")) {
+		const slug = el.getAttribute("data-pine-a2ui-catalog");
+		if (slug && el instanceof HTMLStyleElement) existing.set(slug, el);
+	}
+
+	const desiredCatalogNodes: HTMLStyleElement[] = [];
+	const keepSlugs = new Set<string>();
+	for (const cat of catalogs) {
+		if (!cat.css) continue;
+		keepSlugs.add(cat.slug);
+		let styleEl = existing.get(cat.slug);
+		if (!styleEl) {
+			styleEl = document.createElement("style");
+			styleEl.setAttribute("data-pine-a2ui-catalog", cat.slug);
+			styleEl.textContent = cat.css;
+			document.head.appendChild(styleEl);
+		} else if (styleEl.textContent !== cat.css) {
+			styleEl.textContent = cat.css;
+		}
+		desiredCatalogNodes.push(styleEl);
+	}
+	for (const [slug, el] of existing) {
+		if (!keepSlugs.has(slug)) el.remove();
+	}
+
+	let themeStyle = document.getElementById("pine-design-theme") as HTMLStyleElement | null;
+	if (!themeStyle) {
+		themeStyle = document.createElement("style");
+		themeStyle.id = "pine-design-theme";
+		document.head.appendChild(themeStyle);
+	}
+	const nextTheme = themeCss ?? "";
+	if (themeStyle.textContent !== nextTheme) themeStyle.textContent = nextTheme;
+	a2uiThemeCss = themeCss;
+
+	// Enforce exact cascade order: base reset -> catalog layers -> workspace theme.css (always wins).
+	let prev: Element = baseStyle;
+	for (const node of desiredCatalogNodes) {
+		if (prev.nextElementSibling !== node) prev.after(node);
+		prev = node;
+	}
+	if (prev.nextElementSibling !== themeStyle) prev.after(themeStyle);
+}
+
+function renderA2UIDiagnostic(container: HTMLElement, heading: string, detail: string, extra?: string) {
+	const box = document.createElement("div");
+	box.setAttribute("data-pine-a2ui-diagnostic", "1");
+	box.style.cssText = [
+		"margin:16px",
+		"padding:14px 16px",
+		"border-radius:10px",
+		"border:1px dashed var(--border, #3f3f46)",
+		"background:var(--card, var(--muted, #18181b))",
+		"color:var(--foreground, #f4f4f5)",
+		"font-family:ui-sans-serif,system-ui,-apple-system,sans-serif",
+		"font-size:13px",
+		"line-height:1.5",
+	].join(";");
+
+	const title = document.createElement("div");
+	title.style.cssText = "font-weight:600;margin-bottom:4px;";
+	title.textContent = heading;
+	box.appendChild(title);
+
+	const body = document.createElement("div");
+	body.style.cssText = "color:var(--muted-foreground, #a1a1aa);";
+	body.textContent = detail;
+	box.appendChild(body);
+
+	if (extra) {
+		const meta = document.createElement("div");
+		meta.style.cssText = "margin-top:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--muted-foreground, #a1a1aa);";
+		meta.textContent = extra;
+		box.appendChild(meta);
+	}
+
+	container.replaceChildren(box);
+}
+
+function createA2UIMountRoot(): HTMLElement {
+	const root = document.createElement("div");
+	root.id = "pine-a2ui-root";
+	root.className = "min-h-full w-full bg-background text-foreground";
+	document.body.replaceChildren(root);
+	a2uiMountRoot = root;
+	return root;
+}
+
+function makeRenderExternal(surfaceId: string, onAction: (action: A2UIActionEvent) => void) {
+	const renderExternal = (
+		container: HTMLElement,
+		args: PineA2UIRenderExternalArgs & { surfaceId?: string; rootId?: string; onAction?: (action: A2UIActionEvent) => void },
+	): PineA2UIRenderExternalHandle | void => {
+		const extCatalogId = args.catalogId;
+		const extRootId = args.rootId ?? args.nodeId;
+		const adapter = catalogRegistry()[extCatalogId];
+		if (!adapter) {
+			renderA2UIDiagnostic(
+				container,
+				`Missing A2UI catalog: ${extCatalogId}`,
+				`Component "${extRootId}" requires catalog "${extCatalogId}", which is not loaded in this workspace.`,
+			);
+			return undefined;
+		}
+		try {
+			const subHandle = adapter.mount(container, {
+				surfaceId: args.surfaceId ?? surfaceId,
+				catalogId: extCatalogId,
+				rootId: extRootId,
+				components: args.components,
+				dataModel: args.dataModel,
+				renderExternal,
+				onAction: args.onAction ?? onAction,
+			});
+			let curRootId = extRootId;
+			return {
+				update(next) {
+					const nextWithRoot = next as typeof next & { rootId?: string };
+					curRootId = nextWithRoot.rootId ?? next.nodeId ?? curRootId;
+					subHandle.update({
+						rootId: curRootId,
+						components: next.components,
+						dataModel: next.dataModel,
+					});
+				},
+				unmount() {
+					try {
+						subHandle.unmount();
+					} catch {
+						// ignore external adapter unmount errors
+					}
+				},
+			};
+		} catch (err) {
+			renderA2UIDiagnostic(
+				container,
+				`Catalog error: ${extCatalogId}`,
+				err instanceof Error ? err.message : String(err),
+			);
+			return undefined;
+		}
+	};
+	return renderExternal;
+}
+
+function mountOrUpdateA2UIState(state: A2UISurfaceState | undefined) {
+	if (!a2uiMountRoot || !a2uiMountRoot.isConnected) {
+		createA2UIMountRoot();
+	}
+	const root = a2uiMountRoot!;
+
+	if (!state || state.deleted) {
+		if (a2uiMounted) {
+			try {
+				a2uiMounted.unmount();
+			} catch {
+				// ignore adapter unmount errors
+			}
+			a2uiMounted = undefined;
+		}
+		a2uiCatalogId = "";
+		a2uiSurfaceId = "";
+		a2uiState = state;
+		renderA2UIDiagnostic(
+			root,
+			state?.deleted ? "Surface deleted" : "Empty A2UI frame",
+			state?.deleted
+				? `Surface "${state.surfaceId}" was deleted.`
+				: "No A2UI surface messages have been written to this frame yet.",
+		);
+		return;
+	}
+
+	const adapter = catalogRegistry()[state.catalogId];
+	if (!adapter) {
+		if (a2uiMounted) {
+			try {
+				a2uiMounted.unmount();
+			} catch {
+				// ignore adapter unmount errors
+			}
+			a2uiMounted = undefined;
+		}
+		a2uiCatalogId = "";
+		a2uiSurfaceId = "";
+		a2uiState = state;
+		const missingList = a2uiMissingCatalogs.length ? `Missing: ${a2uiMissingCatalogs.join(", ")}` : `catalogId: ${state.catalogId}`;
+		renderA2UIDiagnostic(
+			root,
+			`A2UI catalog not loaded: ${state.catalogId}`,
+			"Import and enable this catalog in the Design Catalogs tab to render this frame.",
+			missingList,
+		);
+		return;
+	}
+
+	if (a2uiMounted && a2uiCatalogId === state.catalogId && a2uiSurfaceId === state.surfaceId) {
+		a2uiState = state;
+		try {
+			a2uiMounted.update({
+				rootId: state.rootId,
+				components: state.components,
+				dataModel: state.dataModel,
+			});
+		} catch (err) {
+			renderA2UIDiagnostic(
+				root,
+				`Catalog update failed: ${state.catalogId}`,
+				err instanceof Error ? err.message : String(err),
+			);
+		}
+		return;
+	}
+
+	if (a2uiMounted) {
+		try {
+			a2uiMounted.unmount();
+		} catch {
+			// ignore adapter unmount errors
+		}
+		a2uiMounted = undefined;
+	}
+
+	// Fresh mount container prevents React createRoot reuse warnings when switching surfaces/catalogs.
+	const freshRoot = createA2UIMountRoot();
+	const onAction = (action: A2UIActionEvent) => {
+		tell({ type: "a2ui-action", file: currentFile, action });
+	};
+	const renderExternal = makeRenderExternal(state.surfaceId, onAction);
+
+	try {
+		a2uiMounted = adapter.mount(freshRoot, {
+			surfaceId: state.surfaceId,
+			catalogId: state.catalogId,
+			rootId: state.rootId,
+			components: state.components,
+			dataModel: state.dataModel,
+			renderExternal,
+			onAction,
+		});
+		a2uiCatalogId = state.catalogId;
+		a2uiSurfaceId = state.surfaceId;
+		a2uiState = state;
+	} catch (err) {
+		a2uiMounted = undefined;
+		a2uiCatalogId = "";
+		a2uiSurfaceId = "";
+		a2uiState = state;
+		renderA2UIDiagnostic(
+			freshRoot,
+			`Catalog mount failed: ${state.catalogId}`,
+			err instanceof Error ? err.message : String(err),
+		);
+	}
+}
+
+async function renderA2UI(msg: Extract<InMsg, { type: "render-a2ui" }>) {
+	const seq = ++renderSeq;
+	finishInlineEdit(false);
+	const sameFile = hasRenderedOnce && a2uiActive && currentFile === msg.file;
+	if (hasRenderedOnce && !sameFile) {
+		currentMode = undefined;
+		knownModes = [];
+		currentOverrides = [];
+	}
+	currentFile = msg.file;
+	mode = msg.mode;
+	selectedId = msg.selectedId;
+	pinNodeIds = msg.pinNodeIds ?? [];
+	lastHoverId = undefined;
+	inspected.clear();
+	a2uiMissingCatalogs = msg.missingCatalogs ?? [];
+
+	if (!a2uiActive) {
+		for (const old of document.head.querySelectorAll("[data-pine-design-head]")) old.remove();
+		for (const old of document.querySelectorAll("[data-pine-design-script]")) old.remove();
+		document.body.removeAttribute("style");
+		document.body.removeAttribute("class");
+		baseHtmlClass = "";
+		baseThemeAttrs.clear();
+		modeAppliedVarNames.clear();
+		if (currentMode) applyModeToDocument(currentMode, knownModes, currentOverrides);
+	} else if (!sameFile) {
+		baseHtmlClass = "";
+		baseThemeAttrs.clear();
+		applyModeToDocument(currentMode, knownModes, currentOverrides);
+	}
+
+	syncA2UIStyles(msg.catalogs, msg.themeCss);
+
+	let loadedFreshCatalog = false;
+	for (const cat of msg.catalogs) {
+		if (seq !== renderSeq) return;
+		if (await ensureCatalogLoaded(cat)) loadedFreshCatalog = true;
+	}
+	if (seq !== renderSeq) return;
+
+	if ((!sameFile || loadedFreshCatalog) && a2uiMounted) {
+		try {
+			a2uiMounted.unmount();
+		} catch {
+			// ignore adapter unmount errors
+		}
+		a2uiMounted = undefined;
+		a2uiCatalogId = "";
+		a2uiSurfaceId = "";
+	}
+
+	a2uiActive = true;
+	a2uiFile = msg.file;
+	hasRenderedOnce = true;
+	lastHadScripts = false;
+
+	mountOrUpdateA2UIState(msg.state);
+
+	await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+	if (seq !== renderSeq) return;
+
+	const selEl = findEl(selectedId);
+	if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
+	tell({
+		type: "rendered",
+		file: currentFile,
+		hasScripts: true,
+		externalScripts: [],
+		scrollWidth: document.documentElement.scrollWidth,
+		scrollHeight: document.documentElement.scrollHeight,
+		selected: selectedBoxPayload(selEl),
+		pinRects: measurePinRects(pinNodeIds),
+	});
+	if (document.fonts?.ready) {
+		void document.fonts.ready.then(() => {
+			if (seq === renderSeq && currentFile === msg.file) emitRects();
+		});
+	}
+}
+
+function applyA2UIDelta(msg: Extract<InMsg, { type: "a2ui-delta" }>) {
+	if (!a2uiActive || msg.file !== currentFile) return;
+	const seq = renderSeq;
+	inspected.clear();
+	mountOrUpdateA2UIState(msg.state);
+
+	requestAnimationFrame(() => {
+		requestAnimationFrame(() => {
+			if (seq !== renderSeq || !a2uiActive || currentFile !== msg.file) return;
+			const selEl = findEl(selectedId);
+			if (selEl) {
+				tell({ type: "selected", selection: describeElement(selEl), silent: true });
+			}
+			tell({
+				type: "rendered",
+				file: currentFile,
+				hasScripts: true,
+				externalScripts: [],
+				scrollWidth: document.documentElement.scrollWidth,
+				scrollHeight: document.documentElement.scrollHeight,
+				selected: selectedBoxPayload(selEl),
+				pinRects: measurePinRects(pinNodeIds),
+			});
+		});
+	});
+}
+
+function escapeAttr(raw: string): string {
+	return raw.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escapeText(raw: string): string {
+	return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escapeStyleCss(raw: string): string {
+	return raw.replace(/<\/style/gi, "<\\/style");
+}
+
+function buildSnapshotHtml(msg: Extract<InMsg, { type: "snapshot-html" }>) {
+	const file = msg.file || currentFile;
+	const htmlAttrs: string[] = ['lang="en"'];
+	const htmlClass = document.documentElement.getAttribute("class")?.trim();
+	if (htmlClass) htmlAttrs.push(`class="${escapeAttr(htmlClass)}"`);
+	for (const attr of THEME_ATTRS) {
+		const val = document.documentElement.getAttribute(attr);
+		if (val !== null) htmlAttrs.push(`${attr}="${escapeAttr(val)}"`);
+	}
+
+	const width = a2uiState?.width ?? Math.round(window.innerWidth || 1280);
+	const height = a2uiState?.height ?? Math.round(window.innerHeight || 900);
+	const label =
+		a2uiState?.label ||
+		a2uiState?.surfaceId ||
+		file.replace(/(?:\.a2ui\.jsonl|\.html?)$/i, "") ||
+		"Design";
+
+	const styleBlocks: string[] = [
+		"\t<style>html, body { margin: 0; padding: 0; min-height: 100%; }</style>",
+	];
+	for (const el of document.head.querySelectorAll("style[data-pine-a2ui-catalog]")) {
+		const slug = el.getAttribute("data-pine-a2ui-catalog") ?? "";
+		const css = el.textContent ?? "";
+		if (!css.trim()) continue;
+		const slugAttr = slug ? ` data-pine-a2ui-catalog="${escapeAttr(slug)}"` : "";
+		styleBlocks.push(`\t<style${slugAttr}>\n${escapeStyleCss(css)}\n\t</style>`);
+	}
+
+	const liveThemeEl = document.getElementById("pine-design-theme");
+	const liveThemeCss = liveThemeEl ? liveThemeEl.textContent ?? undefined : a2uiThemeCss;
+	if (liveThemeCss && liveThemeCss.trim()) {
+		styleBlocks.push(`\t<style id="pine-design-theme">\n${escapeStyleCss(liveThemeCss)}\n\t</style>`);
+	}
+
+	const sourceRoot = a2uiMountRoot && a2uiMountRoot.isConnected ? a2uiMountRoot : document.body;
+	const clone = sourceRoot.cloneNode(true) as HTMLElement;
+	for (const strip of clone.querySelectorAll(
+		"script, [data-pine-overlay], [data-pine-design-overlay], [data-pine-design-script], [data-pine-a2ui-diagnostic]",
+	)) {
+		strip.remove();
+	}
+
+	const rootClass = sourceRoot === a2uiMountRoot ? sourceRoot.className : "";
+	const bodyContent =
+		sourceRoot === a2uiMountRoot
+			? `<div id="pine-a2ui-root"${rootClass ? ` class="${escapeAttr(rootClass)}"` : ""}>${clone.innerHTML}</div>`
+			: clone.innerHTML;
+
+	const html = [
+		"<!doctype html>",
+		`<html ${htmlAttrs.join(" ")}>`,
+		"<head>",
+		'\t<meta charset="utf-8" />',
+		'\t<meta name="viewport" content="width=device-width, initial-scale=1" />',
+		`\t<meta name="pine-artboard" content="${width}x${height}" data-label="${escapeAttr(label)}" />`,
+		`\t<title>${escapeText(label)}</title>`,
+		...styleBlocks,
+		'\t<link rel="stylesheet" href="./theme.css" />',
+		"</head>",
+		"<body>",
+		bodyContent,
+		"</body>",
+		"</html>",
+		"",
+	].join("\n");
+
+	tell({
+		type: "snapshot-html-result",
+		reqId: msg.reqId,
+		file,
+		html,
+		...(liveThemeCss !== undefined ? { themeCss: liveThemeCss } : {}),
+	});
+}
+
 async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	const seq = ++renderSeq;
 	finishInlineEdit(false);
+	if (a2uiActive) teardownA2UI();
 	const sameFile = hasRenderedOnce && currentFile === msg.file;
 	if (hasRenderedOnce && !sameFile) {
 		currentMode = undefined;
@@ -966,10 +1649,11 @@ function applyTokenToDom(name: string, value: string, targetMode?: string) {
 	if (!targetMode || targetMode === "default") {
 		const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		const re = new RegExp(`(${escaped}\\s*:\\s*)([^;{}]+)(;)`);
-		for (const styleEl of document.head.querySelectorAll("style[data-pine-design-head]")) {
+		for (const styleEl of document.head.querySelectorAll("style[data-pine-design-head], style#pine-design-theme")) {
 			const raw = styleEl.textContent ?? "";
 			if (re.test(raw)) {
 				styleEl.textContent = raw.replace(re, `$1${value}$3`);
+				if (styleEl.id === "pine-design-theme") a2uiThemeCss = styleEl.textContent ?? undefined;
 				break;
 			}
 		}
@@ -1026,6 +1710,18 @@ function handleMessage(m: InMsg) {
 		void renderDocument(m);
 		return;
 	}
+	if (m.type === "render-a2ui") {
+		void renderA2UI(m);
+		return;
+	}
+	if (m.type === "a2ui-delta") {
+		applyA2UIDelta(m);
+		return;
+	}
+	if (m.type === "snapshot-html") {
+		buildSnapshotHtml(m);
+		return;
+	}
 	if (m.type === "patch-dom") {
 		applyPatchDom(m);
 		return;
@@ -1040,8 +1736,10 @@ function handleMessage(m: InMsg) {
 	if (m.type === "select") {
 		selectedId = m.nodeId;
 		const el = findEl(selectedId);
+		const info = el ? describeElement(el) : null;
+		if (info) selectedId = info.nodeId;
 		if (el && m.scroll) el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
-		tell({ type: "selected", selection: el ? describeElement(el) : null, silent: true, pulse: Boolean(m.scroll) });
+		tell({ type: "selected", selection: info, silent: true, pulse: Boolean(m.scroll) });
 		return;
 	}
 	if (m.type === "select-selector") {
@@ -1083,7 +1781,21 @@ function handleMessage(m: InMsg) {
 			return;
 		}
 		const rect = rectOf(el);
-		tell({ type: "hovered", target: rect.width > 0 || rect.height > 0 ? { nodeId: id, rect, label: labelOf(el, rect), dynamic: info?.dynamic } : null });
+		const a2ui = a2uiActive ? a2uiInfoOf(el) : {};
+		tell({
+			type: "hovered",
+			target:
+				rect.width > 0 || rect.height > 0
+					? {
+							nodeId: id,
+							rect,
+							label: labelOf(el, rect),
+							dynamic: info?.dynamic,
+							...(a2ui.componentId ? { componentId: a2ui.componentId } : {}),
+							...(a2ui.componentType ? { componentType: a2ui.componentType } : {}),
+						}
+					: null,
+		});
 		return;
 	}
 	if (m.type === "hover-clear") {

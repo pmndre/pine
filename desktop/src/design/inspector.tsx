@@ -6,7 +6,9 @@ import {
 	AlignRightIcon,
 	ArrowDownIcon,
 	ArrowUpIcon,
+	BlocksIcon,
 	ChevronDownIcon,
+	Code2Icon,
 	CopyIcon,
 	DownloadIcon,
 	ItalicIcon,
@@ -41,6 +43,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -56,7 +59,9 @@ import {
 	type ParsedHtml,
 	parseInlineStyle,
 } from "../../../src/design.ts";
+import type { A2UICatalogInfo, A2UISurfaceState } from "../../../src/design-a2ui.ts";
 import { extractCssVarRef, isCssColor, resolveCssTokenValue } from "../../../src/design-tokens.ts";
+import { A2UIComponentInspector, CatalogsPanel, type CatalogsPanelProps } from "./catalogs.tsx";
 import {
 	AffixInput,
 	type BindableToken,
@@ -139,6 +144,18 @@ export interface DesignInspectorProps {
 	onRemovePin: (id: string) => void;
 	onClearPins: () => void;
 	onSendAllPins: () => void;
+	hasWorkspace?: boolean;
+	catalogs?: readonly A2UICatalogInfo[];
+	activeCatalogIds?: readonly string[];
+	catalogsLoading?: boolean;
+	catalogsError?: string;
+	onToggleCatalog?: CatalogsPanelProps["onToggleCatalog"];
+	onImportCatalogFolder?: CatalogsPanelProps["onImportFolder"];
+	onImportCatalogFiles?: CatalogsPanelProps["onImportFiles"];
+	onRemoveCatalog?: CatalogsPanelProps["onRemoveCatalog"];
+	activeA2UISurface?: A2UISurfaceState;
+	detachingA2UI?: boolean;
+	onDetachA2UI?: (file: string) => void | Promise<void>;
 }
 
 export const DesignInspector = memo(function DesignInspector({
@@ -171,6 +188,18 @@ export const DesignInspector = memo(function DesignInspector({
 	onRemovePin,
 	onClearPins,
 	onSendAllPins,
+	hasWorkspace = true,
+	catalogs = [],
+	activeCatalogIds = [],
+	catalogsLoading = false,
+	catalogsError,
+	onToggleCatalog,
+	onImportCatalogFolder,
+	onImportCatalogFiles,
+	onRemoveCatalog,
+	activeA2UISurface,
+	detachingA2UI = false,
+	onDetachA2UI,
 }: DesignInspectorProps) {
 	const strip = useFileTabStrip(inspectorTab, true);
 	const tokenInputRef = useRef<HTMLInputElement>(null);
@@ -178,7 +207,7 @@ export const DesignInspector = memo(function DesignInspector({
 	useEffect(() => {
 		setTokenImportError(undefined);
 	}, [activeFile]);
-	const canEditTokens = Boolean(activeFile && activeFrame?.kind === "html");
+	const canEditTokens = Boolean(activeFile && (activeFrame?.kind === "html" || activeFrame?.kind === "a2ui"));
 	const openTokenPicker = () => {
 		if (!canEditTokens) return;
 		tokenInputRef.current?.click();
@@ -269,6 +298,11 @@ export const DesignInspector = memo(function DesignInspector({
 									<PaletteIcon className="hidden size-3.5 @xs/inspector:block" />
 									Tokens
 								</TabsTrigger>
+								<TabsTrigger value="catalogs" className="gap-0.5 text-xs">
+									<BlocksIcon className="hidden size-3.5 @xs/inspector:block" />
+									Catalogs
+									{activeCatalogIds.length ? <Badge variant="secondary" className="h-4 px-1 text-[10px]">{activeCatalogIds.length}</Badge> : null}
+								</TabsTrigger>
 								<TabsTrigger value="notes" className="gap-0.5 text-xs">
 									Notes
 									{workspacePins.length ? <Badge variant="secondary" className="h-4 px-1 text-[10px]">{workspacePins.length}</Badge> : null}
@@ -302,10 +336,10 @@ export const DesignInspector = memo(function DesignInspector({
 											label="Label"
 											value={activeFrame.label ?? ""}
 											placeholder={activeFrame.file}
-											className={activeFrame.kind !== "html" ? "@[240px]/sec:col-span-2" : undefined}
+											className={activeFrame.kind === "image" ? "@[240px]/sec:col-span-2" : undefined}
 											onCommit={(v) => onUpdateFrameMeta(activeFrame.file, { label: v || undefined })}
 										/>
-										{activeFrame.kind === "html" ? (
+										{activeFrame.kind === "html" || activeFrame.kind === "a2ui" ? (
 											<SelectField
 												label="Size preset"
 												items={PRESET_ITEMS}
@@ -338,8 +372,49 @@ export const DesignInspector = memo(function DesignInspector({
 								</InspectorSection>
 							) : null}
 
-							{/* Selection Inspector: HTML element OR image frame */}
-							{selection && isImageSelection ? (
+							{/* Selection Inspector: A2UI component, HTML element, OR image frame */}
+							{activeFrame?.kind === "a2ui" && !isImageSelection ? (
+								selection && selection.file === activeFrame.file && selection.componentId ? (
+									<A2UIComponentInspector
+										componentId={selection.componentId}
+										componentType={selection.componentType}
+										node={activeA2UISurface?.components[selection.componentId]}
+										surface={activeA2UISurface}
+										file={selection.file}
+										converting={detachingA2UI}
+										onClearSelection={onClearSelection}
+										onAddQuickNote={onAddQuickNote}
+										onConvertToHtml={onDetachA2UI ? () => onDetachA2UI(activeFrame.file) : undefined}
+									/>
+								) : (
+									<div className="flex flex-col gap-3">
+										<Empty className="py-8">
+											<EmptyHeader>
+												<EmptyMedia variant="icon"><MousePointer2Icon /></EmptyMedia>
+												<EmptyTitle>No component selected</EmptyTitle>
+												<EmptyDescription>Click any component on this A2UI artboard to inspect its props, bindings, or pin feedback.</EmptyDescription>
+											</EmptyHeader>
+										</Empty>
+										{onDetachA2UI ? (
+											<Button
+												size="xs"
+												variant="outline"
+												data-action="a2ui-convert-to-html"
+												disabled={detachingA2UI}
+												className="w-full"
+												onClick={() => void onDetachA2UI(activeFrame.file)}
+											>
+												{detachingA2UI ? (
+													<Spinner data-icon="inline-start" />
+												) : (
+													<Code2Icon data-icon="inline-start" />
+												)}
+												Convert to HTML
+											</Button>
+										) : null}
+									</div>
+								)
+							) : selection && isImageSelection ? (
 								<div className="flex flex-col gap-2">
 									<div className="flex items-center justify-between gap-2">
 										<div className="flex min-w-0 items-center gap-1.5">
@@ -1445,6 +1520,18 @@ export const DesignInspector = memo(function DesignInspector({
 								</Empty>
 							)}
 						</div>
+					) : inspectorTab === "catalogs" ? (
+						<CatalogsPanel
+							catalogs={catalogs}
+							activeCatalogIds={activeCatalogIds}
+							hasWorkspace={hasWorkspace}
+							loading={catalogsLoading}
+							error={catalogsError}
+							onToggleCatalog={onToggleCatalog ?? (() => {})}
+							onImportFolder={onImportCatalogFolder}
+							onImportFiles={onImportCatalogFiles ?? (() => {})}
+							onRemoveCatalog={onRemoveCatalog ?? (() => {})}
+						/>
 					) : workspacePins.length ? (
 						<div className="flex flex-col gap-2.5">
 							<div className="flex flex-wrap items-center justify-between gap-2">
@@ -1477,7 +1564,11 @@ export const DesignInspector = memo(function DesignInspector({
 													onClick={() => onFocusPin(pin.file, pin.nodeId)}
 												>
 													<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
-													<span className="truncate font-mono text-xs">&lt;{pin.tag}&gt; {pin.selector}</span>
+													<span className="truncate font-mono text-xs">
+														{pin.componentId
+															? `${pin.componentType ?? pin.tag} #${pin.componentId}`
+															: `<${pin.tag}> ${pin.selector}`}
+													</span>
 												</button>
 												<Button
 													variant="ghost"

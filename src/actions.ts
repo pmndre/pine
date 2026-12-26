@@ -400,6 +400,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	if (tool === "design" && input?.action === "export") return { cls: "local", note: "renders and writes an exported PDF or PNG inside the design workspace" };
 	if (tool === "design" && input?.action === "move") return { cls: "local", note: "moves a design workspace between session and agent scope" };
 	if (tool === "design" && input?.action === "handoff") return { cls: "local", note: "copies a design workspace to another session or agent" };
+	if (tool === "design" && input?.action === "a2ui") return { cls: "local", note: "writes or updates an A2UI frame inside the design workspace" };
 	// Subscribing changes what wakes the agent. The gate asks about it where the conversation has read outside content.
 	if (SETUP_TOOLS.includes(tool) || tool === "subscribe" || tool === "unsubscribe") return { cls: "setup" };
 	if (LOOK_TOOLS.includes(tool)) return { cls: "look" };

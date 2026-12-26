@@ -5,6 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EXT, PINE_ROOT } from "./config.ts";
+import { type DesignA2UIBundle, isDesignA2UIFile } from "./design.ts";
+import { readDesignA2UIBundle } from "./design-store.ts";
 import { errText } from "./util.ts";
 
 export type DesignExportFormat = "pdf" | "png";
@@ -56,11 +58,185 @@ function exportTurn(signal?: AbortSignal): Promise<() => void> {
 	});
 }
 
-/** Builds the safe output filename (`flyer.html` -> `flyer.pdf` / `flyer.png`). */
+/** Builds the safe output filename (`flyer.html` / `screen.a2ui.jsonl` -> `flyer.pdf` / `screen.png`). */
 export function exportFileName(file: string, format: DesignExportFormat): string {
 	const base = path.posix.basename(file.replace(/\\/g, "/")).replace(/[\0-\x1f\x7f]/g, "").trim();
-	const stem = base.replace(/\.html?$/i, "").replace(/^\.+$/, "") || "design";
+	const stem = base.replace(/(?:\.a2ui\.jsonl|\.html?)$/i, "").replace(/^\.+$/, "") || "design";
 	return `${stem}.${format}`;
+}
+
+const escapeHtmlAttr = (raw: string): string =>
+	raw.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const escapeStyleCss = (css: string): string => css.replace(/<\/style/gi, "<\\/style");
+
+const escapeInlineScript = (js: string): string => js.replace(/<\/script/gi, "<\\/script").replace(/<!--/g, "<\\!--");
+
+const serializeJsonForScript = (value: unknown): string =>
+	JSON.stringify(value)
+		.replace(/</g, "\\u003c")
+		.replace(/>/g, "\\u003e")
+		.replace(/&/g, "\\u0026")
+		.replace(/\u2028/g, "\\u2028")
+		.replace(/\u2029/g, "\\u2029");
+
+/**
+ * Builds a self-contained offline HTML document that mounts an A2UI surface bundle using inline
+ * catalog stylesheets, workspace `theme.css`, inline catalog JS bundles, and a boot script.
+ */
+export function buildA2UIExportHtml(bundle: DesignA2UIBundle): string {
+	const styleBlocks: string[] = [
+		"\t<style id=\"pine-a2ui-base\">html, body { margin: 0; padding: 0; min-height: 100%; }</style>",
+	];
+	for (const cat of bundle.catalogs) {
+		if (!cat.css?.trim()) continue;
+		styleBlocks.push(`\t<style data-pine-a2ui-catalog="${escapeHtmlAttr(cat.slug)}">\n${escapeStyleCss(cat.css)}\n\t</style>`);
+	}
+	if (bundle.themeCss?.trim()) {
+		styleBlocks.push(`\t<style id="pine-design-theme">\n${escapeStyleCss(bundle.themeCss)}\n\t</style>`);
+	}
+
+	const catalogScripts = bundle.catalogs.map(
+		(cat) => `\t<script data-pine-a2ui-catalog="${escapeHtmlAttr(cat.slug)}">\n${escapeInlineScript(cat.js)}\n\t</script>`,
+	);
+
+	const payload = serializeJsonForScript({
+		state: bundle.state ?? null,
+		missingCatalogs: bundle.missingCatalogs ?? [],
+	});
+
+	const bootScript = `\t<script>
+(function () {
+	var payload = ${payload};
+	var root = document.getElementById("pine-a2ui-root");
+	if (!root) return;
+	function showDiagnostic(heading, detail) {
+		var box = document.createElement("div");
+		box.style.cssText = "margin:16px;padding:14px 16px;border-radius:10px;border:1px dashed var(--border,#3f3f46);background:var(--card,#18181b);color:var(--foreground,#f4f4f5);font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;font-size:13px;line-height:1.5;";
+		var t = document.createElement("div");
+		t.style.cssText = "font-weight:600;margin-bottom:4px;";
+		t.textContent = heading;
+		var d = document.createElement("div");
+		d.style.cssText = "color:var(--muted-foreground,#a1a1aa);";
+		d.textContent = detail;
+		box.appendChild(t);
+		box.appendChild(d);
+		root.replaceChildren(box);
+	}
+	var state = payload.state;
+	if (!state || state.deleted) {
+		showDiagnostic("Empty A2UI frame", "No active A2UI surface state found.");
+		return;
+	}
+	var registry = globalThis.__PINE_A2UI_CATALOGS__ || {};
+	function renderExternal(container, args) {
+		var extId = args && args.catalogId;
+		var extRootId = (args && (args.rootId || args.nodeId)) || "";
+		var extAdapter = extId ? registry[extId] : undefined;
+		if (!extAdapter) {
+			var note = document.createElement("div");
+			note.style.cssText = "padding:8px 10px;border:1px dashed var(--border,#3f3f46);border-radius:8px;font-size:12px;color:var(--muted-foreground,#a1a1aa);";
+			note.textContent = "Missing catalog: " + String(extId || "unknown");
+			container.replaceChildren(note);
+			return undefined;
+		}
+		var sub = extAdapter.mount(container, {
+			surfaceId: (args && args.surfaceId) || state.surfaceId,
+			catalogId: extId,
+			rootId: extRootId,
+			components: (args && args.components) || state.components,
+			dataModel: (args && args.dataModel) || state.dataModel,
+			renderExternal: renderExternal
+		});
+		return {
+			update: function (next) {
+				if (!sub || typeof sub.update !== "function") return;
+				sub.update({
+					rootId: (next && (next.rootId || next.nodeId)) || extRootId,
+					components: (next && next.components) || state.components,
+					dataModel: (next && next.dataModel) || state.dataModel
+				});
+			},
+			unmount: function () {
+				if (sub && typeof sub.unmount === "function") sub.unmount();
+			}
+		};
+	}
+	var adapter = registry[state.catalogId];
+	if (!adapter || typeof adapter.mount !== "function") {
+		showDiagnostic(
+			"A2UI catalog not loaded: " + String(state.catalogId || "unknown"),
+			payload.missingCatalogs.length ? "Missing: " + payload.missingCatalogs.join(", ") : "Catalog bundle is unavailable."
+		);
+		return;
+	}
+	adapter.mount(root, {
+		surfaceId: state.surfaceId,
+		catalogId: state.catalogId,
+		rootId: state.rootId,
+		components: state.components,
+		dataModel: state.dataModel,
+		renderExternal: renderExternal
+	});
+})();
+	</script>`;
+
+	return [
+		"<!doctype html>",
+		'<html lang="en">',
+		"<head>",
+		'\t<meta charset="utf-8" />',
+		'\t<meta name="viewport" content="width=device-width, initial-scale=1" />',
+		...styleBlocks,
+		"</head>",
+		"<body>",
+		'\t<div id="pine-a2ui-root" class="min-h-full w-full bg-background text-foreground"></div>',
+		...catalogScripts,
+		bootScript,
+		"</body>",
+		"</html>",
+		"",
+	].join("\n");
+}
+
+/** Renders an `.a2ui.jsonl` frame offline to PDF or PNG bytes via the isolated Chromium export pipeline. */
+export async function renderDesignA2UIExport(opts: {
+	designsRoot: string;
+	slug: string;
+	file: string;
+	format: DesignExportFormat;
+	agentDesignsRoot?: string;
+	width?: number;
+	height?: number;
+	scale?: number;
+	tmpDir?: string;
+	signal?: AbortSignal;
+}): Promise<DesignExportResult | undefined> {
+	if (!isDesignA2UIFile(opts.file)) return undefined;
+	return renderDesignExport({
+		signal: opts.signal,
+		prepare() {
+			const bundle = readDesignA2UIBundle(opts.designsRoot, opts.slug, opts.file, opts.agentDesignsRoot);
+			if (!bundle || "unchanged" in bundle) return undefined;
+			const width =
+				opts.width && Number.isFinite(opts.width) && opts.width > 0
+					? opts.width
+					: bundle.state?.width ?? 1280;
+			const height =
+				opts.height && Number.isFinite(opts.height) && opts.height > 0
+					? opts.height
+					: bundle.state?.height ?? 900;
+			return {
+				html: buildA2UIExportHtml(bundle),
+				fileName: bundle.file,
+				format: opts.format,
+				width,
+				height,
+				scale: opts.scale,
+				tmpDir: opts.tmpDir,
+			};
+		},
+	});
 }
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));

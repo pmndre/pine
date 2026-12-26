@@ -1,6 +1,9 @@
 // Design mode: pure shared types, source-mapped HTML parser/instrumenter/patcher, and prompt
 // formatters used by both the daemon (tools, contextNote, HTTP API) and the UI (Design pane,
 // sandboxed artboard frame, Composer chips). No Node imports so the renderer can import it directly.
+import { isDesignA2UIFile, type A2UISurfaceState } from "./design-a2ui.ts";
+
+export { isDesignA2UIFile };
 
 export type DesignPreset = "auto" | "desktop" | "tablet" | "mobile" | "flyer-a4" | "flyer-letter" | "square" | "story" | "slide";
 
@@ -40,6 +43,10 @@ export interface DesignSelection {
 	file: string;
 	/** Transient node id assigned by parseHtmlSource/instrumentHtml (e.g. "n12"). */
 	nodeId?: string;
+	/** A2UI component id (`data-a2ui-id`) when inspecting an `.a2ui.jsonl` frame. */
+	componentId?: string;
+	/** A2UI component type (`data-a2ui-type`) when inspecting an `.a2ui.jsonl` frame. */
+	componentType?: string;
 	tag: string;
 	id?: string;
 	classes: string[];
@@ -59,6 +66,10 @@ export interface DesignPin {
 	/** Relative POSIX path in the conversation folder, or page URL for browser inspect. */
 	file: string;
 	nodeId?: string;
+	/** A2UI component id (`data-a2ui-id`) when pinning on an `.a2ui.jsonl` frame. */
+	componentId?: string;
+	/** A2UI component type (`data-a2ui-type`) when pinning on an `.a2ui.jsonl` frame. */
+	componentType?: string;
 	tag: string;
 	selector: string;
 	lines?: { start: number; end: number };
@@ -74,7 +85,7 @@ export interface DesignPin {
 	at: number;
 }
 
-export type DesignFrameKind = "html" | "image";
+export type DesignFrameKind = "html" | "image" | "a2ui";
 
 export const DESIGN_IMAGE_RE = /\.(?:png|jpe?g|webp|gif|svg|avif|bmp|ico)$/i;
 export const DESIGN_HTML_RE = /\.html?$/i;
@@ -82,11 +93,11 @@ export const DESIGN_HTML_RE = /\.html?$/i;
 export const isDesignImageFile = (file: string): boolean => DESIGN_IMAGE_RE.test(file);
 export const isDesignHtmlFile = (file: string): boolean => DESIGN_HTML_RE.test(file);
 export const designFrameKind = (file: string): DesignFrameKind | undefined =>
-	isDesignHtmlFile(file) ? "html" : isDesignImageFile(file) ? "image" : undefined;
+	isDesignA2UIFile(file) ? "a2ui" : isDesignHtmlFile(file) ? "html" : isDesignImageFile(file) ? "image" : undefined;
 
-/** A single frame (HTML artboard or reference image) positioned on a workspace's infinite canvas. */
+/** A single frame (HTML artboard, A2UI surface, or reference image) positioned on a workspace's infinite canvas. */
 export interface DesignFrameLayout {
-	/** Relative POSIX path inside the workspace folder (e.g. "index.html", "landscape.html", "ref.png"). */
+	/** Relative POSIX path inside the workspace folder (e.g. "index.html", "screen.a2ui.jsonl", "ref.png"). */
 	file: string;
 	kind: DesignFrameKind;
 	label?: string;
@@ -104,6 +115,8 @@ export interface DesignWorkspaceManifest {
 	updatedAt: number;
 	/** True when created by importing a folder indexed through `index.html` (don't auto-pull sibling files as frames). */
 	indexed?: boolean;
+	/** Ordered list of active A2UI `catalogId`s enabled on this workspace. */
+	catalogs?: string[];
 	frames: DesignFrameLayout[];
 }
 
@@ -115,9 +128,28 @@ export interface DesignWorkspaceInfo {
 	createdAt: number;
 	updatedAt: number;
 	indexed?: boolean;
+	/** Ordered list of active A2UI `catalogId`s enabled on this workspace. */
+	catalogs?: string[];
 	frames: DesignFrameLayout[];
 	/** Per-frame file modification timestamps (ms) for zero-flash image cache busting. */
 	frameMtimes?: Record<string, number>;
+}
+
+/** Bundled A2UI frame payload delivered to the sandboxed Design frame renderer. */
+export interface DesignA2UIBundle {
+	file: string;
+	etag: string;
+	source: string;
+	state?: A2UISurfaceState;
+	catalogs: Array<{
+		catalogId: string;
+		slug: string;
+		scope: DesignScope;
+		js: string;
+		css?: string;
+	}>;
+	themeCss?: string;
+	missingCatalogs?: string[];
 }
 
 export type DesignTouchKind = "created" | "updated" | "exported" | "shared";
@@ -157,6 +189,8 @@ export interface SentDesignChip {
 	tag?: string;
 	lines?: { start: number; end: number };
 	nodeId?: string;
+	componentId?: string;
+	componentType?: string;
 	pinId?: string;
 	note?: string;
 	source?: "canvas" | "browser";
@@ -347,6 +381,8 @@ export function sanitizeSelection(raw: unknown): DesignSelection | undefined {
 	const selector = cleanLine(r.selector, 300);
 	if (!file || !tag || !selector) return undefined;
 	const nodeId = typeof r.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(r.nodeId) ? r.nodeId : undefined;
+	const componentId = cleanLine(r.componentId, 120) || undefined;
+	const componentType = cleanLine(r.componentType, 120) || undefined;
 	const id = cleanLine(r.id, 120) || undefined;
 	const classes = Array.isArray(r.classes) ? cleanList(r.classes, (c) => cleanLine(c, 80) || undefined, 30) : [];
 	const lines = cleanLines(r.lines);
@@ -355,7 +391,7 @@ export function sanitizeSelection(raw: unknown): DesignSelection | undefined {
 	const attrs = cleanRecord(r.attrs, 24, 300);
 	const styles = cleanRecord(r.styles, 80, 300);
 	const rect = cleanRect(r.rect);
-	return { file, ...(nodeId ? { nodeId } : {}), tag, ...(id ? { id } : {}), classes, selector, ...(lines ? { lines } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}), ...(attrs ? { attrs } : {}), ...(styles ? { styles } : {}), ...(rect ? { rect } : {}), source };
+	return { file, ...(nodeId ? { nodeId } : {}), ...(componentId ? { componentId } : {}), ...(componentType ? { componentType } : {}), tag, ...(id ? { id } : {}), classes, selector, ...(lines ? { lines } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}), ...(attrs ? { attrs } : {}), ...(styles ? { styles } : {}), ...(rect ? { rect } : {}), source };
 }
 
 export function sanitizePin(raw: unknown): DesignPin | undefined {
@@ -369,6 +405,8 @@ export function sanitizePin(raw: unknown): DesignPin | undefined {
 	const note = cleanBlock(r.note, 2000);
 	if (!id || !file || !tag || !selector || !note) return undefined;
 	const nodeId = typeof r.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(r.nodeId) ? r.nodeId : undefined;
+	const componentId = cleanLine(r.componentId, 120) || undefined;
+	const componentType = cleanLine(r.componentType, 120) || undefined;
 	const lines = cleanLines(r.lines);
 	const text = cleanBlock(r.text, 400) || undefined;
 	const html = cleanBlock(r.html, 1200) || undefined;
@@ -377,7 +415,7 @@ export function sanitizePin(raw: unknown): DesignPin | undefined {
 	const y = cleanNum(r.y, -10_000, 50_000) ?? 0;
 	const rect = cleanRect(r.rect);
 	const at = typeof r.at === "number" && Number.isFinite(r.at) && r.at > 0 ? Math.round(r.at) : Date.now();
-	return { id, file, ...(nodeId ? { nodeId } : {}), tag, selector, ...(lines ? { lines } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}), ...(styles ? { styles } : {}), note, x, y, ...(rect ? { rect } : {}), source, at };
+	return { id, file, ...(nodeId ? { nodeId } : {}), ...(componentId ? { componentId } : {}), ...(componentType ? { componentType } : {}), tag, selector, ...(lines ? { lines } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}), ...(styles ? { styles } : {}), note, x, y, ...(rect ? { rect } : {}), source, at };
 }
 
 /** Validates a workspace folder slug under `agents/<agent>/designs/`. No slashes, dots-only, or leading dot. */
@@ -421,7 +459,7 @@ export function sanitizeFrameLayout(raw: unknown): DesignFrameLayout | undefined
 	const file = cleanDesignFile(r.file);
 	if (!file) return undefined;
 	const detected = designFrameKind(file);
-	const kind: DesignFrameKind | undefined = r.kind === "html" || r.kind === "image" ? r.kind : detected;
+	const kind: DesignFrameKind | undefined = r.kind === "html" || r.kind === "image" || r.kind === "a2ui" ? r.kind : detected;
 	if (!kind) return undefined;
 	const x = cleanNum(r.x, -50_000, 50_000) ?? 0;
 	const y = cleanNum(r.y, -50_000, 50_000) ?? 0;
@@ -439,6 +477,9 @@ export function sanitizeWorkspaceManifest(raw: unknown, fallbackName: string): D
 	const createdAt = typeof r.createdAt === "number" && Number.isFinite(r.createdAt) && r.createdAt > 0 ? Math.round(r.createdAt) : now;
 	const updatedAt = typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) && r.updatedAt > 0 ? Math.round(r.updatedAt) : now;
 	const indexed = r.indexed === true ? true : undefined;
+	const catalogs = Array.isArray(r.catalogs)
+		? cleanList(r.catalogs, (c) => cleanLine(c, 200) || undefined, 32, true)
+		: undefined;
 	const seen = new Set<string>();
 	const frames: DesignFrameLayout[] = [];
 	if (Array.isArray(r.frames)) {
@@ -450,7 +491,7 @@ export function sanitizeWorkspaceManifest(raw: unknown, fallbackName: string): D
 			if (frames.length >= MAX_FILES) break;
 		}
 	}
-	return { name, createdAt, updatedAt, ...(indexed ? { indexed } : {}), frames };
+	return { name, createdAt, updatedAt, ...(indexed ? { indexed } : {}), ...(catalogs && catalogs.length ? { catalogs } : {}), frames };
 }
 
 export function sanitizeDesignState(raw: unknown, base: DesignState = EMPTY_DESIGN): DesignState {
@@ -2390,14 +2431,18 @@ export function readDesignChips(raw: unknown): SentDesignChip[] | string {
 		if (file === undefined) return "each design chip needs a valid file path or workspace";
 		const label = cleanLine(r.label, 120) || undefined;
 		const frameKind: DesignFrameKind | undefined =
-			r.frameKind === "html" || r.frameKind === "image" ? r.frameKind : (file ? designFrameKind(file) : undefined);
+			r.frameKind === "html" || r.frameKind === "image" || r.frameKind === "a2ui"
+				? r.frameKind
+				: (file ? designFrameKind(file) : undefined);
 		const selector = cleanLine(r.selector, 300) || undefined;
 		const tag = cleanLine(r.tag, 40).toLowerCase() || undefined;
 		const lines = cleanLines(r.lines);
 		const nodeId = typeof r.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(r.nodeId) ? r.nodeId : undefined;
+		const componentId = cleanLine(r.componentId, 120) || undefined;
+		const componentType = cleanLine(r.componentType, 120) || undefined;
 		const pinId = cleanLine(r.pinId, 64) || undefined;
 		const note = cleanBlock(r.note, 2000) || undefined;
-		const key = `${kind}\0${scope ?? ""}\0${workspace ?? ""}\0${file}\0${pinId ?? ""}\0${selector ?? ""}`;
+		const key = `${kind}\0${scope ?? ""}\0${workspace ?? ""}\0${file}\0${pinId ?? ""}\0${componentId ?? ""}\0${selector ?? ""}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
 		out.push({
@@ -2412,6 +2457,8 @@ export function readDesignChips(raw: unknown): SentDesignChip[] | string {
 			...(tag ? { tag } : {}),
 			...(lines ? { lines } : {}),
 			...(nodeId ? { nodeId } : {}),
+			...(componentId ? { componentId } : {}),
+			...(componentType ? { componentType } : {}),
 			...(pinId ? { pinId } : {}),
 			...(note ? { note } : {}),
 			...(source === "browser" ? { source } : {}),
@@ -2431,9 +2478,14 @@ export function formatDesignRefsNote(chips: ReadonlyArray<SentDesignChip>): stri
 				...pins.map((p, i) => {
 					const loc = p.lines ? `:${p.lines.start}-${p.lines.end}` : "";
 					const ws = p.workspace ? `${p.workspace}/` : "";
+					const comp = p.componentId
+						? ` [A2UI componentId="${p.componentId}"${p.componentType ? ` (${p.componentType})` : ""}]`
+						: p.componentType
+							? ` [A2UI ${p.componentType}]`
+							: "";
 					const sel = p.selector ? ` \`${p.selector}\`` : "";
 					const tag = p.tag ? ` (<${p.tag}>)` : "";
-					return `${i + 1}. ${ws}${p.file}${loc}${sel}${tag}\n   Note: ${p.note ?? ""}`;
+					return `${i + 1}. ${ws}${p.file}${loc}${comp}${sel}${tag}\n   Note: ${p.note ?? ""}`;
 				}),
 			].join("\n"),
 		);
@@ -2484,8 +2536,9 @@ export function formatDesignNote(state: DesignState | undefined, workspaceDir?: 
 	if (state.selection) {
 		const s = state.selection;
 		const loc = s.lines ? ` (lines ${s.lines.start}–${s.lines.end})` : "";
+		const comp = s.componentId ? ` [A2UI componentId="${s.componentId}"${s.componentType ? ` (${s.componentType})` : ""}]` : "";
 		const txt = s.text ? ` — "${s.text.replace(/\s+/g, " ").slice(0, 120)}"` : "";
-		lines.push(`Selected element in design pane: <${s.tag}> \`${s.selector}\` in ${s.file}${loc}${txt}. Call design with action "status" for its full HTML and computed styles.`);
+		lines.push(`Selected element in design pane: <${s.tag}> \`${s.selector}\`${comp} in ${s.file}${loc}${txt}. Call design with action "status" for its full HTML and computed styles.`);
 	}
 	if (state.pins.length) {
 		lines.push(`Design pane has ${state.pins.length} pinned annotation${state.pins.length === 1 ? "" : "s"} waiting. Call design with action "status" to read all pins, and action "clear_pins" after applying them.`);
@@ -2509,6 +2562,9 @@ export function formatDesignStatus(state: DesignState, workspaceDir?: string): s
 		out.push("");
 		out.push("## Selected element");
 		out.push(`- File: ${s.file}${s.lines ? ` (lines ${s.lines.start}–${s.lines.end})` : ""}`);
+		if (s.componentId || s.componentType) {
+			out.push(`- A2UI component: ${s.componentId ?? "(unknown)"}${s.componentType ? ` (${s.componentType})` : ""}`);
+		}
 		out.push(`- Selector: ${s.selector} (<${s.tag}>${s.id ? `#${s.id}` : ""}${s.classes.length ? `.${s.classes.join(".")}` : ""})`);
 		if (s.rect) out.push(`- Box: ${Math.round(s.rect.width)}×${Math.round(s.rect.height)} at (${Math.round(s.rect.x)}, ${Math.round(s.rect.y)})`);
 		if (s.text) out.push(`- Text: ${s.text}`);
@@ -2523,7 +2579,8 @@ export function formatDesignStatus(state: DesignState, workspaceDir?: string): s
 		out.push(`## Pinned annotations (${state.pins.length})`);
 		state.pins.forEach((p, i) => {
 			const loc = p.lines ? ` (lines ${p.lines.start}–${p.lines.end})` : "";
-			out.push(`${i + 1}. [${p.id}] ${p.file}${loc} — \`${p.selector}\` (<${p.tag}>): ${p.note}`);
+			const comp = p.componentId ? ` [A2UI componentId="${p.componentId}"${p.componentType ? ` (${p.componentType})` : ""}]` : "";
+			out.push(`${i + 1}. [${p.id}] ${p.file}${loc}${comp} — \`${p.selector}\` (<${p.tag}>): ${p.note}`);
 			if (p.text) out.push(`   Text: "${p.text.replace(/\s+/g, " ").slice(0, 140)}"`);
 			if (p.html) out.push(`   HTML: ${p.html.replace(/\s+/g, " ").slice(0, 240)}`);
 		});
@@ -2540,15 +2597,17 @@ export function formatDesignPinsForPrompt(pins: ReadonlyArray<DesignPin>, select
 				"[Design annotations]",
 				...pins.map((p, i) => {
 					const loc = p.lines ? `:${p.lines.start}-${p.lines.end}` : "";
+					const comp = p.componentId ? ` [A2UI componentId="${p.componentId}"${p.componentType ? ` (${p.componentType})` : ""}]` : "";
 					const text = p.text ? ` | text: "${p.text.replace(/\s+/g, " ").slice(0, 100)}"` : "";
-					return `${i + 1}. ${p.file}${loc} \`${p.selector}\` (<${p.tag}>)${text}\n   Note: ${p.note}`;
+					return `${i + 1}. ${p.file}${loc}${comp} \`${p.selector}\` (<${p.tag}>)${text}\n   Note: ${p.note}`;
 				}),
 			].join("\n"),
 		);
 	} else if (selection) {
 		const loc = selection.lines ? `:${selection.lines.start}-${selection.lines.end}` : "";
+		const comp = selection.componentId ? ` [A2UI componentId="${selection.componentId}"${selection.componentType ? ` (${selection.componentType})` : ""}]` : "";
 		const text = selection.text ? ` | text: "${selection.text.replace(/\s+/g, " ").slice(0, 120)}"` : "";
-		blocks.push(`[Design selection] ${selection.file}${loc} \`${selection.selector}\` (<${selection.tag}>)${text}`);
+		blocks.push(`[Design selection] ${selection.file}${loc}${comp} \`${selection.selector}\` (<${selection.tag}>)${text}`);
 	}
 	return blocks.join("\n\n");
 }

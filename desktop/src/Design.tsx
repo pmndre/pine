@@ -12,6 +12,7 @@ import {
 	type CssTokenUpdate,
 	DESIGN_IMAGE_RE,
 	DESIGN_PRESETS,
+	type DesignA2UIBundle,
 	type DesignFrameLayout,
 	type DesignPatchOp,
 	type DesignPin,
@@ -19,7 +20,10 @@ import {
 	type DesignScope,
 	type DesignSelection,
 	type DesignState,
+	type DesignToken,
+	type DesignTokenMode,
 	type DesignWorkspaceInfo,
+	extractCssModes,
 	type HtmlNode,
 	isDesignHtmlFile,
 	isDesignImageFile,
@@ -30,6 +34,7 @@ import {
 	patchHtmlModeTokens,
 	selectorOf,
 } from "../../src/design.ts";
+import type { A2UICatalogInfo, A2UIMessage, A2UISurfaceState } from "../../src/design-a2ui.ts";
 import { importDtcgResolver, isDtcgResolverDocument, serializeDtcgResolver } from "../../src/design-resolver.ts";
 import { importDtcgTokens, serializeDtcgTokens } from "../../src/design-tokens.ts";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -51,6 +56,7 @@ import { api, bytesOf, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { DISK, store, type Tab } from "./model.ts";
 import { errText } from "./text.ts";
+import type { CatalogActionResult, CatalogPackFiles } from "./design/catalogs.tsx";
 import { FrameHeader, FrameMenu } from "./design/frame-header.tsx";
 import { DesignInspector } from "./design/inspector.tsx";
 import { PendingPinPopover } from "./design/pending-pin.tsx";
@@ -96,8 +102,140 @@ interface FrameConnection {
 	port: MessagePort;
 	ready: boolean;
 	rendered?: { html: string; assets: FrameBundle["assets"] };
+	a2ui?: {
+		catalogs: DesignA2UIBundle["catalogs"];
+		themeCss: string;
+		missingSig: string;
+		state: A2UISurfaceState;
+	};
 	scripted?: boolean;
 	pinRects?: Record<string, BoxRect>;
+}
+
+interface FrameTokenAnalysis {
+	tokens: DesignToken[];
+	modes: DesignTokenMode[];
+	tokensByMode: Record<string, DesignToken[]>;
+	initialMode: string;
+}
+
+const DEFAULT_TOKEN_MODE: DesignTokenMode = {
+	id: "default",
+	label: "Default",
+	apply: { kind: "default" },
+	selector: ":root",
+};
+
+function sameA2UICatalogs(
+	a: DesignA2UIBundle["catalogs"],
+	b: DesignA2UIBundle["catalogs"],
+): boolean {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (
+			a[i].catalogId !== b[i].catalogId ||
+			a[i].slug !== b[i].slug ||
+			a[i].js !== b[i].js ||
+			(a[i].css ?? "") !== (b[i].css ?? "")
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function emptyA2UISurface(b: DesignA2UIBundle): A2UISurfaceState {
+	return {
+		surfaceId: "main",
+		catalogId: b.catalogs[0]?.catalogId ?? "",
+		rootId: "root",
+		components: {},
+		dataModel: {},
+	};
+}
+
+function analyzeA2UIBundleTokens(b: DesignA2UIBundle): FrameTokenAnalysis {
+	const modeMap = new Map<string, { mode: DesignTokenMode; tokens: DesignToken[]; seen: Set<string> }>();
+	modeMap.set("default", { mode: DEFAULT_TOKEN_MODE, tokens: [], seen: new Set() });
+
+	const mergeResult = (res: { modes: DesignTokenMode[]; tokensByMode: Record<string, DesignToken[]> }) => {
+		for (const m of res.modes) {
+			const list = res.tokensByMode[m.id] ?? [];
+			if (m.id === "default") {
+				const def = modeMap.get("default")!;
+				for (const tok of list) {
+					if (def.seen.has(tok.name)) continue;
+					def.seen.add(tok.name);
+					def.tokens.push(tok);
+				}
+				continue;
+			}
+			if (!list.length) continue;
+			let entry = modeMap.get(m.id);
+			if (!entry) {
+				entry = { mode: m, tokens: [], seen: new Set() };
+				modeMap.set(m.id, entry);
+			} else if (entry.mode.apply.kind === "media" && m.apply.kind !== "media") {
+				entry.mode = m;
+			}
+			for (const tok of list) {
+				if (entry.seen.has(tok.name)) continue;
+				entry.seen.add(tok.name);
+				entry.tokens.push(tok);
+			}
+		}
+	};
+
+	if (b.themeCss) mergeResult(extractCssModes(b.themeCss, "theme.css"));
+	for (const cat of b.catalogs) {
+		if (!cat.css) continue;
+		mergeResult(extractCssModes(cat.css, "theme.css"));
+	}
+
+	const modes: DesignTokenMode[] = [];
+	const tokensByMode: Record<string, DesignToken[]> = {};
+	for (const entry of modeMap.values()) {
+		modes.push(entry.mode);
+		tokensByMode[entry.mode.id] = entry.tokens;
+	}
+	return {
+		tokens: tokensByMode.default ?? [],
+		modes,
+		tokensByMode,
+		initialMode: "default",
+	};
+}
+
+function effectiveTokensOf(
+	analysis: FrameTokenAnalysis,
+	modeId: string,
+): { tokens: DesignToken[]; overriddenNames: Set<string>; mode: DesignTokenMode } {
+	const defaultMode = analysis.modes.find((m) => m.id === "default") ?? DEFAULT_TOKEN_MODE;
+	const mode = analysis.modes.find((m) => m.id === modeId) ?? defaultMode;
+	const baseTokens = analysis.tokensByMode.default ?? analysis.tokens;
+	if (mode.id === "default") {
+		return { tokens: baseTokens, overriddenNames: new Set(), mode };
+	}
+	const modeTokens = analysis.tokensByMode[mode.id] ?? [];
+	const byName = new Map<string, DesignToken>();
+	const overriddenNames = new Set<string>();
+	for (const tok of modeTokens) {
+		if (!byName.has(tok.name)) byName.set(tok.name, tok);
+		overriddenNames.add(tok.name);
+	}
+	const tokens: DesignToken[] = [];
+	const seen = new Set<string>();
+	for (const base of baseTokens) {
+		tokens.push(byName.get(base.name) ?? base);
+		seen.add(base.name);
+	}
+	for (const extra of modeTokens) {
+		if (seen.has(extra.name)) continue;
+		seen.add(extra.name);
+		tokens.push(extra);
+	}
+	return { tokens, overriddenNames, mode };
 }
 
 // Dirty flags for split imperative canvas painting (avoids touching frames/headers/pins on hover).
@@ -149,6 +287,7 @@ function useTabDesignState(tab: Tab) {
  */
 const HtmlFrameStage = memo(function HtmlFrameStage({
 	file,
+	kind = "html",
 	frameKey,
 	width,
 	height,
@@ -156,6 +295,7 @@ const HtmlFrameStage = memo(function HtmlFrameStage({
 	setIframeEl,
 }: {
 	file: string;
+	kind?: "html" | "a2ui";
 	frameKey: number;
 	width: number;
 	height: number;
@@ -186,7 +326,7 @@ const HtmlFrameStage = memo(function HtmlFrameStage({
 			ref={bindStage}
 			data-slot="design-stage"
 			data-frame-file={file}
-			data-frame-kind="html"
+			data-frame-kind={kind}
 			style={stageStyle}
 			className="absolute top-0 left-0 bg-white shadow-md ring-1 ring-black/10 dark:ring-white/15"
 		>
@@ -328,6 +468,29 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const bundlesRef = useRef<Record<string, FrameBundle>>(initialCache?.bundles ?? {});
 	bundlesRef.current = bundles;
 
+	const [a2uiBundles, setA2uiBundles] = useState<Record<string, DesignA2UIBundle>>({});
+	const a2uiBundlesRef = useRef<Record<string, DesignA2UIBundle>>({});
+	a2uiBundlesRef.current = a2uiBundles;
+
+	const [catalogs, setCatalogs] = useState<A2UICatalogInfo[]>([]);
+	const [activeCatalogIds, setActiveCatalogIds] = useState<string[]>([]);
+	const activeCatalogIdsRef = useRef<string[]>([]);
+	activeCatalogIdsRef.current = activeCatalogIds;
+	const [catalogsLoading, setCatalogsLoading] = useState(false);
+	const [catalogsError, setCatalogsError] = useState<string | undefined>(undefined);
+	const [detachingA2UI, setDetachingA2UI] = useState(false);
+	const snapshotWaitersRef = useRef(
+		new Map<
+			string,
+			{
+				file: string;
+				resolve: (res: { html: string; themeCss?: string }) => void;
+				reject: (err: Error) => void;
+				timer: ReturnType<typeof setTimeout>;
+			}
+		>(),
+	);
+
 	const [loadError, setLoadError] = useState<string | undefined>(undefined);
 	const [saving, setSaving] = useState(false);
 	const [exporting, setExporting] = useState<string | undefined>(undefined);
@@ -420,17 +583,30 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const analysisByFileRef = useRef(analysisByFile);
 	analysisByFileRef.current = analysisByFile;
 
+	const a2uiAnalysisByFile = useMemo(() => {
+		const map = new Map<string, FrameTokenAnalysis>();
+		for (const [file, b] of Object.entries(a2uiBundles)) {
+			map.set(file, analyzeA2UIBundleTokens(b));
+		}
+		return map;
+	}, [a2uiBundles]);
+	const a2uiAnalysisByFileRef = useRef(a2uiAnalysisByFile);
+	a2uiAnalysisByFileRef.current = a2uiAnalysisByFile;
+
 	const activeBundle = resolvedActiveFile ? bundles[resolvedActiveFile] : undefined;
 	const activeAnalysis = resolvedActiveFile ? analysisByFile.get(resolvedActiveFile) : undefined;
+	const activeA2UIBundle = resolvedActiveFile ? a2uiBundles[resolvedActiveFile] : undefined;
+	const activeA2UIAnalysis = resolvedActiveFile ? a2uiAnalysisByFile.get(resolvedActiveFile) : undefined;
 	const activeParsed = activeAnalysis?.parsed;
-	const activeTokens = activeAnalysis?.tokens ?? [];
-	const activeModes = activeAnalysis?.modes ?? [];
+	const activeTokenSource: FrameTokenAnalysis | undefined = activeAnalysis ?? activeA2UIAnalysis;
+	const activeTokens = activeTokenSource?.tokens ?? [];
+	const activeModes = activeTokenSource?.modes ?? [];
 	const activeModeId = resolvedActiveFile
-		? (activeModeByFile[resolvedActiveFile] ?? activeAnalysis?.initialMode ?? "default")
+		? (activeModeByFile[resolvedActiveFile] ?? activeTokenSource?.initialMode ?? "default")
 		: "default";
 	const activeEffective = useMemo(
-		() => (activeAnalysis ? effectiveTokensForMode(activeAnalysis, activeModeId) : undefined),
-		[activeAnalysis, activeModeId],
+		() => (activeTokenSource ? effectiveTokensOf(activeTokenSource, activeModeId) : undefined),
+		[activeTokenSource, activeModeId],
 	);
 
 	const allExternalScripts = useMemo(() => {
@@ -460,10 +636,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	}, []);
 
 	const sendModeToFrame = useCallback(
-		(file: string, modeId: string) => {
-			const analysis = analysisByFileRef.current.get(file);
+		(file: string, modeId: string, fallbackAnalysis?: FrameTokenAnalysis) => {
+			const own = analysisByFileRef.current.get(file) ?? a2uiAnalysisByFileRef.current.get(file);
+			const analysis =
+				own && (modeId === "default" || own.modes.some((m) => m.id === modeId))
+					? own
+					: (fallbackAnalysis ?? own);
 			if (!analysis) return;
-			const eff = effectiveTokensForMode(analysis, modeId);
+			const eff = effectiveTokensOf(analysis, modeId);
 			sendToFrame(file, {
 				type: "set-mode",
 				mode: eff.mode,
@@ -479,9 +659,28 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	const onModeChange = useCallback(
 		(file: string, modeId: string) => {
-			activeModeByFileRef.current = { ...activeModeByFileRef.current, [file]: modeId };
-			setActiveModeByFile((prev) => (prev[file] === modeId ? prev : { ...prev, [file]: modeId }));
-			sendModeToFrame(file, modeId);
+			const sourceAnalysis = analysisByFileRef.current.get(file) ?? a2uiAnalysisByFileRef.current.get(file);
+			const targetFiles = new Set<string>([file]);
+			for (const f of workspaceRef.current?.frames ?? []) {
+				if (f.kind === "html" || f.kind === "a2ui") targetFiles.add(f.file);
+			}
+			const nextModes = { ...activeModeByFileRef.current };
+			for (const target of targetFiles) nextModes[target] = modeId;
+			activeModeByFileRef.current = nextModes;
+			setActiveModeByFile((prev) => {
+				let changed = false;
+				const next = { ...prev };
+				for (const target of targetFiles) {
+					if (next[target] !== modeId) {
+						next[target] = modeId;
+						changed = true;
+					}
+				}
+				return changed ? next : prev;
+			});
+			for (const target of targetFiles) {
+				sendModeToFrame(target, modeId, sourceAnalysis);
+			}
 		},
 		[sendModeToFrame],
 	);
@@ -527,6 +726,12 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			connection.port.onmessage = null;
 			connection.port.close();
 			portsRef.current.delete(file);
+		}
+		for (const [reqId, waiter] of snapshotWaitersRef.current.entries()) {
+			if (waiter.file !== file) continue;
+			clearTimeout(waiter.timer);
+			snapshotWaitersRef.current.delete(reqId);
+			waiter.reject(new Error("Frame closed before snapshot completed."));
 		}
 		if (editingTargetRef.current?.file === file) {
 			editingTargetRef.current = undefined;
@@ -688,12 +893,17 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		syncShieldState();
 	}, [mode, inlineEditing, syncShieldState]);
 
-	// Cleanup rAFs on unmount.
+	// Cleanup rAFs and pending snapshot waiters on unmount.
 	useEffect(() => {
 		return () => {
 			if (paintRafRef.current !== undefined) cancelAnimationFrame(paintRafRef.current);
 			if (hoverRafRef.current !== undefined) cancelAnimationFrame(hoverRafRef.current);
 			paintRafRef.current = hoverRafRef.current = undefined;
+			for (const waiter of snapshotWaitersRef.current.values()) {
+				clearTimeout(waiter.timer);
+				waiter.reject(new Error("Design panel unmounted."));
+			}
+			snapshotWaitersRef.current.clear();
 		};
 	}, []);
 
@@ -743,6 +953,32 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		void refreshWorkspaces();
 	}, [refreshWorkspaces]);
 
+	// Fetch workspace & agent A2UI catalogs whenever workspace/scope/agent changes.
+	const catalogSeqRef = useRef(0);
+	const refreshCatalogs = useCallback(async () => {
+		const seq = ++catalogSeqRef.current;
+		setCatalogsLoading(true);
+		setCatalogsError(undefined);
+		try {
+			const res = await api.designCatalogs(agent, {
+				...(activeSlug ? { workspace: activeSlug, scope: activeScope } : {}),
+				session,
+			});
+			if (seq !== catalogSeqRef.current) return;
+			setCatalogs(res.catalogs);
+			setActiveCatalogIds(res.active);
+		} catch (e) {
+			if (seq !== catalogSeqRef.current) return;
+			setCatalogsError(errText(e));
+		} finally {
+			if (seq === catalogSeqRef.current) setCatalogsLoading(false);
+		}
+	}, [agent, activeSlug, activeScope, session]);
+
+	useEffect(() => {
+		void refreshCatalogs();
+	}, [refreshCatalogs]);
+
 	// Load active workspace metadata + ETag-validated HTML bundles.
 	const loadSeqRef = useRef(0);
 	const openKeyRef = useRef<string | undefined | null>(activeCacheKey);
@@ -770,24 +1006,45 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					workspaceRef.current = scopedWs;
 				}
 				const htmlFrames = scopedWs.frames.filter((f) => f.kind === "html");
+				const a2uiFrames = scopedWs.frames.filter((f) => f.kind === "a2ui");
 				const currentBundles = resetState ? {} : bundlesRef.current;
-				const loaded = await Promise.all(
-					htmlFrames.map(async (f) => {
-						const prev = currentBundles[f.file];
-						try {
-							const b = await api.designBundleIfChanged(agent, slug, f.file, prev?.etag, opts);
-							if (b.unchanged) {
-								if (prev) return [f.file, prev] as const;
-								// Cache had no local bundle despite etag: fetch full bundle.
-								const full = await api.designBundle(agent, slug, f.file, opts);
-								return [f.file, { file: full.file, html: full.html, assets: full.assets, etag: full.etag }] as const;
+				const currentA2ui = resetState ? {} : a2uiBundlesRef.current;
+				const [loaded, loadedA2ui] = await Promise.all([
+					Promise.all(
+						htmlFrames.map(async (f) => {
+							const prev = currentBundles[f.file];
+							try {
+								const b = await api.designBundleIfChanged(agent, slug, f.file, prev?.etag, opts);
+								if (b.unchanged) {
+									if (prev) return [f.file, prev] as const;
+									// Cache had no local bundle despite etag: fetch full bundle.
+									const full = await api.designBundle(agent, slug, f.file, opts);
+									return [f.file, { file: full.file, html: full.html, assets: full.assets, etag: full.etag }] as const;
+								}
+								return [f.file, { file: b.file, html: b.html, assets: b.assets, etag: b.etag }] as const;
+							} catch {
+								return prev ? ([f.file, prev] as const) : undefined;
 							}
-							return [f.file, { file: b.file, html: b.html, assets: b.assets, etag: b.etag }] as const;
-						} catch {
-							return prev ? ([f.file, prev] as const) : undefined;
-						}
-					}),
-				);
+						}),
+					),
+					Promise.all(
+						a2uiFrames.map(async (f): Promise<readonly [string, DesignA2UIBundle] | undefined> => {
+							const prev = currentA2ui[f.file];
+							try {
+								const b = await api.designA2UI(agent, slug, f.file, { etag: prev?.etag || undefined, ...opts });
+								if ("unchanged" in b) {
+									if (prev) return [f.file, prev] as const;
+									const full = await api.designA2UI(agent, slug, f.file, opts);
+									if ("unchanged" in full) return undefined;
+									return [f.file, full] as const;
+								}
+								return [f.file, b] as const;
+							} catch {
+								return prev ? ([f.file, prev] as const) : undefined;
+							}
+						}),
+					),
+				]);
 				if (seq !== loadSeqRef.current) return;
 				setBundles((prev) => {
 					const next: Record<string, FrameBundle> = {};
@@ -804,6 +1061,25 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					}
 					return !changed && Object.keys(prev).length === Object.keys(next).length ? prev : next;
 				});
+				setA2uiBundles((prev) => {
+					const next: Record<string, DesignA2UIBundle> = {};
+					let changed = false;
+					for (const item of loadedA2ui) {
+						if (!item) continue;
+						const [file, b] = item;
+						const old = prev[file];
+						const same =
+							old === b ||
+							(old &&
+								old.etag === b.etag &&
+								old.themeCss === b.themeCss &&
+								old.state === b.state &&
+								sameA2UICatalogs(old.catalogs, b.catalogs));
+						next[file] = same ? old : b;
+						if (next[file] !== old) changed = true;
+					}
+					return !changed && Object.keys(prev).length === Object.keys(next).length ? prev : next;
+				});
 			} catch (e) {
 				if (seq !== loadSeqRef.current) return;
 				const msg = errText(e);
@@ -811,6 +1087,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					setLoadError(msg);
 					setWorkspace(undefined);
 					setBundles({});
+					setA2uiBundles({});
 				}
 			}
 		},
@@ -851,6 +1128,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (cached?.camera) cameraRef.current = { ...cached.camera };
 			setWorkspace(cached?.workspace);
 			setBundles(cached?.bundles ?? {});
+			setA2uiBundles({});
 			schedulePaint(DIRTY_ALL);
 		}
 		if (activeSlug) void loadWorkspace(activeSlug, activeScope, !cached?.workspace);
@@ -873,6 +1151,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		setActiveModeByFile(retain);
 		setExtScriptsByFile(retain);
 		setFrameKeys(retain);
+		setA2uiBundles(retain);
 	}, [workspace, frameMap]);
 
 	// Hot-reload active workspace ONLY on external disk/code/agent changes (never on clicks or self-saves).
@@ -885,8 +1164,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		if (!activeSlug || !activeCacheKey || activeCacheKey !== prev.activeCacheKey) return;
 		if (diskTick !== prev.diskTick || agentTick !== prev.agentTick || (codeTick !== prev.codeTick && codeTick !== selfCodeTickRef.current)) {
 			void loadWorkspace(activeSlug, activeScope, false);
+			if (diskTick !== prev.diskTick || agentTick !== prev.agentTick) void refreshCatalogs();
 		}
-	}, [codeTick, diskTick, agentTick, activeCacheKey, activeSlug, activeScope, loadWorkspace, refreshWorkspaces]);
+	}, [codeTick, diskTick, agentTick, activeCacheKey, activeSlug, activeScope, loadWorkspace, refreshWorkspaces, refreshCatalogs]);
 
 	// Push instrumented HTML to each booted HTML iframe when its bundle changes.
 	useEffect(() => {
@@ -921,6 +1201,135 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			});
 		}
 	}, [workspace, bundles, analysisByFile, bootTick, sendToFrame]);
+
+	// Push A2UI surface bundles to booted A2UI iframes: full `render-a2ui` on initial load or when
+	// catalogs/themeCss change, and in-place `a2ui-delta` when only the surface state changes.
+	useEffect(() => {
+		if (!workspace) return;
+		for (const f of workspace.frames) {
+			if (f.kind !== "a2ui") continue;
+			const connection = portsRef.current.get(f.file);
+			const b = a2uiBundles[f.file];
+			if (!connection?.ready || !b) continue;
+
+			const state = b.state ?? emptyA2UISurface(b);
+			const themeCss = b.themeCss ?? "";
+			const missingSig = (b.missingCatalogs ?? []).join(",");
+			const prev = connection.a2ui;
+			const envUnchanged = Boolean(
+				prev &&
+				sameA2UICatalogs(prev.catalogs, b.catalogs) &&
+				prev.themeCss === themeCss &&
+				prev.missingSig === missingSig,
+			);
+
+			if (envUnchanged && prev) {
+				if (prev.state === state) continue;
+				connection.a2ui = { ...prev, state };
+				sendToFrame(f.file, {
+					type: "a2ui-delta",
+					file: b.file,
+					state,
+				});
+				continue;
+			}
+
+			connection.a2ui = {
+				catalogs: b.catalogs,
+				themeCss,
+				missingSig,
+				state,
+			};
+			const framePins = workspacePinsRef.current.filter((p) => p.file === f.file);
+			sendToFrame(f.file, {
+				type: "render-a2ui",
+				file: b.file,
+				state,
+				catalogs: b.catalogs.map((c) => ({
+					catalogId: c.catalogId,
+					slug: c.slug,
+					js: c.js,
+					...(c.css !== undefined ? { css: c.css } : {}),
+				})),
+				...(b.themeCss !== undefined ? { themeCss: b.themeCss } : {}),
+				selectedId: selectionRef.current?.file === f.file ? selectionRef.current.nodeId : undefined,
+				mode: modeRef.current,
+				pinNodeIds: framePins.map((p) => p.nodeId).filter((id): id is string => Boolean(id)),
+				...(b.missingCatalogs?.length ? { missingCatalogs: b.missingCatalogs } : {}),
+			});
+		}
+	}, [workspace, a2uiBundles, bootTick, sendToFrame]);
+
+	// Stream live A2UI deltas straight to the mounted iframe (< 100ms, zero iframe reload).
+	useEffect(() => {
+		const onA2UIEvent = (ev: Event) => {
+			const detail = (ev as CustomEvent<Record<string, unknown>>).detail;
+			if (!detail || typeof detail !== "object") return;
+			const evAgent = typeof detail.agent === "string" ? detail.agent : "";
+			const evWorkspace = typeof detail.workspace === "string" ? detail.workspace : "";
+			const evScope: DesignScope = detail.scope === "session" || detail.scope === "agent" ? detail.scope : "agent";
+			const evSession = typeof detail.session === "string" ? detail.session : "";
+			const evFile = typeof detail.file === "string" ? detail.file : "";
+			if (!evFile || evAgent !== agent) return;
+			const ws = workspaceRef.current;
+			if (!ws || ws.slug !== evWorkspace) return;
+			const curScope = ws.scope ?? activeScope;
+			if (evScope !== curScope) return;
+			if (evScope === "session" && evSession && evSession !== session) return;
+
+			const nextState = detail.state && typeof detail.state === "object" ? (detail.state as A2UISurfaceState) : undefined;
+			const nextMessages = Array.isArray(detail.messages) ? (detail.messages as A2UIMessage[]) : undefined;
+
+			// Brand-new frame not yet in the workspace manifest: reload workspace + bundles.
+			if (!frameMapRef.current.has(evFile)) {
+				void loadWorkspace(ws.slug, curScope, false);
+				return;
+			}
+
+			const existingBundle = a2uiBundlesRef.current[evFile];
+			if (!existingBundle || !nextState) {
+				void loadWorkspace(ws.slug, curScope, false);
+				return;
+			}
+
+			// If the new surface references a catalog not yet bundled on this frame, reload its bundle.
+			const loadedIds = new Set(existingBundle.catalogs.map((c) => c.catalogId));
+			const knownMissing = new Set(existingBundle.missingCatalogs ?? []);
+			const neededIds = new Set<string>();
+			if (nextState.catalogId?.trim()) neededIds.add(nextState.catalogId.trim());
+			for (const node of Object.values(nextState.components)) {
+				const ov = typeof node["@catalogId"] === "string" ? node["@catalogId"].trim() : "";
+				if (ov) neededIds.add(ov);
+			}
+			for (const id of neededIds) {
+				if (!loadedIds.has(id) && !knownMissing.has(id)) {
+					void loadWorkspace(ws.slug, curScope, false);
+					return;
+				}
+			}
+
+			const conn = portsRef.current.get(evFile);
+			if (conn?.ready && conn.a2ui) {
+				conn.a2ui = { ...conn.a2ui, state: nextState };
+				sendToFrame(evFile, {
+					type: "a2ui-delta",
+					file: evFile,
+					state: nextState,
+					...(nextMessages ? { messages: nextMessages } : {}),
+				});
+			}
+
+			const updatedBundle: DesignA2UIBundle = {
+				...existingBundle,
+				etag: "",
+				state: nextState,
+			};
+			a2uiBundlesRef.current = { ...a2uiBundlesRef.current, [evFile]: updatedBundle };
+			setA2uiBundles((prev) => ({ ...prev, [evFile]: updatedBundle }));
+		};
+		window.addEventListener("pine:design-a2ui", onA2UIEvent);
+		return () => window.removeEventListener("pine:design-a2ui", onA2UIEvent);
+	}, [agent, session, activeScope, loadWorkspace, sendToFrame]);
 
 	// Sync tool mode to all booted HTML iframes.
 	useEffect(() => {
@@ -1126,14 +1535,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		const frame = frameMap.get(targetFile)!;
 		fitFrameOnCanvas(targetFile);
 		const wantsZone = Boolean((focus.nodeId && focus.nodeId !== IMAGE_NODE_ID) || focus.selector || focus.lines);
-		if (frame.kind !== "html" || !wantsZone) {
+		if ((frame.kind !== "html" && frame.kind !== "a2ui") || !wantsZone) {
 			pendingZoneZoomRef.current = null;
 			handledFocusSeqRef.current = focus.seq;
 			clearSelection();
 			return;
 		}
 		const conn = portsRef.current.get(targetFile);
-		if (!conn?.ready || !conn.rendered) return;
+		if (!conn?.ready || (!conn.rendered && !conn.a2ui)) return;
 		const parsed = analysisByFile.get(targetFile)?.parsed;
 		let resolvedNodeId = focus.nodeId && focus.nodeId !== IMAGE_NODE_ID && (!parsed || parsed.byId.has(focus.nodeId))
 			? focus.nodeId
@@ -1197,8 +1606,72 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const applyPatch = useCallback(
 		(file: string, op: DesignPatchOp) => {
 			const cur = bundlesRef.current[file];
+			const curA2ui = a2uiBundlesRef.current[file];
+
+			// Shared `theme.css` token edit triggered from an A2UI frame: update `theme.css` and broadcast live to ALL frames.
+			if (!cur && curA2ui && op.op === "setToken") {
+				const ws = workspaceRef.current;
+				if (!ws) return;
+				const prevThemeCss = curA2ui.themeCss ?? "";
+				const modeSel = op.modeSelector?.trim();
+				const patched = patchCssModeTokens(prevThemeCss, modeSel, [{ name: op.name, value: op.value }]);
+				if (!patched.changed) return;
+
+				const nextCss = patched.css;
+				const nextA2ui: Record<string, DesignA2UIBundle> = {};
+				for (const [frameFile, b] of Object.entries(a2uiBundlesRef.current)) {
+					nextA2ui[frameFile] = { ...b, themeCss: nextCss, etag: "" };
+					const conn = portsRef.current.get(frameFile);
+					if (conn?.ready && conn.a2ui) {
+						conn.a2ui = { ...conn.a2ui, themeCss: nextCss };
+					}
+				}
+				setA2uiBundles((prev) => ({ ...prev, ...nextA2ui }));
+
+				const nextAsset = {
+					mime: "text/css; charset=utf-8",
+					data: arrayBufferToBase64(new TextEncoder().encode(nextCss).buffer),
+				};
+				const nextHtmlByFrame: Record<string, FrameBundle> = {};
+				for (const [frameFile, b] of Object.entries(bundlesRef.current)) {
+					if (!b.assets["theme.css"]) continue;
+					const nextAssets = { ...b.assets, "theme.css": nextAsset };
+					nextHtmlByFrame[frameFile] = { ...b, assets: nextAssets, etag: undefined };
+					const conn = portsRef.current.get(frameFile);
+					if (conn?.ready && conn.rendered) {
+						conn.rendered = { html: conn.rendered.html, assets: nextAssets };
+					}
+				}
+				if (Object.keys(nextHtmlByFrame).length) {
+					setBundles((prev) => ({ ...prev, ...nextHtmlByFrame }));
+				}
+
+				for (const [frameFile, conn] of portsRef.current.entries()) {
+					if (!conn.ready) continue;
+					sendToFrame(frameFile, {
+						type: "patch-dom",
+						op: "setToken",
+						name: op.name,
+						value: op.value,
+						...(op.mode ? { mode: op.mode } : {}),
+					});
+				}
+
+				setSaving(true);
+				void api
+					.writeDesignFrame(agent, ws.slug, "theme.css", nextCss, { session, scope: ws.scope ?? activeScope })
+					.then(() => {
+						selfCodeTickRef.current = tab.codeTick + 1;
+						tab.codeTick++;
+						tab.touch();
+					})
+					.catch((e) => store.flash(`Could not save design edit: ${errText(e)}`, "bad"))
+					.finally(() => setSaving(false));
+				return;
+			}
+
 			if (!cur) return;
-			// External linked stylesheet token edit (e.g. `tokens.css`): patch the CSS file and broadcast live to all frames that link it.
+			// External linked stylesheet token edit (e.g. `tokens.css` or `theme.css`): patch the CSS file and broadcast live to all frames that link it.
 			if (op.op === "setToken" && op.file && cur.assets[op.file]) {
 				const cssFile = op.file;
 				const ws = workspaceRef.current;
@@ -1238,6 +1711,24 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					}
 				}
 				setBundles((prev) => ({ ...prev, ...nextByFrame }));
+				if (cssFile === "theme.css" && Object.keys(a2uiBundlesRef.current).length) {
+					const nextA2ui: Record<string, DesignA2UIBundle> = {};
+					for (const [frameFile, b] of Object.entries(a2uiBundlesRef.current)) {
+						nextA2ui[frameFile] = { ...b, themeCss: patched.css, etag: "" };
+						const conn = portsRef.current.get(frameFile);
+						if (conn?.ready && conn.a2ui) {
+							conn.a2ui = { ...conn.a2ui, themeCss: patched.css };
+							sendToFrame(frameFile, {
+								type: "patch-dom",
+								op: "setToken",
+								name: op.name,
+								value: op.value,
+								...(op.mode ? { mode: op.mode } : {}),
+							});
+						}
+					}
+					setA2uiBundles((prev) => ({ ...prev, ...nextA2ui }));
+				}
 				setSaving(true);
 				void api
 					.writeDesignFrame(agent, ws.slug, cssFile, patched.css, { session, scope: ws.scope ?? activeScope })
@@ -1383,13 +1874,18 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	const exportTokens = useCallback((file: string, format: "tokens" | "resolver" = "tokens") => {
 		const cur = bundlesRef.current[file];
+		const curA2ui = a2uiBundlesRef.current[file];
 		const ws = workspaceRef.current;
-		const analysis = cur ? analyzeBundle(cur) : undefined;
+		const analysis: FrameTokenAnalysis | undefined = cur
+			? analyzeBundle(cur)
+			: curA2ui
+				? (a2uiAnalysisByFileRef.current.get(file) ?? analyzeA2UIBundleTokens(curA2ui))
+				: undefined;
 		if (!analysis) {
 			store.flash("No CSS tokens to export.", "bad", 3000);
 			return;
 		}
-		const frameStem = basenameOf(file).replace(/\.html?$/i, "");
+		const frameStem = basenameOf(file).replace(/\.a2ui\.jsonl$|\.html?$/i, "");
 		const rawStem = frameStem && frameStem.toLowerCase() !== "index" ? frameStem : (ws?.slug || frameStem || "design");
 		const safeStem = rawStem.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "design";
 
@@ -1417,7 +1913,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		}
 
 		const modeId = activeModeByFileRef.current[file] ?? analysis.initialMode ?? "default";
-		const eff = effectiveTokensForMode(analysis, modeId);
+		const eff = effectiveTokensOf(analysis, modeId);
 		const tokens = eff.tokens;
 		if (!tokens.length) {
 			store.flash("No CSS tokens to export.", "bad", 3000);
@@ -1436,8 +1932,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		(file: string, rawJson: string, filename: string): { ok: boolean; error?: string } => {
 			const ws = workspaceRef.current;
 			const cur = bundlesRef.current[file];
-			if (!ws || !cur) {
-				const error = "Open an HTML artboard before importing tokens.";
+			const curA2ui = a2uiBundlesRef.current[file];
+			if (!ws || (!cur && !curA2ui)) {
+				const error = "Open an HTML or A2UI artboard before importing tokens.";
 				store.flash(error, "bad", 5000);
 				return { ok: false, error };
 			}
@@ -1449,6 +1946,148 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				store.flash(error, "bad", 6000);
 				return { ok: false, error };
 			}
+
+			// A2UI frame import path: writes directly to workspace `theme.css` and broadcasts to ALL frames.
+			if (!cur && curA2ui) {
+				const analysis = a2uiAnalysisByFileRef.current.get(file) ?? analyzeA2UIBundleTokens(curA2ui);
+				type A2UIImportBatch = {
+					modeSelector?: string;
+					tokens: ReadonlyArray<{ name: string; value: string }>;
+				};
+				let batches: A2UIImportBatch[];
+				let skippedCount = 0;
+				let isResolver = false;
+				let totalImportedTokens = 0;
+				let importedModesCount = 0;
+				let activeModeLabel: string | undefined;
+
+				if (isDtcgResolverDocument(parsedJson)) {
+					isResolver = true;
+					const res = importDtcgResolver(parsedJson as Record<string, unknown>, analysis.tokens, analysis.tokensByMode);
+					if (!res.ok) {
+						store.flash(res.error, "bad", 6000);
+						return { ok: false, error: res.error };
+					}
+					skippedCount = res.skipped.length;
+					batches = [];
+					if (res.base.length) batches.push({ modeSelector: ":root", tokens: res.base });
+					for (const m of res.modes) {
+						if (!m.tokens.length) continue;
+						const existingMode = analysis.modes.find(
+							(em) => em.id !== "default" && (em.id === m.id || em.id === m.context.toLowerCase()),
+						);
+						batches.push({ modeSelector: existingMode?.selector || m.selector, tokens: m.tokens });
+						importedModesCount++;
+					}
+					totalImportedTokens = res.base.length + res.modes.reduce((sum, m) => sum + m.tokens.length, 0);
+				} else {
+					const modeId = activeModeByFileRef.current[file] ?? analysis.initialMode ?? "default";
+					const eff = effectiveTokensOf(analysis, modeId);
+					const activeMode = eff.mode;
+					const existingForImport = activeMode.id !== "default"
+						? [...(analysis.tokensByMode[activeMode.id] ?? []), ...analysis.tokens]
+						: analysis.tokens;
+					const parsed = importDtcgTokens(
+						parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)
+							? (parsedJson as Record<string, unknown>)
+							: rawJson,
+						existingForImport,
+					);
+					if (!parsed.ok) {
+						store.flash(parsed.error, "bad", 6000);
+						return { ok: false, error: parsed.error };
+					}
+					skippedCount = parsed.skipped.length;
+					totalImportedTokens = parsed.tokens.length;
+					if (activeMode.id !== "default") activeModeLabel = activeMode.label;
+					batches = [{ modeSelector: activeMode.id !== "default" ? activeMode.selector : undefined, tokens: parsed.tokens }];
+				}
+
+				let workingThemeCss = curA2ui.themeCss ?? "";
+				let changed = false;
+				let totalUpdated = 0;
+				let totalAdded = 0;
+				for (const batch of batches) {
+					const cssRes = patchCssModeTokens(workingThemeCss, batch.modeSelector, batch.tokens);
+					if (cssRes.changed) {
+						workingThemeCss = cssRes.css;
+						changed = true;
+						totalUpdated += cssRes.updated;
+						totalAdded += cssRes.added;
+					}
+				}
+
+				const modeLabelPart = isResolver && importedModesCount > 0
+					? ` + ${importedModesCount} ${importedModesCount === 1 ? "mode" : "modes"}`
+					: activeModeLabel
+						? ` into ${activeModeLabel}`
+						: "";
+				if (!changed) {
+					const skipNote = skippedCount ? `, ${skippedCount} skipped` : "";
+					store.flash(`Imported ${totalImportedTokens} tokens${modeLabelPart} from ${filename} (already up to date${skipNote})`, "good", 2400);
+					return { ok: true };
+				}
+
+				const canFastPatchDom = !isResolver && !activeModeLabel;
+				const nextA2ui: Record<string, DesignA2UIBundle> = {};
+				for (const [frameFile, b] of Object.entries(a2uiBundlesRef.current)) {
+					nextA2ui[frameFile] = { ...b, themeCss: workingThemeCss, etag: "" };
+					const conn = portsRef.current.get(frameFile);
+					if (canFastPatchDom && conn?.ready && conn.a2ui) {
+						conn.a2ui = { ...conn.a2ui, themeCss: workingThemeCss };
+					}
+				}
+				setA2uiBundles((prev) => ({ ...prev, ...nextA2ui }));
+
+				const nextAsset = {
+					mime: "text/css; charset=utf-8",
+					data: arrayBufferToBase64(new TextEncoder().encode(workingThemeCss).buffer),
+				};
+				const nextHtmlByFrame: Record<string, FrameBundle> = {};
+				for (const [frameFile, b] of Object.entries(bundlesRef.current)) {
+					if (!b.assets["theme.css"]) continue;
+					const nextAssets = { ...b.assets, "theme.css": nextAsset };
+					nextHtmlByFrame[frameFile] = { ...b, assets: nextAssets, etag: undefined };
+					const conn = portsRef.current.get(frameFile);
+					if (canFastPatchDom && conn?.ready && conn.rendered) {
+						conn.rendered = { html: conn.rendered.html, assets: nextAssets };
+					}
+				}
+				if (Object.keys(nextHtmlByFrame).length) {
+					setBundles((prev) => ({ ...prev, ...nextHtmlByFrame }));
+				}
+
+				if (canFastPatchDom && batches[0]?.tokens.length) {
+					const domTokens = batches[0].tokens.map((t) => ({ name: t.name, value: t.value }));
+					for (const [frameFile, conn] of portsRef.current.entries()) {
+						if (!conn.ready) continue;
+						sendToFrame(frameFile, { type: "patch-dom", op: "setTokens", tokens: domTokens });
+					}
+				}
+
+				setSaving(true);
+				void api
+					.writeDesignFrame(agent, ws.slug, "theme.css", workingThemeCss, { session, scope: ws.scope ?? activeScope })
+					.then(() => {
+						selfCodeTickRef.current = tab.codeTick + 1;
+						tab.codeTick++;
+						tab.touch();
+					})
+					.catch((e) => {
+						store.flash(`Could not save imported tokens: ${errText(e)}`, "bad", 6000);
+					})
+					.finally(() => setSaving(false));
+
+				const parts: string[] = [];
+				if (totalUpdated) parts.push(`${totalUpdated} updated`);
+				if (totalAdded) parts.push(`${totalAdded} added`);
+				if (skippedCount) parts.push(`${skippedCount} skipped`);
+				const summary = parts.length ? ` (${parts.join(", ")})` : "";
+				store.flash(`Imported ${totalImportedTokens} tokens${modeLabelPart} from ${filename}${summary}`, "good", 3000);
+				return { ok: true };
+			}
+
+			if (!cur) return { ok: false, error: "Frame bundle not loaded." };
 
 			const analysis = analyzeBundle(cur);
 			const existingBaseByName = new Map(analysis.tokens.map((t) => [t.name, t]));
@@ -1668,6 +2307,22 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			}
 
 			setBundles((prev) => ({ ...prev, ...nextByFrame }));
+			if (changedCssSet.has("theme.css") && Object.keys(a2uiBundlesRef.current).length) {
+				const nextThemeCss = workingCssByFile["theme.css"];
+				const nextA2ui: Record<string, DesignA2UIBundle> = {};
+				const themeDomTokens = singleBatchCssUpdates.get("theme.css") ?? [];
+				for (const [frameFile, b] of Object.entries(a2uiBundlesRef.current)) {
+					nextA2ui[frameFile] = { ...b, themeCss: nextThemeCss, etag: "" };
+					const conn = portsRef.current.get(frameFile);
+					if (canFastPatchDom && conn?.ready && conn.a2ui) {
+						conn.a2ui = { ...conn.a2ui, themeCss: nextThemeCss };
+						if (themeDomTokens.length) {
+							sendToFrame(frameFile, { type: "patch-dom", op: "setTokens", tokens: themeDomTokens });
+						}
+					}
+				}
+				setA2uiBundles((prev) => ({ ...prev, ...nextA2ui }));
+			}
 			setSaving(true);
 
 			const writes: Array<Promise<unknown>> = [];
@@ -1759,7 +2414,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				connection.scripted = Boolean(m.hasScripts);
 				const ext = Array.isArray(m.externalScripts) ? m.externalScripts.map(String) : [];
 				setExtScriptsByFile((prev) => (sameStrings(prev[file] ?? [], ext) ? prev : { ...prev, [file]: ext }));
-				const analysis = analysisByFileRef.current.get(file);
+				const analysis = analysisByFileRef.current.get(file) ?? a2uiAnalysisByFileRef.current.get(file);
 				const chosen = activeModeByFileRef.current[file];
 				if (analysis && (chosen !== undefined || analysis.initialMode !== "default")) {
 					sendModeToFrame(file, chosen ?? analysis.initialMode);
@@ -1871,9 +2526,13 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				pendingZoneZoomRef.current = null;
 				zoomToZone(file, rect);
 			}
+			const componentId = typeof raw.componentId === "string" && raw.componentId ? raw.componentId : undefined;
+			const componentType = typeof raw.componentType === "string" && raw.componentType ? raw.componentType : undefined;
 			const nextSel: DesignSelection = {
 				file,
 				nodeId,
+				...(componentId ? { componentId } : {}),
+				...(componentType ? { componentType } : {}),
 				tag: String(raw.tag ?? parsedNode?.tag ?? "div"),
 				id: typeof raw.id === "string" ? raw.id : undefined,
 				classes: Array.isArray(raw.classes) ? raw.classes.map(String) : [],
@@ -1922,9 +2581,13 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				};
 				schedulePaint(DIRTY_SELECTION);
 			}
+			const componentId = typeof raw.componentId === "string" && raw.componentId ? raw.componentId : undefined;
+			const componentType = typeof raw.componentType === "string" && raw.componentType ? raw.componentType : undefined;
 			const sel: DesignSelection = {
 				file,
 				nodeId,
+				...(componentId ? { componentId } : {}),
+				...(componentType ? { componentType } : {}),
 				tag: String(raw.tag ?? "div"),
 				id: typeof raw.id === "string" ? raw.id : undefined,
 				classes: Array.isArray(raw.classes) ? raw.classes.map(String) : [],
@@ -1939,6 +2602,20 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			selectionRef.current = sel;
 			void store.updateDesign(tab, { open: true, activeFile: file, selection: sel });
 			setPendingPin({ file, x: Number(m.x ?? 0), y: Number(m.y ?? 0), selection: sel });
+			return;
+		}
+		if (m.type === "snapshot-html-result" && typeof m.reqId === "string") {
+			const waiter = snapshotWaitersRef.current.get(m.reqId);
+			if (!waiter || waiter.file !== file) return;
+			snapshotWaitersRef.current.delete(m.reqId);
+			clearTimeout(waiter.timer);
+			const html = typeof m.html === "string" ? m.html : "";
+			const themeCss = typeof m.themeCss === "string" ? m.themeCss : undefined;
+			if (!html.trim()) waiter.reject(new Error("Frame returned an empty HTML snapshot."));
+			else waiter.resolve({ html, themeCss });
+			return;
+		}
+		if (m.type === "a2ui-action") {
 			return;
 		}
 		if (m.type === "pin-click") {
@@ -2031,10 +2708,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				}
 			}
 			if (!insideDesign) return;
-			if ((e.key === "Backspace" || e.key === "Delete") && sel?.nodeId && sel.nodeId !== IMAGE_NODE_ID && !sel.nodeId.startsWith("dyn")) {
+			const selFrame = sel ? frameMapRef.current.get(sel.file) : undefined;
+			if (selFrame?.kind === "html" && (e.key === "Backspace" || e.key === "Delete") && sel?.nodeId && sel.nodeId !== IMAGE_NODE_ID && !sel.nodeId.startsWith("dyn")) {
 				e.preventDefault();
 				applyPatch(sel.file, { op: "delete", nodeId: sel.nodeId });
-			} else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && sel?.nodeId && sel.nodeId !== IMAGE_NODE_ID && !sel.nodeId.startsWith("dyn")) {
+			} else if (selFrame?.kind === "html" && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && sel?.nodeId && sel.nodeId !== IMAGE_NODE_ID && !sel.nodeId.startsWith("dyn")) {
 				e.preventDefault();
 				applyPatch(sel.file, { op: "duplicate", nodeId: sel.nodeId });
 			}
@@ -2536,6 +3214,205 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		[agent, session, activeScope, createNewWorkspace, loadWorkspace, refreshWorkspaces, stillOpen, tab],
 	);
 
+	const createA2UIFrame = useCallback(async () => {
+		const ws = workspaceRef.current;
+		if (!ws) return;
+		const sc = ws.scope ?? activeScope;
+		const catalogId = activeCatalogIdsRef.current[0] ?? ws.catalogs?.[0];
+		if (!catalogId) {
+			setInspectorOpen(true);
+			setInspectorTab("catalogs");
+			store.flash("Import and enable a catalog first to create an A2UI frame.", "warn", 3200);
+			return;
+		}
+		try {
+			const res = await api.createDesignFrame(agent, {
+				workspace: ws.slug,
+				kind: "a2ui",
+				catalogId,
+				session,
+				scope: sc,
+			});
+			if (!stillOpen(ws.slug, sc)) return;
+			const scopedWs: DesignWorkspaceInfo = { ...res.workspace, scope: sc };
+			setWorkspace(scopedWs);
+			workspaceRef.current = scopedWs;
+			await store.updateDesign(tab, {
+				open: true,
+				activeFile: res.frame.file,
+				files: scopedWs.frames.map((f) => f.file),
+				selection: null,
+			});
+			await loadWorkspace(ws.slug, sc, false);
+			await refreshWorkspaces();
+			fitFrameOnCanvas(res.frame.file);
+			store.flash(`Added ${res.frame.file}`, "good", 1800);
+		} catch (e) {
+			store.flash(`Could not create A2UI frame: ${errText(e)}`, "bad", 5000);
+		}
+	}, [agent, session, activeScope, stillOpen, tab, loadWorkspace, refreshWorkspaces, fitFrameOnCanvas]);
+
+	const detachA2UIFrame = useCallback(
+		async (file: string) => {
+			const ws = workspaceRef.current;
+			if (!ws) return;
+			const sc = ws.scope ?? activeScope;
+			const conn = portsRef.current.get(file);
+			if (!conn?.ready) {
+				store.flash("A2UI frame is still loading — try again in a moment.", "warn", 3000);
+				return;
+			}
+			const reqId = `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+			setDetachingA2UI(true);
+			try {
+				const snapshot = await new Promise<{ html: string; themeCss?: string }>((resolve, reject) => {
+					const timer = setTimeout(() => {
+						snapshotWaitersRef.current.delete(reqId);
+						reject(new Error("Timed out waiting for HTML snapshot from A2UI frame."));
+					}, 10_000);
+					snapshotWaitersRef.current.set(reqId, { file, resolve, reject, timer });
+					sendToFrame(file, { type: "snapshot-html", file, reqId });
+				});
+				const res = await api.designDetachA2UI(agent, {
+					workspace: ws.slug,
+					file,
+					html: snapshot.html,
+					...(snapshot.themeCss !== undefined ? { themeCss: snapshot.themeCss } : {}),
+					scope: sc,
+					session,
+				});
+				if (!stillOpen(ws.slug, sc)) return;
+				const scopedWs: DesignWorkspaceInfo = { ...res.workspace, scope: sc };
+				setWorkspace(scopedWs);
+				workspaceRef.current = scopedWs;
+				await store.updateDesign(tab, {
+					open: true,
+					activeFile: res.frame.file,
+					files: scopedWs.frames.map((f) => f.file),
+					selection: null,
+				});
+				await loadWorkspace(ws.slug, sc, false);
+				await refreshWorkspaces();
+				fitFrameOnCanvas(res.frame.file);
+				store.flash(`Converted to ${res.frame.file}`, "good", 2400);
+			} catch (e) {
+				store.flash(`Could not convert to HTML: ${errText(e)}`, "bad", 5000);
+			} finally {
+				setDetachingA2UI(false);
+			}
+		},
+		[agent, session, activeScope, sendToFrame, stillOpen, tab, loadWorkspace, refreshWorkspaces, fitFrameOnCanvas],
+	);
+
+	const handleImportCatalogFolder = useCallback(
+		async (sourceDir: string, catalogScope: DesignScope): Promise<CatalogActionResult> => {
+			const ws = workspaceRef.current;
+			const sc = ws?.scope ?? activeScope;
+			try {
+				const res = await api.designImportCatalog(agent, {
+					...(ws ? { workspace: ws.slug, scope: sc } : {}),
+					session,
+					catalogScope,
+					sourceDir,
+				});
+				if (res.workspace && ws && res.workspace.slug === ws.slug && stillOpen(ws.slug, sc)) {
+					setWorkspace({ ...res.workspace, scope: sc });
+				}
+				await refreshCatalogs();
+				if (ws) await loadWorkspace(ws.slug, sc, false);
+				store.flash(`Imported catalog "${res.catalog.title}"`, "good", 2400);
+				return { ok: true };
+			} catch (e) {
+				const error = errText(e);
+				store.flash(`Could not import catalog: ${error}`, "bad", 5000);
+				return { ok: false, error };
+			}
+		},
+		[agent, session, activeScope, stillOpen, refreshCatalogs, loadWorkspace],
+	);
+
+	const handleImportCatalogFiles = useCallback(
+		async (files: CatalogPackFiles, catalogScope: DesignScope, slug?: string): Promise<CatalogActionResult> => {
+			const ws = workspaceRef.current;
+			const sc = ws?.scope ?? activeScope;
+			try {
+				const res = await api.designImportCatalog(agent, {
+					...(ws ? { workspace: ws.slug, scope: sc } : {}),
+					session,
+					catalogScope,
+					...(slug ? { slug } : {}),
+					files,
+				});
+				if (res.workspace && ws && res.workspace.slug === ws.slug && stillOpen(ws.slug, sc)) {
+					setWorkspace({ ...res.workspace, scope: sc });
+				}
+				await refreshCatalogs();
+				if (ws) await loadWorkspace(ws.slug, sc, false);
+				store.flash(`Imported catalog "${res.catalog.title}"`, "good", 2400);
+				return { ok: true };
+			} catch (e) {
+				const error = errText(e);
+				store.flash(`Could not import catalog: ${error}`, "bad", 5000);
+				return { ok: false, error };
+			}
+		},
+		[agent, session, activeScope, stillOpen, refreshCatalogs, loadWorkspace],
+	);
+
+	const handleToggleCatalog = useCallback(
+		async (catalogId: string, active: boolean): Promise<CatalogActionResult> => {
+			const ws = workspaceRef.current;
+			if (!ws) return { ok: false, error: "Open a workspace first." };
+			const sc = ws.scope ?? activeScope;
+			const prev = activeCatalogIdsRef.current;
+			const next = active
+				? (prev.includes(catalogId) ? prev : [...prev, catalogId])
+				: prev.filter((id) => id !== catalogId);
+			try {
+				const res = await api.designSetWorkspaceCatalogs(agent, ws.slug, next, { session, scope: sc });
+				if (stillOpen(ws.slug, sc)) {
+					setWorkspace({ ...res.workspace, scope: sc });
+					setActiveCatalogIds(res.workspace.catalogs ?? next);
+				}
+				await refreshCatalogs();
+				await loadWorkspace(ws.slug, sc, false);
+				return { ok: true };
+			} catch (e) {
+				const error = errText(e);
+				store.flash(`Could not update catalogs: ${error}`, "bad", 5000);
+				return { ok: false, error };
+			}
+		},
+		[agent, session, activeScope, stillOpen, refreshCatalogs, loadWorkspace],
+	);
+
+	const handleRemoveCatalog = useCallback(
+		async (catalog: A2UICatalogInfo): Promise<CatalogActionResult> => {
+			const ws = workspaceRef.current;
+			const sc = ws?.scope ?? activeScope;
+			try {
+				const res = await api.designRemoveCatalog(agent, {
+					slug: catalog.slug,
+					catalogScope: catalog.scope,
+					...(ws ? { workspace: ws.slug, scope: sc } : {}),
+					session,
+				});
+				if (res.workspace && ws && res.workspace.slug === ws.slug && stillOpen(ws.slug, sc)) {
+					setWorkspace({ ...res.workspace, scope: sc });
+				}
+				await refreshCatalogs();
+				if (ws) await loadWorkspace(ws.slug, sc, false);
+				store.flash(`Removed catalog "${catalog.title}"`, "good", 2000);
+				return { ok: true };
+			} catch (e) {
+				const error = errText(e);
+				store.flash(`Could not remove catalog: ${error}`, "bad", 5000);
+				return { ok: false, error };
+			}
+		},
+		[agent, session, activeScope, stillOpen, refreshCatalogs, loadWorkspace],
+	);
+
 	const importLocalFiles = useCallback(
 		async (files: FileList | File[], target: "current" | "new", chosenScope: DesignScope = "session") => {
 			const accepted = [...files].filter(
@@ -2661,6 +3538,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			hoverOverlayRef.current = null;
 			setWorkspace(undefined);
 			setBundles({});
+			setA2uiBundles({});
 			await store.updateDesign(tab, { open: true, workspace: null, scope: null, activeFile: null, files: [], selection: null, pins: [] });
 			await refreshWorkspaces();
 			store.flash(`Deleted "${name}"`, "good", 2200);
@@ -2774,7 +3652,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (!ws) return;
 			const sc = ws.scope ?? activeScope;
 			const frame = frameMapRef.current.get(file);
-			const stem = basenameOf(file).replace(/\.html?$/i, "") || "design";
+			const stem = basenameOf(file).replace(/\.a2ui\.jsonl$|\.html?$/i, "") || "design";
 			const suggestedName = `${stem}.${format}`;
 			const body = {
 				workspace: ws.slug,
@@ -2840,6 +3718,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			await store.addDesignPin(tab, {
 				file: s.file,
 				nodeId: s.nodeId === IMAGE_NODE_ID ? undefined : s.nodeId,
+				...(s.componentId ? { componentId: s.componentId } : {}),
+				...(s.componentType ? { componentType: s.componentType } : {}),
 				tag: s.tag,
 				selector: s.selector,
 				lines: s.lines,
@@ -2866,6 +3746,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			await store.addDesignPin(tab, {
 				file: sel.file,
 				nodeId: sel.nodeId === IMAGE_NODE_ID ? undefined : sel.nodeId,
+				...(sel.componentId ? { componentId: sel.componentId } : {}),
+				...(sel.componentType ? { componentType: sel.componentType } : {}),
 				tag: sel.tag,
 				selector: sel.selector,
 				lines: sel.lines,
@@ -2971,12 +3853,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	const frameActions = useMemo(() => ({
 		exporting,
+		detachingA2UI,
 		onRename: renameFrame,
 		onDuplicate: duplicateFrame,
 		onExportFile: exportFrameFile,
 		onExportHtml: exportFrameHtml,
+		onDetachA2UI: detachA2UIFrame,
 		onDelete: setDeletingFrame,
-	}), [exporting, renameFrame, duplicateFrame, exportFrameFile, exportFrameHtml]);
+	}), [exporting, detachingA2UI, renameFrame, duplicateFrame, exportFrameFile, exportFrameHtml, detachA2UIFrame]);
 	const frameMenu = useMemo(() => activeFrame && <FrameMenu frame={activeFrame} {...frameActions} />, [activeFrame, frameActions]);
 	const acceptAttr = `.html,.htm,text/html,${DESIGN_IMAGE_RE.source ? "image/*" : "image/*"}`;
 
@@ -3047,12 +3931,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				saving={saving}
 				exporting={exporting}
 				pinCount={workspacePins.length}
+				hasActiveCatalogs={activeCatalogIds.length > 0}
 				zoomReadoutRef={zoomReadoutRef}
 				onPickerOpen={refreshWorkspaces}
 				onOpenWorkspace={onOpenWorkspace}
 				onCloseWorkspace={onCloseWorkspace}
 				onCreateWorkspace={createNewWorkspace}
 				onAddFrame={addFrameToWorkspace}
+				onCreateA2UIFrame={createA2UIFrame}
 				onTriggerFilePicker={triggerFilePicker}
 				onOpenFolder={openFolderIntoDesign}
 				onRenameWorkspace={renameCurrentWorkspace}
@@ -3223,10 +4109,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 						>
 							{/* All workspace frames rendered side by side on the infinite canvas */}
 							{frames.map((f) =>
-								f.kind === "html" ? (
+								f.kind === "html" || f.kind === "a2ui" ? (
 									<HtmlFrameStage
 										key={`${workspace.slug}:${f.file}`}
 										file={f.file}
+										kind={f.kind}
 										frameKey={frameKeys[f.file] ?? 0}
 										width={f.width}
 										height={f.height}
@@ -3342,7 +4229,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				</ResizablePanel>
 
 				{/* Resizable Inspector Panel (right on wide viewports, bottom on narrow viewports) */}
-				{inspectorOpen && activeFrame ? (
+				{inspectorOpen && workspace ? (
 					<>
 						<ResizableHandle
 							key={inspectorWide ? "handle-right" : "handle-below"}
@@ -3400,6 +4287,18 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 								onRemovePin={onRemovePin}
 								onClearPins={onClearPins}
 								onSendAllPins={onSendAllPins}
+								hasWorkspace={Boolean(workspace)}
+								catalogs={catalogs}
+								activeCatalogIds={activeCatalogIds}
+								catalogsLoading={catalogsLoading}
+								catalogsError={catalogsError}
+								onToggleCatalog={handleToggleCatalog}
+								onImportCatalogFolder={handleImportCatalogFolder}
+								onImportCatalogFiles={handleImportCatalogFiles}
+								onRemoveCatalog={handleRemoveCatalog}
+								activeA2UISurface={activeA2UIBundle?.state}
+								detachingA2UI={detachingA2UI}
+								onDetachA2UI={detachA2UIFrame}
 							/>
 						</ResizablePanel>
 					</>

@@ -43,6 +43,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["acp claude code gemini", /^acp($|#)/],
 		["opencode model", /^acp($|#)/],
 		["delegate subagent", /^agents($|#)/],
+		["a2ui catalog design pack", /^design($|#)/],
 		["talk to another thread", /^agents#talking-to-another-conversation$/],
 		["ask another conversation", /^agents#talking-to-another-conversation$/],
 		["reference another conversation chip", /^(agents|desktop|api)($|#)/],
