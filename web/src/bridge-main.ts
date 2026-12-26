@@ -102,10 +102,11 @@ async function main() {
 		conversationLink: conv.conversation,
 		// On an iPhone or iPad a link opens the browser, never the app: the owner chooses before the code is used.
 		choose: onIosDevice(navigator.userAgent, navigator.maxTouchPoints) ? (pairing) => chooseApp(pairing, location.href, choiceView(document), (url) => location.assign(url)) : undefined,
+		// Launches pine://conversation/... on explicit click/Enter (avoiding Chromium's user-gesture block on async redirects).
 		chooseConversation: (ref, hasMachine) =>
 			chooseConversationApp(
 				ref,
-				{ hasMachine, autoOpen: isDesktopBrowser(navigator.userAgent, navigator.maxTouchPoints) },
+				{ hasMachine },
 				conversationChoiceView(document, ref, hasMachine),
 				(url) => location.assign(url),
 			),
