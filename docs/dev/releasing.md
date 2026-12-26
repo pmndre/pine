@@ -38,6 +38,25 @@ Always forward and never with a merge commit: what a release changed is read fro
 own line of commits (`git log --first-parent` in `scripts/build.mjs`), and a merge commit
 there would stand in for all the commits it brought.
 
+## Compatibility and sunsetting
+
+Every push to `main` ships all Pine surfaces together: `@pmndre/pine` (daemon, CLI, TUI on npm),
+Desktop (macOS, Linux, Windows), Web and Cloudflare relay (`pine-main`), Android (GitHub APK and
+Google Play), and iOS (TestFlight, with App Store submitted from the same release build). Because
+the host and its clients move in lockstep, **clean cutover (non-sunsetting) is the default** for
+everything Pine controls end-to-end:
+
+| Boundary | Default stance |
+|---|---|
+| Internal modules, re-exports, and daemon/desktop/web/mobile code layout | Update all call sites and delete the old path in the same change. Never leave re-export shims or "kept for compatibility" wrappers behind. |
+| Internal wire protocols and transports between Pine surfaces (control API, remote access, pairing, WebRTC channels, peer framing) | Cut over cleanly across daemon, Desktop, Web, Android, and iOS (within the change or final PR of a stack) and remove legacy transports/fallbacks instead of maintaining dual stacks for un-updated clients. Call out the one-way break for older clients in `## Merge Danger` and release notes (`feat!:` / `BREAKING CHANGE` when owner-visible). |
+| Persisted owner data (`~/.pine` config, conversations, SQLite state, stored keys/pairings) and external contracts (direct `user@host` SSH, MCP, ACP, browser native messaging) | Preserve compatibility or provide a clean migration — unless the owner explicitly approves a breaking reset or re-pair. |
+
+Keep a temporary compatibility bridge only when a real rollout skew genuinely requires it (for
+example, store-review lag on a breaking mobile contract) and the owner approves it. Record the
+concrete removal trigger (target release or condition) in the PR or ADR so the bridge is deleted
+promptly rather than becoming permanent debt.
+
 ## macOS app
 
 A release from `main` also gets the Pine app, attached to its GitHub release as a disk image

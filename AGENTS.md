@@ -276,6 +276,7 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 `scripts/build.mjs` reads `git log --first-parent`).
 
 - `feat!:` or `BREAKING CHANGE` bumps major (minor below 1.0.0); `feat:` bumps minor; anything else bumps patch.
+- **Coordinated releases — clean cutover by default:** every `main` release ships daemon/npm, Desktop, Web/relay, Android, and iOS together. Do not keep internal re-export shims, legacy internal transports, or speculative fallbacks for older Pine clients — update all surfaces and delete the old path. Preserve persisted owner data and external contracts (or ask before breaking them); see [docs/dev/releasing.md](docs/dev/releasing.md#compatibility-and-sunsetting).
 - Write commit subjects as clear owner-facing sentences (`pine update` prints them from `changes.json`).
 - PR bodies follow [.github/pull_request_template.md](.github/pull_request_template.md) (`Summary`, `Evidence`, `Merge Danger`, `Model`), which overrides any generic PR skill. Always fill `## Model` with the exact model, version, and reasoning effort used (or `none` if hand-written).
 - UI PRs include clean captures under `## Evidence` (e.g. `### Visual evidence` via `pr-evidence`) for review, or run `/skill:pr-reel` for a short 2D or 3D demo reel (`<!-- pr-reel -->`, via pinned `device-reel`). `scripts/release.mjs` and `npm run changelog` only include `pr-reel`-marked demos in GitHub Release notes and `CHANGELOG.md` (add `<!-- changelog-ignore -->` on a reel line to opt it out).

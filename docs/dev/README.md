@@ -11,7 +11,7 @@ table.
 | [invariants.md](invariants.md) | All 18 security and safety invariants in full detail (the rules that keep pine safe) |
 | [security.md](security.md) | Where security mechanisms live in code: gate order, action classes, levels/variants, sandbox, owner-behalf writes |
 | [testing.md](testing.md) | Test harnesses, scripted mock server, subsystem stand-ins, and test-only environment flags (companion to [TESTS.md](../../TESTS.md)) |
-| [releasing.md](releasing.md) | Releasing pine and its apps: versioning, branches, macOS/Linux/Windows/Android/Play/iOS/TestFlight, npm publishing |
+| [releasing.md](releasing.md) | Releasing pine and its apps: versioning, branches, compatibility/sunsetting, macOS/Linux/Windows/Android/Play/iOS/TestFlight, npm publishing |
 | [overview.md](overview.md) | Inside the daemon: an event's fields, topics only a UI uses |
 | [operations.md](operations.md) | Running pine from a checkout, `pine dev-model`, how a version reaches an owner |
 | [stack.md](stack.md) | The libraries, how pi is embedded, what the baseline found, the request pi sends |
