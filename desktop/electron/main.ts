@@ -1,7 +1,7 @@
 // The app's main process. It owns three things the page must not: the daemon's token, the
 // operating system (windows, menus, dialogs, notifications), and the child that is the daemon
 // when this app had to start one. The page gets a narrow bridge (preload.ts) and nothing else.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, ShareMenu, shell, systemPreferences, Tray } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, ShareMenu, shell, systemPreferences, Tray } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -1187,6 +1187,25 @@ const announcer = createAnnouncer();
  * held as the window holds it: it ends when the app quits, or goes on with "keep pine running".
  */
 let access: AccessControl | undefined;
+let accessPowerBlocker: number | undefined;
+
+/** Prevents macOS App Nap / OS suspension while Remote Access is actively listening for phones. */
+function syncAccessPowerBlocker(active: boolean): void {
+	if (active) {
+		if (accessPowerBlocker === undefined) {
+			try {
+				accessPowerBlocker = powerSaveBlocker.start("prevent-app-suspension");
+			} catch {}
+		}
+		return;
+	}
+	if (accessPowerBlocker !== undefined) {
+		try {
+			if (powerSaveBlocker.isStarted(accessPowerBlocker)) powerSaveBlocker.stop(accessPowerBlocker);
+		} catch {}
+		accessPowerBlocker = undefined;
+	}
+}
 
 function startAccess(): void {
 	access = createAccessControl({
@@ -1206,6 +1225,7 @@ function startAccess(): void {
 		loginItem: (open) => app.setLoginItemSettings({ openAtLogin: open }),
 		paired: (device) => notifyPaired(device.name),
 		changed: (s) => {
+			syncAccessPowerBlocker(s.enabled && s.status !== "off");
 			for (const w of windows.values()) sendTo(w, "pine:access", accessForWindow(s, w));
 			// Tell the local daemon this machine's AccessHost id & relay service so mobile push registration & inline actions bind cleanly.
 			if (s.enabled && s.machineId && s.service) {
@@ -1840,6 +1860,7 @@ async function installUpdate(): Promise<void> {
 		...ours.map(([, s]) => s.stop(true)),
 		...others.map(([, s]) => letGo(s)),
 	];
+	syncAccessPowerBlocker(false);
 	if (access) stopping.push(access.stop());
 	await Promise.allSettled(stopping);
 	if (isMac && targetVersion && Notification.isSupported()) {
@@ -3024,6 +3045,7 @@ else {
 		// Browser access can still own peers when the app only attached to a daemon.
 		// `installUpdate()` already stopped it before calling `updater.install()` so `before-quit`
 		// never prevents `autoUpdater.quitAndInstall()`.
+		syncAccessPowerBlocker(false);
 		if (access && !installing) going.push(access.stop());
 		if (!going.length) return;
 		// A daemon this app started ends with it, as the terminal UI's does: its agents are stopped

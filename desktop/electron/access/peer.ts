@@ -34,14 +34,34 @@ export interface RelayServer {
 	password: string;
 }
 
+/** Message-framed bulk data channel (`pine-bulk`) with bounded SCTP backpressure. */
+export interface BulkChannel {
+	/** Sends one binary frame (`<= PIECE` bytes), waiting while the channel buffer exceeds `HIGH`. */
+	send(frame: Buffer): Promise<void>;
+	/** Registers the handler for incoming binary frames (delivers any frames buffered since open). */
+	onMessage(fn: (frame: Buffer) => void): void;
+	/** How many bytes wait in the channel to be sent. */
+	buffered(): number;
+	/** Ends the channel and peer connection. */
+	close(): void;
+}
+
+/** The two-channel native access pair (`pine-control` byte stream + `pine-bulk` framed channel). */
+export interface NativeChannels {
+	control: Duplex;
+	bulk: BulkChannel;
+}
+
 export interface Peer {
 	/** Hands this peer a message the other one sent. */
 	signal(d: Signal): void;
-	/** The `ssh` channel as a byte stream, once it is open. Rejected when it never opens. */
+	/** The legacy `ssh` channel as a byte stream, once it is open. Rejected when native opens or it never opens. */
 	channel: Promise<Duplex>;
+	/** The native `pine-control` + `pine-bulk` channels, once both are open. Rejected when legacy `ssh` opens or they never open. */
+	native: Promise<NativeChannels>;
 	/** The path the connection chose, once it is connected. */
 	path(): PeerPath | undefined;
-	/** How many bytes wait in the channel to be sent. */
+	/** How many bytes wait in the channel(s) to be sent. */
 	buffered(): number;
 	/** Ends the connection; the other peer's stream ends with it. */
 	close(): void;
@@ -65,16 +85,44 @@ export interface PeerOptions {
 	timeoutMs?: number;
 }
 
-/** The channel the browser opens and the computer takes. */
+/** Legacy SSH channel label (kept for pairing and older clients). */
 export const LABEL = "ssh";
+/** Native access control channel (auth, heartbeat, RPC headers/small responses, events). */
+export const CONTROL_LABEL = "pine-control";
+/** Native access bulk channel (large API payloads, media, downloads — isolated from control). */
+export const BULK_LABEL = "pine-bulk";
 /** Messages are cut to this: the size every browser's data channel carries without trouble. */
 export const PIECE = 16 * 1024;
 /** A writer waits while more than this waits in the channel, and goes on below `LOW`. */
-const HIGH = 1024 * 1024;
-const LOW = 256 * 1024;
+const HIGH = 32 * 1024;
+const LOW = 8 * 1024;
+/** Tighter bulk-channel water marks so queued bulk frames stay tiny ahead of `pine-control`. */
+const BULK_HIGH = 4 * 1024;
+const BULK_LOW = 1 * 1024;
+/** Fallback poll interval while waiting for `onBufferedAmountLow` to fire. */
+const DRAIN_POLL_MS = 25;
+/** Conservative DTLS/SCTP MTU to avoid outer UDP fragmentation on cellular and VPN links. */
+export const PEER_MTU = 1180;
+/**
+ * Bounded usrsctp pacing tuned for cellular/VPN links and RFC 4960 (non-I-DATA) fairness:
+ * - 32 KiB `sendBufferSize` (>= 2× `PIECE`) caps in-kernel FCFS bufferbloat ahead of `pine-control`.
+ * - `initialCongestionWindow: 4` and `maxBurst: 4` avoid UDP tail-drop bursts on 3 Mbps cellular shapers.
+ * - `minRetransmitTimeout: 100` / `initialRetransmitTimeout: 250` match WebRTC dcsctp loss recovery
+ *   instead of legacy 1 s RFC 4960 RTO stalls.
+ */
+export const SCTP_SETTINGS = {
+	sendBufferSize: 32 * 1024,
+	recvBufferSize: 512 * 1024,
+	initialCongestionWindow: 4,
+	maxBurst: 4,
+	delayedSackTime: 20,
+	minRetransmitTimeout: 100,
+	initialRetransmitTimeout: 250,
+} as const;
 
 type Module = typeof import("node-datachannel");
 let loaded: Module | Error | undefined;
+let sctpConfigured = false;
 
 /**
  * node-datachannel, loaded on the first connection: a system without its prebuilt binary gets a
@@ -92,14 +140,29 @@ function datachannel(): Module {
 	}
 }
 
-/** The computer's side: waits for the browser's offer and its `ssh` channel. */
-export function answer(options: PeerOptions): Peer {
-	return start(options, undefined);
+function configureSctp(ndc: Module) {
+	if (sctpConfigured) return;
+	try {
+		ndc.setSctpSettings?.(SCTP_SETTINGS);
+		sctpConfigured = true;
+	} catch {
+		// Older bindings without setSctpSettings still work with default SCTP parameters.
+	}
 }
 
-/** The browser's side, for tests and the smoke run: makes the offer and the channel (`label`, `ssh` by default). */
+/** The computer's side: waits for the client's offer and either `ssh` or `pine-control` + `pine-bulk`. */
+export function answer(options: PeerOptions): Peer {
+	return start(options, { kind: "answer" });
+}
+
+/** The client's legacy side, for tests and the smoke run: makes the offer and the channel (`label`, `ssh` by default). */
 export function offer(options: PeerOptions & { label?: string }): Peer {
-	return start(options, options.label ?? LABEL);
+	return start(options, { kind: "offer-ssh", label: options.label ?? LABEL });
+}
+
+/** The client's native side, for tests and Node clients: makes the offer with `pine-control` + `pine-bulk`. */
+export function offerNative(options: PeerOptions): Peer {
+	return start(options, { kind: "offer-native" });
 }
 
 let count = 0;
@@ -116,35 +179,53 @@ function release(ndc: Module) {
 	if (cleanupTimer) clearImmediate(cleanupTimer);
 	cleanupTimer = setImmediate(() => {
 		cleanupTimer = undefined;
-		if (live === 0) ndc.cleanup();
+		if (live === 0) {
+			ndc.cleanup();
+			sctpConfigured = false;
+		}
 	});
 }
 
-function acquire() {
+function acquire(ndc: Module) {
 	if (cleanupTimer) {
 		clearImmediate(cleanupTimer);
 		cleanupTimer = undefined;
 	}
+	configureSctp(ndc);
 	live++;
 }
 
-function start(options: PeerOptions, label: string | undefined): Peer {
+type StartMode = { kind: "answer" } | { kind: "offer-ssh"; label: string } | { kind: "offer-native" };
+
+function start(options: PeerOptions, mode: StartMode): Peer {
 	const ndc = datachannel();
-	acquire();
+	acquire(ndc);
 	let pc: PeerConnection;
 	try {
-		pc = new ndc.PeerConnection(`pine-${++count}`, { iceServers: iceServersOf(options.ice, options.relay), ...(options.onlyRelay ? { iceTransportPolicy: "relay" as const } : {}) });
+		pc = new ndc.PeerConnection(`pine-${++count}`, {
+			iceServers: iceServersOf(options.ice, options.relay),
+			mtu: PEER_MTU,
+			...(options.onlyRelay ? { iceTransportPolicy: "relay" as const } : {}),
+		});
 	} catch (e) {
 		live--;
 		release(ndc);
 		throw e;
 	}
 	let done = false;
+	let opened = false;
 	let stream: ChannelStream | undefined;
-	// Reserve the one channel before it opens. Rejected channels need not stay alive with the peer.
-	let taken: DataChannel | undefined;
+	let bulkStream: NativeBulkChannel | undefined;
+	// Reserve accepted channels before they open. Rejected channels are closed immediately.
+	const taken = new Set<DataChannel>();
+	let sshDc: DataChannel | undefined;
+	let controlDc: DataChannel | undefined;
+	let bulkDc: DataChannel | undefined;
+	let controlOpen = false;
+	let bulkOpen = false;
+
 	const overlayTimers = new Set<ReturnType<typeof setTimeout>>();
-	const overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
+	let overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
 	const clearOverlayTimers = () => {
 		for (const t of overlayTimers) clearTimeout(t);
 		overlayTimers.clear();
@@ -157,47 +238,111 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 		}
 		const t = setTimeout(() => {
 			overlayTimers.delete(t);
-			if (!done && !stream) fn();
+			if (!done && !opened) fn();
 		}, wait);
 		overlayTimers.add(t);
 	};
+
 	let resolveClosed!: () => void;
 	const closed = new Promise<void>((r) => (resolveClosed = r));
 	let resolveChannel!: (s: Duplex) => void;
 	let rejectChannel!: (e: Error) => void;
 	const channel = new Promise<Duplex>((res, rej) => ((resolveChannel = res), (rejectChannel = rej)));
-	// Nobody may be waiting for the channel when it fails: that is no unhandled rejection.
 	channel.catch(() => {});
+
+	let resolveNative!: (n: NativeChannels) => void;
+	let rejectNative!: (e: Error) => void;
+	const native = new Promise<NativeChannels>((res, rej) => ((resolveNative = res), (rejectNative = rej)));
+	native.catch(() => {});
 
 	const close = (why?: string) => {
 		if (done) return;
 		done = true;
 		clearTimeout(timer);
 		clearOverlayTimers();
-		rejectChannel(new Error(why ?? "the connection closed before the channel opened"));
+		const err = new Error(why ?? "the connection closed before the channel opened");
+		rejectChannel(err);
+		rejectNative(err);
 		stream?.gone();
-		closePeer(pc, taken);
+		bulkStream?.gone();
+		closePeer(pc, [...taken]);
 		live--;
 		release(ndc);
 		resolveClosed();
 	};
-	const timer = setTimeout(() => close("no ssh channel opened in time"), options.timeoutMs ?? 30_000);
+	const timer = setTimeout(() => close("no channel opened in time"), options.timeoutMs ?? 30_000);
 
-	const take = (dc: DataChannel) => {
-		if (done || taken || dc.getLabel() !== LABEL) {
+	const maybeOpenNative = () => {
+		if (done || opened || !controlDc || !bulkDc || !controlOpen || !bulkOpen) return;
+		opened = true;
+		clearTimeout(timer);
+		clearOverlayTimers();
+		rejectChannel(new Error("peer opened native channels"));
+		stream = new ChannelStream(controlDc, () => close());
+		bulkStream = new NativeBulkChannel(bulkDc, () => close(), () => stream?.buffered() ?? 0);
+		resolveNative({ control: stream, bulk: bulkStream });
+	};
+
+	const takeSsh = (dc: DataChannel) => {
+		if (done || sshDc || controlDc || bulkDc || dc.getLabel() !== LABEL) {
 			dc.close();
 			return;
 		}
-		taken = dc;
+		sshDc = dc;
+		taken.add(dc);
 		const open = () => {
-			if (done || stream) return;
+			if (done || opened) return;
+			opened = true;
 			clearTimeout(timer);
 			clearOverlayTimers();
+			rejectNative(new Error("peer opened legacy ssh channel"));
 			stream = new ChannelStream(dc, () => close());
 			resolveChannel(stream);
 		};
 		if (dc.isOpen()) open();
 		else dc.onOpen(open);
+	};
+
+	const takeNative = (dc: DataChannel) => {
+		const lbl = dc.getLabel();
+		if (done || sshDc || (lbl !== CONTROL_LABEL && lbl !== BULK_LABEL)) {
+			dc.close();
+			return;
+		}
+		if (lbl === CONTROL_LABEL) {
+			if (controlDc) {
+				dc.close();
+				return;
+			}
+			controlDc = dc;
+			taken.add(dc);
+			const onOpen = () => {
+				controlOpen = true;
+				maybeOpenNative();
+			};
+			if (dc.isOpen()) onOpen();
+			else dc.onOpen(onOpen);
+		} else {
+			if (bulkDc) {
+				dc.close();
+				return;
+			}
+			bulkDc = dc;
+			taken.add(dc);
+			const onOpen = () => {
+				bulkOpen = true;
+				maybeOpenNative();
+			};
+			if (dc.isOpen()) onOpen();
+			else dc.onOpen(onOpen);
+		}
+	};
+
+	const takeIncoming = (dc: DataChannel) => {
+		const lbl = dc.getLabel();
+		if (lbl === LABEL) return takeSsh(dc);
+		if (lbl === CONTROL_LABEL || lbl === BULK_LABEL) return takeNative(dc);
+		dc.close();
 	};
 
 	pc.onLocalDescription((sdp, type) => !done && options.send({ sdp: { type, sdp: deprioritizeOverlaySdp(sdp) } }));
@@ -211,13 +356,24 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 	pc.onStateChange((state) => {
 		if (state === "closed" || state === "failed") close(`the connection ${state}`);
 	});
-	if (label === undefined) pc.onDataChannel(take);
-	else {
+	if (mode.kind === "answer") {
+		pc.onDataChannel(takeIncoming);
+	} else if (mode.kind === "offer-ssh") {
 		try {
-			const dc = pc.createDataChannel(label);
+			const dc = pc.createDataChannel(mode.label);
 			// A channel of another name (a test's) is opened and nothing else: the other side refuses it.
-			if (label === LABEL) take(dc);
-			else taken = dc;
+			if (mode.label === LABEL) takeSsh(dc);
+			else taken.add(dc);
+		} catch (e) {
+			close();
+			throw e;
+		}
+	} else {
+		try {
+			const c = pc.createDataChannel(CONTROL_LABEL);
+			const b = pc.createDataChannel(BULK_LABEL);
+			takeNative(c);
+			takeNative(b);
 		} catch (e) {
 			close();
 			throw e;
@@ -228,7 +384,10 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 		signal(d) {
 			if (done || !d || typeof d !== "object") return;
 			try {
-				if ("sdp" in d && d.sdp && typeof d.sdp.sdp === "string" && (d.sdp.type === "offer" || d.sdp.type === "answer")) pc.setRemoteDescription(deprioritizeOverlaySdp(d.sdp.sdp), d.sdp.type);
+				if ("sdp" in d && d.sdp && typeof d.sdp.sdp === "string" && (d.sdp.type === "offer" || d.sdp.type === "answer")) {
+					if (!opened) overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
+					pc.setRemoteDescription(deprioritizeOverlaySdp(d.sdp.sdp), d.sdp.type);
+				}
 				// An empty candidate is a browser's "no more candidates": there is nothing to add.
 				else if ("ice" in d && d.ice && typeof d.ice.candidate === "string" && d.ice.candidate) {
 					const raw = d.ice.candidate;
@@ -247,22 +406,25 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 			}
 		},
 		channel,
+		native,
 		path() {
 			if (done) return undefined;
 			const pair = pc.getSelectedCandidatePair();
 			return pair ? pathOfPair(pair) : undefined;
 		},
-		buffered: () => stream?.buffered() ?? 0,
+		buffered: () => (stream?.buffered() ?? 0) + (bulkStream?.buffered() ?? 0),
 		close: () => close(),
 		closed,
 	};
 }
 
-// The channel must close first, but an already closed channel must not strand the connection.
-function closePeer(pc: PeerConnection, dc?: DataChannel): void {
-	try {
-		dc?.close();
-	} catch {}
+// The channels must close first, but an already closed channel must not strand the connection.
+function closePeer(pc: PeerConnection, dcs: DataChannel[] = []): void {
+	for (const dc of dcs) {
+		try {
+			dc.close();
+		} catch {}
+	}
 	try {
 		pc.close();
 	} catch {}
@@ -313,10 +475,10 @@ export async function tryRelay(relay: RelayServer, ms = 5000): Promise<RelayTry>
 			return "unknown";
 		}
 	}
-	acquire();
+	acquire(ndc);
 	let pc: PeerConnection;
 	try {
-		pc = new ndc.PeerConnection(`pine-relay-${++count}`, { iceServers: [iceServerOf(relay)], iceTransportPolicy: "relay" });
+		pc = new ndc.PeerConnection(`pine-relay-${++count}`, { iceServers: [iceServerOf(relay)], iceTransportPolicy: "relay", mtu: PEER_MTU });
 	} catch {
 		live--;
 		release(ndc);
@@ -340,7 +502,7 @@ export async function tryRelay(relay: RelayServer, ms = 5000): Promise<RelayTry>
 				} catch {
 					// already closed
 				}
-				closePeer(pc, dc);
+				closePeer(pc, dc ? [dc] : []);
 				live--;
 				release(ndc);
 				resolve(result);
@@ -401,7 +563,7 @@ function isOverlayAddress(address: string): boolean {
 /** RFC 8445 type preference below `srflx` (100) and above `relay` (0), so overlay tunnels act as fallback instead of hijacking direct WAN. */
 const OVERLAY_TYPE_PREF = 50;
 /** Head start (ms) given to LAN/STUN `srflx` candidates before releasing overlay `typ host` candidates, so trickle timing never lets a VPN beat direct WAN. */
-const OVERLAY_DELAY_MS = 1_200;
+const OVERLAY_DELAY_MS = 2_500;
 
 export function isOverlayHostCandidate(candidate: string): boolean {
 	const match = /^(?:a=)?candidate:\S+\s+\d+\s+\S+\s+\d+\s+(\S+)\s+\d+\s+typ\s+host(?:\s|$)/i.exec(candidate);
@@ -430,6 +592,7 @@ class ChannelStream extends Duplex {
 	#dc: DataChannel;
 	#onGone: () => void;
 	#waiting: (() => void) | undefined;
+	#poll: ReturnType<typeof setInterval> | undefined;
 	#over = false;
 
 	constructor(dc: DataChannel, onGone: () => void) {
@@ -439,7 +602,7 @@ class ChannelStream extends Duplex {
 		dc.setBufferedAmountLowThreshold(LOW);
 		dc.onBufferedAmountLow(() => this.#resume());
 		// A data channel cannot be paused: what arrives is held by the stream until it is read.
-		// SSH's own windows keep that small.
+		// SSH's own windows and native control framing keep that small.
 		dc.onMessage((msg) => {
 			if (!this.#over) this.push(typeof msg === "string" ? Buffer.from(msg) : Buffer.from(msg as ArrayBuffer));
 		});
@@ -460,7 +623,20 @@ class ChannelStream extends Duplex {
 		this.push(null);
 	}
 
+	#waitDrain(threshold: number, go: () => void) {
+		this.#waiting = go;
+		if (this.#poll) clearInterval(this.#poll);
+		this.#poll = setInterval(() => {
+			if (this.#over || this.#dc.bufferedAmount() <= threshold) this.#resume();
+		}, DRAIN_POLL_MS);
+		this.#poll.unref?.();
+	}
+
 	#resume() {
+		if (this.#poll) {
+			clearInterval(this.#poll);
+			this.#poll = undefined;
+		}
 		const go = this.#waiting;
 		this.#waiting = undefined;
 		go?.();
@@ -475,7 +651,7 @@ class ChannelStream extends Duplex {
 			try {
 				while (at < chunk.length) {
 					if (this.#dc.bufferedAmount() > HIGH) {
-						this.#waiting = next;
+						this.#waitDrain(LOW, next);
 						return;
 					}
 					const piece = chunk.subarray(at, at + PIECE);
@@ -497,7 +673,7 @@ class ChannelStream extends Duplex {
 		// Arm the notification before checking the amount: the native sender drains concurrently.
 		this.#dc.setBufferedAmountLowThreshold(0);
 		if (this.#dc.bufferedAmount() === 0) return finish();
-		this.#waiting = finish;
+		this.#waitDrain(0, finish);
 	}
 
 	override _destroy(error: Error | null, callback: (e: Error | null) => void) {
@@ -507,5 +683,91 @@ class ChannelStream extends Duplex {
 			this.#onGone();
 		}
 		callback(error);
+	}
+}
+
+/** Framed binary channel (`pine-bulk`) with bounded SCTP backpressure. */
+class NativeBulkChannel implements BulkChannel {
+	#dc: DataChannel;
+	#onGone: () => void;
+	#controlBuffered: () => number;
+	#over = false;
+	#handler: ((frame: Buffer) => void) | undefined;
+	#pending: Buffer[] = [];
+	#waiters: Array<() => void> = [];
+	#poll: ReturnType<typeof setInterval> | undefined;
+
+	constructor(dc: DataChannel, onGone: () => void, controlBuffered: () => number = () => 0) {
+		this.#dc = dc;
+		this.#onGone = onGone;
+		this.#controlBuffered = controlBuffered;
+		dc.setBufferedAmountLowThreshold(BULK_LOW);
+		dc.onBufferedAmountLow(() => this.#wake());
+		dc.onMessage((msg) => {
+			if (this.#over) return;
+			const frame = typeof msg === "string" ? Buffer.from(msg) : Buffer.from(msg as ArrayBuffer);
+			if (this.#handler) this.#handler(frame);
+			else this.#pending.push(frame);
+		});
+		dc.onClosed(() => this.#onGone());
+		dc.onError(() => this.#onGone());
+	}
+
+	onMessage(fn: (frame: Buffer) => void): void {
+		this.#handler = fn;
+		if (this.#pending.length) {
+			const queued = this.#pending;
+			this.#pending = [];
+			for (const frame of queued) fn(frame);
+		}
+	}
+
+	buffered(): number {
+		return this.#over ? 0 : this.#dc.bufferedAmount();
+	}
+
+	close(): void {
+		this.#onGone();
+	}
+
+	gone(): void {
+		if (this.#over) return;
+		this.#over = true;
+		this.#pending.length = 0;
+		this.#wake();
+	}
+
+	#wake(): void {
+		if (this.#poll) {
+			clearInterval(this.#poll);
+			this.#poll = undefined;
+		}
+		if (!this.#waiters.length) return;
+		const list = this.#waiters;
+		this.#waiters = [];
+		for (const fn of list) fn();
+	}
+
+	#waitDrain(): Promise<void> {
+		return new Promise((resolve) => {
+			this.#waiters.push(resolve);
+			if (!this.#poll) {
+				this.#poll = setInterval(() => {
+					if (this.#over || this.#dc.bufferedAmount() <= BULK_LOW) this.#wake();
+				}, DRAIN_POLL_MS);
+				this.#poll.unref?.();
+			}
+		});
+	}
+
+	async send(frame: Buffer): Promise<void> {
+		if (frame.length > PIECE) throw new Error(`bulk frame exceeds ${PIECE} bytes`);
+		while (!this.#over && (this.#dc.bufferedAmount() > BULK_HIGH || this.#controlBuffered() > 0)) {
+			await this.#waitDrain();
+		}
+		if (this.#over) throw new Error("the bulk channel is closed");
+		this.#dc.sendMessageBinary(frame);
+		// Yield a turn so incoming `pine-control` frames (pings, RPCs, bulk_ack) preempt bulk bursts.
+		await new Promise<void>((resolve) => setImmediate(resolve));
 	}
 }

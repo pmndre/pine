@@ -96,6 +96,7 @@ function algorithmOf(blob: Buffer): string | undefined {
 export class AccessStore {
 	private kept: Kept;
 	private vault: Vault;
+	private parsedKey: ssh2.ParsedKey;
 	private publicBlob: Buffer;
 	private writing = Promise.resolve();
 
@@ -104,6 +105,7 @@ export class AccessStore {
 		this.kept = kept;
 		const key = ssh2.utils.parseKey(kept.hostKey);
 		if (key instanceof Error) throw new Error(`The access server's host key cannot be read: ${key.message}`);
+		this.parsedKey = key;
 		this.publicBlob = key.getPublicSSH();
 	}
 
@@ -122,6 +124,18 @@ export class AccessStore {
 	/** The host key in OpenSSH private key format, as ssh2's server takes it. */
 	hostKey(): string {
 		return this.kept.hostKey;
+	}
+
+	/** The host key's 51-byte RFC 8709 `ssh-ed25519` public key blob. */
+	publicKey(): Buffer {
+		return Buffer.from(this.publicBlob);
+	}
+
+	/** Signs `data` with the host's Ed25519 key, returning a raw 64-byte signature. */
+	sign(data: Buffer): Buffer {
+		const sig = this.parsedKey.sign(data);
+		if (sig instanceof Error) throw new Error(`The access server's host key failed to sign: ${sig.message}`);
+		return sig;
 	}
 
 	/** The SHA-256 fingerprint of the host key's public blob, in base64url: what a pairing link names. */

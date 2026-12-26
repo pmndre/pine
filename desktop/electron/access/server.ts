@@ -128,6 +128,8 @@ function known(text: string): Known {
 }
 
 const ED25519 = "ssh-ed25519";
+/** Maximum queued bytes on the underlying WebRTC transport before pausing local daemon sockets. */
+const STREAM_HIGH = 256 * 1024;
 
 /** Previous `remoteCommand()` accepted for already-installed paired clients (compared literally, never executed). */
 const LEGACY_REMOTE_COMMAND =
@@ -222,7 +224,31 @@ export function createAccessServer(options: AccessServerOptions): AccessServer {
 					channel = accept();
 					channel.on("error", () => socket.destroy());
 					channel.once("close", () => socket.destroy());
-					channel.pipe(socket).pipe(channel);
+					channel.pipe(socket);
+					// Backpressure both on the SSH channel window and on the underlying WebRTC
+					// `ChannelStream` so a fast loopback daemon never floods SCTP buffers.
+					let paused = false;
+					const resume = () => {
+						if (!paused || socket.destroyed) return;
+						if (entry.stream.writableLength > STREAM_HIGH) {
+							entry.stream.once("drain", resume);
+							return;
+						}
+						paused = false;
+						socket.resume();
+					};
+					socket.on("data", (chunk: Buffer) => {
+						if (!channel || channel.destroyed) return socket.destroy();
+						const channelOk = channel.write(chunk);
+						const streamFull = entry.stream.writableLength > STREAM_HIGH;
+						if (!channelOk || streamFull) {
+							paused = true;
+							socket.pause();
+							if (!channelOk) channel.once("drain", resume);
+							else entry.stream.once("drain", resume);
+						}
+					});
+					socket.once("end", () => channel?.end());
 				});
 			});
 			// Remote forwarding and every other global request.

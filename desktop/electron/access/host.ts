@@ -8,8 +8,8 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import ssh2 from "ssh2";
 import { verifyPushAction } from "../../../src/push-crypto.ts";
+import { createNativeAccessServer, httpDaemonBackend, type NativeAccessServer, type NativeBackend } from "./native.ts";
 import { answer, type IceServer, type Peer, type PeerPath, type RelayServer, type Signal } from "./peer.ts";
 import { type AccessServer, type Admit, createAccessServer, MAX_CONNECTIONS, pairedKeys, type SessionEvent } from "./server.ts";
 import { AccessStore, type Vault } from "./store.ts";
@@ -86,6 +86,8 @@ export interface AccessHostOptions {
 	store?: AccessStore;
 	/** This computer's daemon: `pine service`'s one line of JSON. */
 	daemon: () => Promise<string>;
+	/** Optional custom native access backend (defaults to `httpDaemonBackend(daemon)`). */
+	backend?: NativeBackend;
 	/**
 	 * Who may authenticate: paired keys by default (`pairedKeys`); paired keys and pairing in the
 	 * app (`createPairing(...).admit`, which is handed the same store, the service's origin and `cut`).
@@ -153,26 +155,40 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		store = await AccessStore.open(vault);
 	}
 	const machineId = store.machineId();
-	const parsed = ssh2.utils.parseKey(store.hostKey());
-	if (parsed instanceof Error) throw parsed;
-	const hostKey: ssh2.ParsedKey = parsed;
-	const publicBlob = hostKey.getPublicSSH();
+	const publicBlob = store.publicKey();
 	const relay: RelayServer | undefined = options.relay && { ...options.relay, password: store.relayPassword() ?? "" };
 	const maxPeers = options.maxPeers ?? MAX_CONNECTIONS;
 	const firstMs = options.retry?.firstMs ?? 1000;
 	const maxMs = options.retry?.maxMs ?? 60_000;
 
+	const reportSession = (event: SessionEvent) => {
+		if (event.kind === "connected") void store.seen(event.id, event.at).catch(() => {});
+		options.report?.(event);
+	};
+
+	const nativeServer: NativeAccessServer = createNativeAccessServer({
+		store,
+		backend: options.backend ?? httpDaemonBackend(options.daemon),
+		maxConnections: maxPeers,
+		report: reportSession,
+	});
 	const admit = options.admit ? options.admit({ store, service: origin, cut: (id) => server.cut(id) }) : pairedKeys(store);
-	const server: AccessServer = createAccessServer({
+	const sshServer: AccessServer = createAccessServer({
 		hostKey: store.hostKey(),
 		admit,
 		daemon: options.daemon,
 		maxConnections: maxPeers,
-		report: (event) => {
-			if (event.kind === "connected") void store.seen(event.id, event.at).catch(() => {});
-			options.report?.(event);
-		},
+		report: reportSession,
 	});
+	const server: AccessServer = {
+		accept: (stream, tag) => sshServer.accept(stream, tag),
+		cut: (id) => sshServer.cut(id) + nativeServer.cut(id),
+		connected: () => [...sshServer.connected(), ...nativeServer.connected()],
+		close: () => {
+			sshServer.close();
+			nativeServer.close();
+		},
+	};
 
 	let status: HostStatus = "connecting";
 	const say = (next: HostStatus) => {
@@ -297,8 +313,12 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		}
 		const send = (value: unknown) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(value));
 		if (message?.t === "challenge" && typeof message.nonce === "string") {
-			const sig = hostKey.sign(Buffer.from(`${PROOF_PREFIX}\n${message.nonce}\n${origin}`));
-			if (sig instanceof Error) return ws.close();
+			let sig: Buffer;
+			try {
+				sig = store.sign(Buffer.from(`${PROOF_PREFIX}\n${message.nonce}\n${origin}`));
+			} catch {
+				return ws.close();
+			}
 			return send({ t: "proof", key: publicBlob.toString("base64"), sig: sig.toString("base64") });
 		}
 		if (message?.t === "waiting") {
@@ -329,13 +349,22 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 			});
 			peer.channel.then(
 				(stream) => {
-					// The meeting has done its part, and SSH takes the channel. The browser ends the
+					// The meeting has done its part, and legacy SSH takes the channel. The client ends the
 					// meeting once its own end of the channel is open: ended from here, it could close
-					// before the browser saw the channel open.
+					// before the client saw the channel open.
 					if (meeting.get(s) === peer) meeting.delete(s);
 					if (lifetime.signal.aborted || stream.destroyed) return peer.close();
 					const tag: Tag = { path: peer.path(), peer };
-					if (!server.accept(stream, tag)) peer.close();
+					if (!sshServer.accept(stream, tag)) peer.close();
+				},
+				() => {},
+			);
+			peer.native.then(
+				({ control, bulk }) => {
+					if (meeting.get(s) === peer) meeting.delete(s);
+					if (lifetime.signal.aborted || control.destroyed) return peer.close();
+					const tag: Tag = { path: peer.path(), peer };
+					if (!nativeServer.accept(control, bulk, tag)) peer.close();
 				},
 				() => {},
 			);
