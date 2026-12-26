@@ -2,10 +2,14 @@ name: Branch size
 
 # Posts and updates a sticky `branchstat` comment on every pull request (including forks) without
 # ever checking out or executing code from the PR head:
-# - Checks out only the trusted base branch (for `skills-lock.json` and `branchstat.json`).
-# - Fetches the PR head purely as a git ref and runs `cloc --git --diff` against git objects.
+# - Checks out only the trusted default branch (for `.github/scripts/branchstat.mts`,
+#   `skills-lock.json`, and `branchstat.json`).
+# - Fetches each PR's base branch and head purely as git refs and runs `cloc --git --diff` against
+#   git objects.
 # - Downloads `branchstat.sh` and `branchstat.report.mts` at the exact commit SHA pinned in
-#   `skills-lock.json` from `abernier/dotagents`.
+#   `skills-lock.json` from `abernier/dotagents` (with retries on transient 5xx/429).
+# - For stacked PRs, appends a collapsible cumulative diff against the stack root branch and
+#   refreshes open stacked child/descendant PRs when a parent PR is updated or retargeted.
 
 on:
   pull_request_target:
@@ -27,13 +31,18 @@ jobs:
       pull-requests: write
     env:
       PR: ${{ github.event.pull_request.number }}
+      EVENT_ACTION: ${{ github.event.action }}
       BASE_REF: ${{ github.event.pull_request.base.ref }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -46,42 +55,4 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cloc
 
       - name: Compute branchstat and post sticky comment
-        run: |
-          set -euo pipefail
-          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "Invalid PR number: $PR" >&2; exit 1; }
-
-          COMMIT="$(node -e '
-            const fs = require("node:fs");
-            const lock = JSON.parse(fs.readFileSync("skills-lock.json", "utf8"));
-            const c = lock?.skills?.branchstat?.commit ?? "";
-            if (!/^[0-9a-f]{40}$/.test(c)) {
-              console.error("Invalid or missing skills.branchstat.commit in skills-lock.json");
-              process.exit(1);
-            }
-            process.stdout.write(c);
-          ')"
-
-          TMP="$(mktemp -d)"
-          trap 'rm -rf "$TMP"' EXIT
-
-          BASE_URL="https://raw.githubusercontent.com/abernier/dotagents/${COMMIT}/shared/skills/branchstat"
-          curl -fsSL "${BASE_URL}/branchstat.sh" -o "$TMP/branchstat.sh"
-          curl -fsSL "${BASE_URL}/branchstat.report.mts" -o "$TMP/branchstat.report.mts"
-
-          git -c core.hooksPath=/dev/null fetch --no-tags origin "+refs/pull/${PR}/head:refs/branchstat-pr"
-          SHORT_SHA="$(git rev-parse --short refs/branchstat-pr)"
-
-          MARKER='<!-- pine-branchstat -->'
-          BODY_FILE="$TMP/comment.md"
-          printf '%s\n' "$MARKER" > "$BODY_FILE"
-          BRANCHSTAT_REPRO="/branchstat" bash "$TMP/branchstat.sh" --md --of "$SHORT_SHA" "origin/${BASE_REF}" >> "$BODY_FILE"
-
-          COMMENT_ID="$(gh api "repos/${GH_REPO}/issues/${PR}/comments" --paginate \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${MARKER}\"))) | .id" \
-            | head -n 1)"
-
-          if [ -n "$COMMENT_ID" ]; then
-            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${COMMENT_ID}" -F "body=@${BODY_FILE}" > /dev/null
-          else
-            gh api --method POST "repos/${GH_REPO}/issues/${PR}/comments" -F "body=@${BODY_FILE}" > /dev/null
-          fi
+        run: node .github/scripts/branchstat.mts
