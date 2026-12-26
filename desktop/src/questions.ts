@@ -1,5 +1,16 @@
 import type { AskedQuestion } from "./api.ts";
 
+const QUESTION_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp)$/i;
+const QUESTION_IMAGE_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+
+/** Returns `raw` trimmed if it is a safe local raster image path (never a remote or `data:` URL). */
+export function safeQuestionImagePath(raw?: string): string | undefined {
+	if (!raw) return undefined;
+	const clean = raw.trim();
+	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_IMAGE_URI.test(clean)) return undefined;
+	return QUESTION_IMAGE_EXT.test(clean) ? clean : undefined;
+}
+
 /** A question's label in the thread and multi-question answers: its number in its turn. */
 export const questionLabel = (n: number) => `Q${n}`;
 

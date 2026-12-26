@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askedAs } from "../src/tools.ts";
+import { askedAs, questionOptions } from "../src/tools.ts";
 import { harness, MCP_STUB, mockMsg, textOf, until, type Harness } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
@@ -415,4 +415,27 @@ test("approvals: a request says as values what its reason warns of, and routine 
 	assert.equal(asked.at(-1).tainted, false);
 	assert.ok(!asked.at(-1).critical);
 	await h.close();
+});
+
+test("questionOptions: accepts local raster image paths and >6 options, drops URLs and non-image paths", () => {
+	const raw = [
+		{ label: "One", image: "designs/v1/hero.png" },
+		{ label: "Two", image: "shots/frame.webp" },
+		{ label: "Three", image: "https://evil.example/track.png" },
+		{ label: "Four", image: "http://127.0.0.1/secret.png" },
+		{ label: "Five", image: "//evil.example/proto.png" },
+		{ label: "Six", image: "data:image/png;base64,AAAA" },
+		{ label: "Seven", image: "javascript:alert(1).png" },
+		{ label: "Eight", image: "file:///etc/passwd.png" },
+		{ label: "Nine", image: "vector.svg" },
+		{ label: "Ten", image: "photo.jpg?token=1" },
+		{ label: "Eleven", image: "bad\x00name.png" },
+		{ label: "Twelve", image: "anim.GIF" },
+	];
+	const out = questionOptions(raw, undefined);
+	assert.equal(out.length, 12);
+	assert.equal(out[0].image, "designs/v1/hero.png");
+	assert.equal(out[1].image, "shots/frame.webp");
+	for (let i = 2; i <= 10; i++) assert.equal(out[i].image, undefined, `option ${i + 1} must drop unsafe image`);
+	assert.equal(out[11].image, "anim.GIF");
 });

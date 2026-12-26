@@ -1004,6 +1004,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 	const parsed = answer ? parseQuestionAnswer(all, answer.text, numbers) : undefined;
 	const task = tab.kind === "chat" ? answer?.task : undefined;
 	const editTip = task !== undefined ? <UndoTip last={last} answer /> : undefined;
+	const resolveImage = (file: string) => media.workspace(item.agent, file, tab.session);
 	const card = (
 		<AnsweredQuestions
 			data-item="questions"
@@ -1016,6 +1017,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 			picked={parsed?.picked}
 			typed={parsed?.typed}
 			exact={parsed?.exact}
+			resolveImage={resolveImage}
 			onEdit={task !== undefined ? (questionIndex) => void store.undo(tab, false, task, questionIndex) : undefined}
 			editTip={editTip}
 		/>
@@ -1063,12 +1065,13 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 	const answered = all.filter((q) => !asking.includes(q));
 	const state = !asking.length ? "closed" : store.shownQuestions(tab)?.task === item.task ? "open" : "folded";
 	const quote = { "data-quote-task": item.task, "data-quote-part": "questions" };
+	const resolveImage = (file: string) => media.workspace(item.agent, file, tab.session);
 	const lines = (questions: AskedQuestion[], state: string) => <AskedLines data-item="questions" data-state={state} {...quote} questions={questions} numbers={questionNumbers(item.asked, questions)} />;
-	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${item.agent} asks`} />;
+	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${item.agent} asks`} resolveImage={resolveImage} />;
 	return (
 		<>
-			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} />}
-			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
+			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} resolveImage={resolveImage} />}
+			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} resolveImage={resolveImage} /> : lines(asking, state)}
 		</>
 	);
 }

@@ -1,6 +1,8 @@
-import { CheckIcon, ChevronDownIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, MessageCircleQuestionIcon, Undo2Icon, XIcon } from "lucide-react";
+import { Questionnaire as QuestionnairePrimitive } from "@shadcn/react/questionnaire";
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, ImageOffIcon, MessageCircleQuestionIcon, Undo2Icon, XIcon } from "lucide-react";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CardFooter } from "@/components/ui/card";
@@ -8,7 +10,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { ScrollContent } from "@/components/scroll-content";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import {
 	Questionnaire,
 	QuestionnaireActions,
@@ -27,10 +29,227 @@ import {
 } from "@/components/ui/questionnaire";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { AskedQuestion } from "../api.ts";
-import { answerText, questionLabel, questionNumbers } from "../questions.ts";
+import { type AskedQuestion, mediaSrcSet } from "../api.ts";
+import { answerText, questionLabel, questionNumbers, safeQuestionImagePath } from "../questions.ts";
 
 export { answerText, questionNumbers };
+
+/** Maps a validated local image path from a question option to a displayable URL (e.g. `media.workspace`). */
+export type QuestionImageResolver = (path: string) => string | undefined;
+
+function resolveOptionImage(image: string | undefined, resolveImage?: QuestionImageResolver): string | undefined {
+	const safe = safeQuestionImagePath(image);
+	return safe && resolveImage ? resolveImage(safe) : undefined;
+}
+
+function hasOptionImages(options: AskedQuestion["options"], resolveImage?: QuestionImageResolver): boolean {
+	return Boolean(resolveImage && options?.some((o) => Boolean(resolveOptionImage(o.image, resolveImage))));
+}
+
+function buildOptionSlides(
+	options: ReadonlyArray<{ label: string; description?: string; image?: string }>,
+	resolveImage?: QuestionImageResolver,
+): { slides: LightboxSlideEntry[]; optionIndexBySlide: number[]; slideIndexByOption: Map<number, number> } {
+	const slides: LightboxSlideEntry[] = [];
+	const optionIndexBySlide: number[] = [];
+	const slideIndexByOption = new Map<number, number>();
+	for (let n = 0; n < options.length; n++) {
+		const o = options[n];
+		const src = resolveOptionImage(o.image, resolveImage);
+		if (!src) continue;
+		const slideIdx = slides.length;
+		slideIndexByOption.set(n, slideIdx);
+		optionIndexBySlide.push(n);
+		slides.push({
+			src,
+			title: o.description ? `${n + 1}. ${o.label} · ${o.description}` : `${n + 1}. ${o.label}`,
+			alt: o.description ? `${o.label} — ${o.description}` : o.label,
+		});
+	}
+	return { slides, optionIndexBySlide, slideIndexByOption };
+}
+
+function OptionImage({ src, alt, sizes, className, iconClassName }: { src: string; alt: string; sizes?: string; className?: string; iconClassName?: string }) {
+	const [failed, setFailed] = useState(false);
+	useEffect(() => setFailed(false), [src]);
+	if (failed) {
+		return (
+			<span className="flex size-full items-center justify-center bg-muted/40 text-muted-foreground/50">
+				<ImageOffIcon className={iconClassName ?? "size-5"} aria-hidden="true" />
+			</span>
+		);
+	}
+	return <img src={src} srcSet={mediaSrcSet(src)} sizes={sizes} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)} className={className} />;
+}
+
+/**
+ * Horizontal image-option strip inside a `QuestionnaireItem`: uses a native shadcn `ScrollArea`
+ * with `scroll-fade-x` (zero vertical scroll), displays option numbers in the top-right badge,
+ * opens Pine's fullscreen `LightboxDialog` when clicking an image (with direct selection in the
+ * lightbox footer), and toggles selection when clicking the footer or pressing `1`–`9`.
+ */
+export function ImageChoiceStrip({
+	options,
+	multiSelect,
+	resolveImage,
+	controlled = false,
+	valueBase = 1,
+	isSelected,
+	defaultSelected,
+	onChoiceChange,
+	onSelectFromLightbox,
+}: {
+	options: ReadonlyArray<{ label: string; description?: string; image?: string }>;
+	multiSelect?: boolean;
+	resolveImage: QuestionImageResolver;
+	controlled?: boolean;
+	valueBase?: 0 | 1;
+	isSelected: (optionIndex: number) => boolean;
+	defaultSelected?: (optionIndex: number) => boolean;
+	onChoiceChange: (optionIndex: number, checked: boolean) => void;
+	onSelectFromLightbox: (optionIndex: number) => void;
+}) {
+	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+	const { slides, optionIndexBySlide, slideIndexByOption } = useMemo(
+		() => buildOptionSlides(options, resolveImage),
+		[options, resolveImage],
+	);
+
+	return (
+		<>
+			<ScrollArea className="-m-[3px] flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+				<QuestionnaireChoices className="flex w-full min-w-max gap-2 pb-1">
+					{options.map((o, n) => {
+						const imgUrl = resolveOptionImage(o.image, resolveImage);
+						const slideIdx = slideIndexByOption.get(n);
+						const choiceProps = controlled
+							? { checked: isSelected(n) }
+							: { defaultChecked: defaultSelected?.(n) || undefined };
+						return (
+							<QuestionnairePrimitive.Choice
+								key={n}
+								render={<div />}
+								value={String(n + valueBase)}
+								{...choiceProps}
+								onChange={(e) => onChoiceChange(n, e.target.checked)}
+								data-slot="questionnaire-choice"
+								data-image-choice=""
+								data-recommended={n === 0 && !multiSelect ? "" : undefined}
+								className={cn(
+									"group/questionnaire-choice relative flex min-w-[148px] max-w-[220px] shrink-0 grow basis-[148px] flex-col overflow-hidden rounded-lg border border-input bg-card text-start text-sm transition-colors outline-none select-none sm:min-w-[156px] sm:basis-[156px]",
+									"hover:bg-muted/40 has-[[data-slot=questionnaire-choice-input]:focus-visible]:border-ring has-[[data-slot=questionnaire-choice-input]:focus-visible]:ring-3 has-[[data-slot=questionnaire-choice-input]:focus-visible]:ring-ring/50",
+									"data-checked:border-primary/50 data-checked:bg-muted/70 dark:bg-input/20 dark:data-checked:bg-muted",
+									"data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-50",
+								)}
+							>
+								<div className="relative aspect-[4/3] w-full shrink-0 overflow-hidden border-b border-border/60 bg-muted/40">
+									{imgUrl && slideIdx !== undefined ? (
+										<button
+											type="button"
+											aria-label={`View ${o.label} full size`}
+											onClick={() => setLightboxIndex(slideIdx)}
+											className="group/thumb relative block size-full cursor-zoom-in overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+										>
+											<OptionImage
+												src={imgUrl}
+												alt={o.label}
+												sizes="220px"
+												className="size-full object-cover transition-transform duration-200 group-hover/thumb:scale-[1.03]"
+											/>
+										</button>
+									) : (
+										<div className="flex size-full items-center justify-center text-muted-foreground/40">
+											<ImageOffIcon className="size-5" aria-hidden="true" />
+										</div>
+									)}
+									{n === 0 && !multiSelect ? (
+										<Badge
+											variant="secondary"
+											className="pointer-events-none absolute start-1.5 top-1.5 border border-border/60 bg-background/85 text-[10px] backdrop-blur-sm"
+										>
+											recommended
+										</Badge>
+									) : null}
+									<span
+										aria-hidden="true"
+										data-slot="questionnaire-choice-number"
+										className="pointer-events-none absolute end-1.5 top-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-white/15 bg-black/55 px-1 font-mono text-[10px] leading-none font-medium text-white tabular-nums backdrop-blur-sm"
+									>
+										{n + 1}
+									</span>
+								</div>
+								<div className="relative flex min-w-0 flex-1 items-start gap-2 px-2.5 py-2">
+									<QuestionnairePrimitive.ChoiceInput
+										data-slot="questionnaire-choice-input"
+										aria-label={o.description ? `${o.label}: ${o.description}` : o.label}
+										className="absolute inset-0 z-10 size-full cursor-pointer opacity-0"
+									/>
+									<span
+										aria-hidden="true"
+										data-slot="questionnaire-choice-indicator"
+										className="pointer-events-none relative mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input group-data-[type=radio]/questionnaire-choice:rounded-full group-data-checked/questionnaire-choice:border-primary group-data-checked/questionnaire-choice:bg-primary group-data-checked/questionnaire-choice:text-primary-foreground dark:bg-input/30 dark:group-data-checked/questionnaire-choice:bg-primary"
+									>
+										<span
+											data-slot="questionnaire-choice-indicator-dot"
+											className="hidden size-2 rounded-full bg-primary-foreground group-data-[type=checkbox]/questionnaire-choice:hidden group-data-checked/questionnaire-choice:block"
+										/>
+										<CheckIcon
+											data-slot="questionnaire-choice-indicator-check"
+											className="hidden size-3.5 group-data-[type=radio]/questionnaire-choice:hidden group-data-checked/questionnaire-choice:block"
+										/>
+									</span>
+									<QuestionnairePrimitive.ChoiceLabel
+										data-slot="questionnaire-choice-label"
+										className="pointer-events-none flex min-w-0 flex-1 flex-col gap-0.5 leading-snug"
+									>
+										<span className="line-clamp-2 text-xs font-medium text-foreground" data-slot="question-card-label">
+											{o.label}
+										</span>
+										{o.description ? (
+											<QuestionnaireChoiceDescription className="line-clamp-2 text-[11px] leading-snug">
+												{o.description}
+											</QuestionnaireChoiceDescription>
+										) : null}
+									</QuestionnairePrimitive.ChoiceLabel>
+								</div>
+							</QuestionnairePrimitive.Choice>
+						);
+					})}
+				</QuestionnaireChoices>
+				<ScrollBar orientation="horizontal" />
+			</ScrollArea>
+			{lightboxIndex !== null && slides.length > 0 ? (
+				<LightboxDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) setLightboxIndex(null);
+					}}
+					slides={slides}
+					initialIndex={lightboxIndex}
+					renderFooterAction={(slideIdx, close) => {
+						const optIdx = optionIndexBySlide[slideIdx];
+						if (optIdx === undefined) return null;
+						const active = isSelected(optIdx);
+						return (
+							<Button
+								size="xs"
+								variant={active ? "secondary" : "default"}
+								data-action="lightbox-select-option"
+								onClick={() => {
+									if (multiSelect || !active) onSelectFromLightbox(optIdx);
+									if (!multiSelect) close();
+								}}
+							>
+								{active ? <CheckIcon data-icon="inline-start" /> : null}
+								{active ? "Selected" : `Select #${optIdx + 1}`}
+							</Button>
+						);
+					}}
+				/>
+			) : null}
+		</>
+	);
+}
 
 /**
  * A settled question and its answer. Long answers wrap below the question.
@@ -329,7 +548,7 @@ const aboutOf = (q: AskedQuestion, from: string) => [q.header, from].filter(Bool
  * question without options says to answer by typing. With `outside`, a quiet line says that the
  * conversation has read outside content, which the questions may come from.
  */
-export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, onDraftChange, onSend }: {
+export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, resolveImage, onDraftChange, onSend }: {
 	questions: AskedQuestion[];
 	/** Each question's number in its turn (`questionNumbers`), which the answer names; by default their order here. */
 	numbers?: number[];
@@ -347,6 +566,8 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 	initialItem?: number;
 	/** The button that folds the card away, at the top right beside the progress. */
 	fold?: React.ReactNode;
+	/** Resolves a validated local option image path to a displayable URL (e.g. `media.workspace`). */
+	resolveImage?: QuestionImageResolver;
 	/** Called after each option toggle, input edit, skip, or step change so the composer chip tray stays in sync. */
 	onDraftChange?: (picked: number[][], typed: (string | undefined)[], item: number) => void;
 	onSend: (text: string) => void;
@@ -430,30 +651,58 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 						</QuestionnaireTitle>
 						<QuestionnaireDescription>{aboutOf(q, from)}</QuestionnaireDescription>
 						{q.options?.length ? (
-							<QuestionnaireChoices className="grid-cols-1">
-								{q.options.map((o, n) => (
-									<QuestionnaireChoice
-										key={n}
-										value={String(n + 1)}
-										defaultChecked={initialPicked?.[i]?.includes(n + 1) || undefined}
-										onChange={(e) => {
-											// Clear stale visual text in the single-choice custom input once a radio replaces it.
-											if (!q.multiSelect && several && e.target.checked) {
-												const inp = inputRefs.current[i];
-												if (inp?.value) inp.value = "";
-											}
-											bumpDraft();
-										}}
-									>
-										<span className="flex flex-wrap items-center gap-2">
-											<span className="font-medium" data-slot="question-card-label">{o.label}</span>
-											{/* The agent puts the option it would pick first: one option, so not on a question with several answers. */}
-											{n === 0 && !q.multiSelect ? <Badge variant="secondary">recommended</Badge> : null}
-										</span>
-										{o.description ? <QuestionnaireChoiceDescription>{o.description}</QuestionnaireChoiceDescription> : null}
-									</QuestionnaireChoice>
-								))}
-							</QuestionnaireChoices>
+							resolveImage && hasOptionImages(q.options, resolveImage) ? (
+								<ImageChoiceStrip
+									options={q.options}
+									multiSelect={q.multiSelect}
+									resolveImage={resolveImage}
+									defaultSelected={(n) => Boolean(initialPicked?.[i]?.includes(n + 1))}
+									isSelected={(n) =>
+										Boolean(
+											fieldsetRefs.current[i]?.querySelector<HTMLInputElement>(
+												`input[data-slot="questionnaire-choice-input"][value="${n + 1}"]:checked`,
+											),
+										)
+									}
+									onChoiceChange={(_n, checked) => {
+										if (!q.multiSelect && several && checked) {
+											const inp = inputRefs.current[i];
+											if (inp?.value) inp.value = "";
+										}
+										bumpDraft();
+									}}
+									onSelectFromLightbox={(n) => {
+										fieldsetRefs.current[i]
+											?.querySelector<HTMLInputElement>(`input[data-slot="questionnaire-choice-input"][value="${n + 1}"]`)
+											?.click();
+									}}
+								/>
+							) : (
+								<QuestionnaireChoices className="grid-cols-1">
+									{q.options.map((o, n) => (
+										<QuestionnaireChoice
+											key={n}
+											value={String(n + 1)}
+											defaultChecked={initialPicked?.[i]?.includes(n + 1) || undefined}
+											onChange={(e) => {
+												// Clear stale visual text in the single-choice custom input once a radio replaces it.
+												if (!q.multiSelect && several && e.target.checked) {
+													const inp = inputRefs.current[i];
+													if (inp?.value) inp.value = "";
+												}
+												bumpDraft();
+											}}
+										>
+											<span className="flex flex-wrap items-center gap-2">
+												<span className="font-medium" data-slot="question-card-label">{o.label}</span>
+												{/* The agent puts the option it would pick first: one option, so not on a question with several answers. */}
+												{n === 0 && !q.multiSelect ? <Badge variant="secondary">recommended</Badge> : null}
+											</span>
+											{o.description ? <QuestionnaireChoiceDescription>{o.description}</QuestionnaireChoiceDescription> : null}
+										</QuestionnaireChoice>
+									))}
+								</QuestionnaireChoices>
+							)
 						) : !several ? (
 							<QuestionnaireDescription>Answer it by typing in the box below.</QuestionnaireDescription>
 						) : null}
@@ -596,7 +845,7 @@ export function AskedLines({ questions, numbers, ...props }: React.ComponentProp
  * or turned off in Settings: each an Item with its number and the question ("Q<n> · ...", as
  * `AskedLines` numbers it), its few words and who asks, and its options with what each means.
  */
-export function AskedInFull({ questions, numbers, from, ...props }: React.ComponentProps<typeof ItemGroup> & { questions: AskedQuestion[]; numbers?: number[]; from: string }) {
+export function AskedInFull({ questions, numbers, from, resolveImage, ...props }: React.ComponentProps<typeof ItemGroup> & { questions: AskedQuestion[]; numbers?: number[]; from: string; resolveImage?: QuestionImageResolver }) {
 	return (
 		<ItemGroup {...props}>
 			{questions.map((q, i) => (
@@ -605,7 +854,7 @@ export function AskedInFull({ questions, numbers, from, ...props }: React.Compon
 					<ItemContent className="min-w-0 wrap-anywhere">
 						<ItemTitle className="line-clamp-none max-w-full whitespace-pre-wrap select-text">{questionLabel(numbers?.[i] ?? i + 1)} · {q.question}</ItemTitle>
 						<ItemDescription className="line-clamp-none">{aboutOf(q, from)}</ItemDescription>
-						<OptionDetails question={q} />
+						<OptionDetails question={q} resolveImage={resolveImage} />
 					</ItemContent>
 				</Item>
 			))}
@@ -613,18 +862,58 @@ export function AskedInFull({ questions, numbers, from, ...props }: React.Compon
 	);
 }
 
-function OptionDetails({ question }: { question: AskedQuestion }) {
+function OptionDetails({ question, resolveImage, onInspectImage }: { question: AskedQuestion; resolveImage?: QuestionImageResolver; onInspectImage?: (optionIndex: number) => void }) {
+	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+	const { slides, slideIndexByOption } = useMemo(
+		() => buildOptionSlides(question.options ?? [], resolveImage),
+		[question.options, resolveImage],
+	);
 	if (!question.options?.length) return null;
+	const inspect = (n: number) => {
+		if (onInspectImage) {
+			onInspectImage(n);
+			return;
+		}
+		const slideIdx = slideIndexByOption.get(n);
+		if (slideIdx !== undefined) setLightboxIndex(slideIdx);
+	};
 	return (
-		<ol className="flex flex-col gap-1 wrap-anywhere select-text">
-			{question.options.map((o, n) => (
-				<li key={n} data-recommended={n === 0 && !question.multiSelect ? "" : undefined}>
-					<span className="font-medium">{n + 1}. {o.label}</span>
-					{n === 0 && !question.multiSelect ? <> <Badge variant="secondary">recommended</Badge></> : null}
-					{o.description ? <span className="text-muted-foreground"> · {o.description}</span> : null}
-				</li>
-			))}
-		</ol>
+		<>
+			<ol className="flex flex-col gap-1.5 wrap-anywhere select-text">
+				{question.options.map((o, n) => {
+					const imgUrl = resolveOptionImage(o.image, resolveImage);
+					return (
+						<li key={n} data-recommended={n === 0 && !question.multiSelect ? "" : undefined} className="flex items-center gap-2">
+							{imgUrl ? (
+								<button
+									type="button"
+									aria-label={`View ${o.label} full size`}
+									onClick={() => inspect(n)}
+									className="size-8 shrink-0 cursor-zoom-in overflow-hidden rounded border border-border/60 bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									<OptionImage src={imgUrl} alt={o.label} sizes="36px" className="size-full object-cover" iconClassName="size-3.5" />
+								</button>
+							) : null}
+							<span className="min-w-0">
+								<span className="font-medium">{n + 1}. {o.label}</span>
+								{n === 0 && !question.multiSelect ? <> <Badge variant="secondary">recommended</Badge></> : null}
+								{o.description ? <span className="text-muted-foreground"> · {o.description}</span> : null}
+							</span>
+						</li>
+					);
+				})}
+			</ol>
+			{!onInspectImage && lightboxIndex !== null && slides.length > 0 ? (
+				<LightboxDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) setLightboxIndex(null);
+					}}
+					slides={slides}
+					initialIndex={lightboxIndex}
+				/>
+			) : null}
+		</>
 	);
 }
 
@@ -634,11 +923,15 @@ function AnsweredChoiceChip({
 	chosen,
 	multiple,
 	recommended,
+	imageSrc,
+	onInspectImage,
 }: {
-	option: { label: string; description?: string };
+	option: { label: string; description?: string; image?: string };
 	chosen: boolean;
 	multiple?: boolean;
 	recommended?: boolean;
+	imageSrc?: string;
+	onInspectImage?: () => void;
 }) {
 	const chip = (
 		<span
@@ -661,6 +954,19 @@ function AnsweredChoiceChip({
 			>
 				{chosen ? (multiple ? <CheckIcon className="size-2.5 stroke-[2.75]" /> : <span className="size-1.5 rounded-full bg-current" />) : null}
 			</span>
+			{imageSrc ? (
+				<button
+					type="button"
+					aria-label={`View ${option.label} full size`}
+					onClick={(e) => {
+						e.stopPropagation();
+						onInspectImage?.();
+					}}
+					className="size-5 shrink-0 cursor-zoom-in overflow-hidden rounded-[4px] border border-border/60 bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				>
+					<OptionImage src={imageSrc} alt="" sizes="24px" className="size-full object-cover" iconClassName="size-3" />
+				</button>
+			) : null}
 			<span>{option.label}</span>
 		</span>
 	);
@@ -674,13 +980,33 @@ function AnsweredChoiceChip({
 	);
 }
 
-function AnsweredChoiceList({ question, num, chosen, custom }: { question: AskedQuestion; num: number; chosen: ReadonlyArray<number>; custom?: string }) {
+function AnsweredChoiceList({ question, num, chosen, custom, resolveImage }: { question: AskedQuestion; num: number; chosen: ReadonlyArray<number>; custom?: string; resolveImage?: QuestionImageResolver }) {
+	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+	const { slides, slideIndexByOption } = useMemo(
+		() => buildOptionSlides(question.options ?? [], resolveImage),
+		[question.options, resolveImage],
+	);
 	if (!question.options?.length && !custom) return null;
+	const inspectOption = (optionIndex: number) => {
+		const slideIdx = slideIndexByOption.get(optionIndex);
+		if (slideIdx !== undefined) setLightboxIndex(slideIdx);
+	};
 	const chips = (
 		<div className="flex min-w-0 flex-wrap gap-1.5" role="list">
-			{question.options?.map((o, n) => (
-				<AnsweredChoiceChip key={n} option={o} chosen={chosen.includes(n + 1)} multiple={question.multiSelect} recommended={n === 0 && !question.multiSelect} />
-			))}
+			{question.options?.map((o, n) => {
+				const imageSrc = resolveOptionImage(o.image, resolveImage);
+				return (
+					<AnsweredChoiceChip
+						key={n}
+						option={o}
+						chosen={chosen.includes(n + 1)}
+						multiple={question.multiSelect}
+						recommended={n === 0 && !question.multiSelect}
+						imageSrc={imageSrc}
+						onInspectImage={imageSrc ? () => inspectOption(n) : undefined}
+					/>
+				);
+			})}
 			{custom ? (
 				<span
 					role="listitem"
@@ -693,18 +1019,39 @@ function AnsweredChoiceList({ question, num, chosen, custom }: { question: Asked
 			) : null}
 		</div>
 	);
-	if (!question.options?.length || (question.multiSelect && !question.options.some((o) => o.description))) return chips;
+	const lightbox =
+		lightboxIndex !== null && slides.length > 0 ? (
+			<LightboxDialog
+				open
+				onOpenChange={(open) => {
+					if (!open) setLightboxIndex(null);
+				}}
+				slides={slides}
+				initialIndex={lightboxIndex}
+			/>
+		) : null;
+	if (!question.options?.length || (question.multiSelect && !question.options.some((o) => o.description))) {
+		return (
+			<>
+				{chips}
+				{lightbox}
+			</>
+		);
+	}
 	return (
-		<Collapsible className="flex flex-wrap items-center gap-1.5">
-			{chips}
-			<CollapsibleTrigger render={<Button size="xs" variant="ghost" aria-label={`Option details for ${questionLabel(num)}`} />}>
-				Details
-				<ChevronDownIcon data-icon="inline-end" className="group-aria-expanded/button:rotate-180" />
-			</CollapsibleTrigger>
-			<CollapsibleContent className="w-full">
-				<OptionDetails question={question} />
-			</CollapsibleContent>
-		</Collapsible>
+		<>
+			<Collapsible className="flex flex-wrap items-center gap-1.5">
+				{chips}
+				<CollapsibleTrigger render={<Button size="xs" variant="ghost" aria-label={`Option details for ${questionLabel(num)}`} />}>
+					Details
+					<ChevronDownIcon data-icon="inline-end" className="group-aria-expanded/button:rotate-180" />
+				</CollapsibleTrigger>
+				<CollapsibleContent className="w-full">
+					<OptionDetails question={question} resolveImage={resolveImage} onInspectImage={inspectOption} />
+				</CollapsibleContent>
+			</Collapsible>
+			{lightbox}
+		</>
 	);
 }
 
@@ -751,6 +1098,7 @@ export function AnsweredQuestions({
 	exact,
 	onEdit,
 	editTip,
+	resolveImage,
 	className,
 	...props
 }: React.ComponentProps<typeof ItemGroup> & {
@@ -768,6 +1116,8 @@ export function AnsweredQuestions({
 	onEdit?: (questionIndex?: number) => void;
 	/** Tooltip content explaining that changing rewinds this answer and everything after it. */
 	editTip?: React.ReactNode;
+	/** Resolves a validated local option image path to a displayable URL (e.g. `media.workspace`). */
+	resolveImage?: QuestionImageResolver;
 }) {
 	if (!questions.length) return null;
 	if (questions.length === 1) {
@@ -792,7 +1142,7 @@ export function AnsweredQuestions({
 							</div>
 							{onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null}
 						</div>
-						<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={typed?.[0]?.trim() || undefined} />
+						<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={typed?.[0]?.trim() || undefined} resolveImage={resolveImage} />
 					</ItemContent>
 				</Item>
 			</ItemGroup>
@@ -849,7 +1199,7 @@ export function AnsweredQuestions({
 										) : null}
 									</div>
 								</div>
-								<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={custom} />
+								<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={custom} resolveImage={resolveImage} />
 							</ItemContent>
 						</Item>
 					</div>

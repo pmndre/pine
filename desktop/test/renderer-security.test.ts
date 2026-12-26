@@ -13,6 +13,7 @@ import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.t
 import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
 import { CLEAN } from "../src/markdown-clean.ts";
+import { safeQuestionImagePath } from "../src/questions.ts";
 import { viewStateOf } from "../src/view-state.ts";
 import { World } from "../src/view-world.ts";
 
@@ -236,4 +237,23 @@ test("ViewState board task progress allows only numeric fields and strips label/
 	assert.ok(!serialized.includes("SECRET LABEL"), "label must never enter ViewState");
 	assert.ok(!serialized.includes("SECRET_UNIT"), "unit must never enter ViewState");
 	assert.deepEqual(state.boards[0].tasks[0].progress, { current: 42, total: 100, etaSec: 18 });
+});
+
+test("safeQuestionImagePath allows local raster paths and blocks URLs, SVG, query strings, and control chars", () => {
+	assert.equal(safeQuestionImagePath("designs/hero.png"), "designs/hero.png");
+	assert.equal(safeQuestionImagePath("  frames/shot-1.webp  "), "frames/shot-1.webp");
+	for (const bad of [
+		"https://evil.example/a.png",
+		"http://127.0.0.1:8080/a.png",
+		"//evil.example/a.png",
+		"data:image/png;base64,AAAA",
+		"javascript:alert(1).png",
+		"file:///etc/passwd.png",
+		"diagram.svg",
+		"shot.png?x=1",
+		"shot.png#frag",
+		"bad\x00.png",
+	]) {
+		assert.equal(safeQuestionImagePath(bad), undefined, `must reject ${JSON.stringify(bad)}`);
+	}
 });

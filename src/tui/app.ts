@@ -1508,7 +1508,7 @@ function questionText(q: AskedQuestion, n: number, hint?: string): string {
 	const header = String(q.header ?? "").trim();
 	const lines = [`${c.accent("?")} ${c.accent(`Q${n}`)} ${header ? `${c.inverse(` ${asText(header)} `)} ` : ""}${c.bold(asText(q.question))}`];
 	(q.options ?? []).forEach((option, i) => {
-		lines.push(`   ${i + 1}  ${asText(option.label)}`);
+		lines.push(`   ${i + 1}  ${asText(option.label)}${option.image ? c.gray(` [${asText(option.image)}]`) : ""}`);
 		if (option.description) lines.push(c.gray(`      ${asText(option.description)}`));
 	});
 	if (hint) lines.push(c.gray(`  ${hint}`));
@@ -2627,7 +2627,7 @@ export class PineTui {
 	private answerOf(tab: Tab, text: string): string {
 		const open = tab.asks?.questions ?? [];
 		const options = open.length === 1 ? (open[0].q.options ?? []) : [];
-		const n = /^[1-9]$/.test(text) ? Number(text) : 0;
+		const n = /^[1-9]\d*$/.test(text) ? Number(text) : 0;
 		return n && n <= options.length ? options[n - 1].label : text;
 	}
 
