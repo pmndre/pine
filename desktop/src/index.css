@@ -1788,7 +1788,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	opacity: 0.999;
 }
 [data-slot="mobile-sidebar-drawer-clip"] {
-	clip-path: inset(0 -32px 0 0);
+	clip-path: polygon(-14px 0, calc(100% + 32px) 0, calc(100% + 32px) 100%, 0 100%, 0 48px, -14px 48px);
 }
 [data-slot="mobile-sidebar-drawer"] {
 	will-change: transform, opacity;

@@ -376,6 +376,7 @@ export function Sidebar() {
 	const railPresence = useAnimatedPresence(railOpen, 220, isMobile ? "transform" : "width");
 	const sheetActive = !isMobile || openMobile;
 	if (isMobile) {
+		const railBg = s.translucent ? "bg-sidebar" : "bg-muted";
 		return (
 			<SidebarRoot
 				collapsible="offcanvas"
@@ -394,15 +395,17 @@ export function Sidebar() {
 					</div>
 					<div
 						data-slot="mobile-sidebar-rail-col"
-						className={cn("relative z-10 flex h-full w-[52px] flex-none flex-col", s.translucent ? "bg-sidebar" : "bg-muted")}
+						className="relative z-10 flex h-full w-[52px] flex-none flex-col"
 					>
-						<div className="h-12 flex-none" />
+						{/* Stop the static top-bar cap at 38px (right after the 28px toggle at x=8..36px) so it
+						    never slices TitleBar's HistoryNav Back chevron (x=40..64px) while the drawer closes. */}
+						<div className={cn("h-12 w-[38px] flex-none", railBg)} />
 						<div
 							data-slot="favorites-rail-shell"
 							data-rail-mobile-sheet=""
 							data-state={railPresence.shown ? "open" : "closed"}
 							inert={!railOpen ? true : undefined}
-							className="flex min-h-0 w-[52px] flex-1 overflow-x-clip"
+							className={cn("flex min-h-0 w-[52px] flex-1 overflow-x-clip", railBg)}
 						>
 							{railPresence.mounted ? (
 								<div
@@ -424,11 +427,11 @@ export function Sidebar() {
 					>
 						<div
 							data-slot="mobile-sidebar-drawer"
-							className={cn(
-								"flex h-full min-h-0 min-w-0 flex-1 flex-col border-r border-border bg-sidebar shadow-lg",
-								railPresence.shown && "border-l border-l-line-soft/80",
-							)}
+							className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col border-r border-border bg-sidebar shadow-lg"
 						>
+							{/* Seamlessly completes the 52px rail top cap (x=38..52px) while open, and slides away
+							    with the drawer so HistoryNav's Back chevron uncovers intact during 2->3 / 3->2. */}
+							{railPresence.shown ? <div aria-hidden className={cn("pointer-events-none absolute top-0 -left-[14px] h-12 w-[14px]", railBg)} /> : null}
 							<SidebarHeader
 								ref={header}
 								className={cn(
@@ -440,9 +443,11 @@ export function Sidebar() {
 							>
 								{activity}
 							</SidebarHeader>
-							<StatusSurfaceActive value={sheetActive}>
-								<SidebarColumnContent />
-							</StatusSurfaceActive>
+							<div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", railPresence.shown && "border-l border-l-line-soft/80")}>
+								<StatusSurfaceActive value={sheetActive}>
+									<SidebarColumnContent />
+								</StatusSurfaceActive>
+							</div>
 						</div>
 					</div>
 				</div>
