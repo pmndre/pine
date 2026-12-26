@@ -697,7 +697,8 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 			let wait = 0;
 			if (el) {
 				const r = el.getBoundingClientRect();
-				const box = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+				const snap = (n: number) => Math.round(n * 100) / 100;
+				const box = { x: snap(r.left), y: snap(r.top), width: snap(r.width), height: snap(r.height) };
 				const fs = fullscreenCovering(el);
 				const away = fs || box.width < 1 || box.height < 1 || covered(el, r);
 				const now = away ? "away" : `${index} ${box.x} ${box.y} ${box.width} ${box.height}`;
@@ -748,7 +749,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		};
 	}, [room, index]);
 	return (
-		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-white" onMouseDown={() => void bridge?.browserFocus?.().catch(() => {})}>
+		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-background" onMouseDown={() => void bridge?.browserFocus?.().catch(() => {})}>
 			{still ? <img src={still} alt="" className="absolute inset-0 size-full object-cover object-left-top" /> : !attached ? <BrowserSkeleton className="absolute inset-0" /> : null}
 		</div>
 	);
