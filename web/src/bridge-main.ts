@@ -7,7 +7,7 @@ import { isDesktopBrowser } from "../../desktop/src/machines.ts";
 import { webBridge } from "./host.ts";
 import { idbStore } from "./idb-store.ts";
 import { takePairLink, takeSharedId, takeShareLink } from "./pairing.ts";
-import { peerStream } from "./peer.ts";
+import { offerNative, peerStream } from "./peer.ts";
 import { serve } from "./serve.ts";
 import { guestShareBridge } from "./share-client.ts";
 import { connect, relayStream } from "./ssh.ts";
@@ -96,6 +96,7 @@ async function main() {
 		relay,
 		// A paired computer, peer to peer: the meeting service at this deployment's address, the peer connection in this document.
 		peer: (id) => peerStream(id, { service: location.href, config }),
+		peerNative: (id) => offerNative(id, { service: location.href, config }),
 		pairLink: link,
 		// On an iPhone or iPad a link opens the browser, never the app: the owner chooses before the code is used.
 		choose: onIosDevice(navigator.userAgent, navigator.maxTouchPoints) ? (pairing) => chooseApp(pairing, location.href, choiceView(document), (url) => location.assign(url)) : undefined,

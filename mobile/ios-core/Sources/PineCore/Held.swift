@@ -4,8 +4,11 @@
 // (`answers`, main.ts's probe), and one whose event stream is lost five times in a row is made anew.
 import Foundation
 
-/** Whether a daemon still answers: `GET /health`, which needs no token, within `limit`. */
+/** Whether a daemon still answers: native `GET /health` on `pine-control`, or `GET /health` on SSH, within `limit`. */
 public func answers(_ daemon: Daemon, within limit: Duration = .milliseconds(2500)) async -> Bool {
+	if let remote = daemon as? RemoteService, let native = remote.native {
+		return await native.probe(within: limit)
+	}
 	guard let conn = try? await daemon.open() else { return false }
 	defer { conn.close() }
 	return await withTaskGroup(of: Bool.self) { group in
@@ -73,13 +76,28 @@ public final class HeldRemote: @unchecked Sendable {
 	private let batch: Duration
 	/** What is kept for a paired computer, read again at each connection (it is paired anew, say). */
 	private let paired: @Sendable () -> PairedComputer?
+	/** Whether the app is currently paused in the background (skip unsolicited background reconnects). */
+	private let isPaused: @Sendable () -> Bool
+	/** Notified when an automatic reconnect (`again`) brings back a live session. */
+	private let onReconnected: @Sendable (RemoteService) -> Void
 	private let turn = Turn()
 	private let lock = NSLock()
 	private var following: Following?
+	private var lastEventId: Int64?
 	private var stopped = false
 	private var _service: RemoteService?
 
-	public init(remote: Remote, host: String, on: EventHandlers, failed: @escaping @Sendable (Error) -> Void = { _ in }, retry: Duration = .seconds(1), batch: Duration = .milliseconds(24), paired: @escaping @Sendable () -> PairedComputer? = { nil }) {
+	public init(
+		remote: Remote,
+		host: String,
+		on: EventHandlers,
+		failed: @escaping @Sendable (Error) -> Void = { _ in },
+		retry: Duration = .seconds(1),
+		batch: Duration = .milliseconds(24),
+		paired: @escaping @Sendable () -> PairedComputer? = { nil },
+		isPaused: @escaping @Sendable () -> Bool = { false },
+		onReconnected: @escaping @Sendable (RemoteService) -> Void = { _ in }
+	) {
 		self.remote = remote
 		self.host = host
 		self.on = on
@@ -87,6 +105,8 @@ public final class HeldRemote: @unchecked Sendable {
 		self.retry = retry
 		self.batch = batch
 		self.paired = paired
+		self.isPaused = isPaused
+		self.onReconnected = onReconnected
 	}
 
 	/** The session in use, if there is one. */
@@ -94,46 +114,65 @@ public final class HeldRemote: @unchecked Sendable {
 
 	/** The held session when it still answers, else a new one (a `RemoteError` when it cannot be made). `stale`: a session the caller already proved unresponsive, skipped without probing again. */
 	@discardableResult
-	public func ensure(stale: RemoteService? = nil) async throws -> RemoteService {
-		try await turn.run { try await self.ensureInTurn(stale: stale) }
+	public func ensure(stale: RemoteService? = nil, cancel: ConnectCancel? = nil) async throws -> RemoteService {
+		try await turn.run { try await self.ensureInTurn(stale: stale, cancel: cancel) }
 	}
 
-	private func ensureInTurn(stale: RemoteService? = nil) async throws -> RemoteService {
-		if let s = service, s !== stale, s.isOpen, await answers(s) { return s }
+	private func ensureInTurn(stale: RemoteService? = nil, cancel: ConnectCancel? = nil) async throws -> RemoteService {
+		if let s = service, s !== stale, s.isOpen, await s.probe() { return s }
 		await letGo(dead: true)
 		// A reconnect may have queued behind stop() or lost the session while awaiting letGo().
-		if lock.withLock({ stopped }) { throw RemoteError("failed", "The connection to \(host) was closed.") }
-		let s = try await remote.connect(host, paired: paired())
+		if lock.withLock({ stopped }) || cancel?.isCancelled == true {
+			throw RemoteError("failed", "The connection to \(host) was closed.", passing: true)
+		}
+		let s = try await remote.connect(host, paired: paired(), cancel: cancel)
 		let kept = lock.withLock {
-			if stopped { return false }
+			if stopped || cancel?.isCancelled == true { return false }
 			_service = s
 			return true
 		}
 		if !kept {
 			await s.stop()
-			throw RemoteError("failed", "The connection to \(host) was closed.")
+			throw RemoteError("failed", "The connection to \(host) was closed.", passing: true)
 		}
-		let f = followEvents(s, Relay(on) { [weak self] times in
-			// An SSH connection or data channel that broke does not come back by waiting: it is made again.
-			guard times == 5 || !s.isOpen else { return false }
-			Task.detached { await self?.again(s) }
-			return true
-		}, retry: retry, batch: batch)
+		let f: Following
+		if let native = s.native {
+			let after = lock.withLock { lastEventId }
+			f = native.follow(
+				on,
+				after: after,
+				onLastId: { [weak self] id in self?.lock.withLock { self?.lastEventId = id } },
+				onDead: { [weak self] in
+					guard let self, !self.lock.withLock({ self.stopped }), !self.isPaused() else { return }
+					Task.detached { await self.again(s) }
+				}
+			)
+		} else {
+			f = followEvents(s, Relay(on) { [weak self] times in
+				// An SSH connection or data channel that broke does not come back by waiting: it is made again.
+				guard times == 5 || !s.isOpen else { return false }
+				if let self, !self.lock.withLock({ self.stopped }), !self.isPaused() {
+					Task.detached { await self.again(s) }
+				}
+				return true
+			}, retry: retry, batch: batch)
+		}
 		lock.withLock { following = f }
 		return s
 	}
 
 	private func again(_ lost: RemoteService) async {
 		let go = await turn.run { () -> Bool in
-			guard !self.lock.withLock({ self.stopped }), self.service === lost else { return false }
+			guard !self.lock.withLock({ self.stopped }), !self.isPaused(), self.service === lost else { return false }
 			await self.letGo(dead: true)
 			return true
 		}
 		guard go else { return }
 		do {
-			try await ensure()
+			let s = try await ensure()
+			if !lock.withLock({ stopped }) { onReconnected(s) }
 		} catch {
-			if !lock.withLock({ stopped }) { failed(error) }
+			if !lock.withLock({ stopped }) && !isPaused() { failed(error) }
 		}
 	}
 

@@ -64,7 +64,8 @@ struct PairingTests {
 			#expect(devices.first?["key"] as? String == String(try rig.key.publicKey().split(separator: " ")[1]))
 			// Reached as a paired phone, without a second link.
 			let s = try await rig.remote.connect(paired: PairedComputer(id: link.id, service: TEST_SERVICE, name: "Test Mac"))
-			#expect(s.token == "secret-token")
+			#expect(s.isNative)
+			#expect(s.token == "")
 			await s.stop()
 		}
 	}

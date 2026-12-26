@@ -40,20 +40,58 @@ struct PairedWords {
 
 extension Remote {
 	/**
-	 * The daemon of a paired computer, through its meeting service: the data channel, SSH over it as
-	 * `pine` with the phone's key, offered only once the computer showed the host key its machine id
-	 * stands for.
+	 * The daemon of a paired computer, through its meeting service. Tries the native two-channel
+	 * `pine-access-v2` protocol first (zero SSH framing, zero daemon token on the wire), falling back
+	 * cleanly to legacy SSH only when an older host rejects the native channels before opening.
 	 */
-	public func connect(paired computer: PairedComputer) async throws -> RemoteService {
+	public func connect(paired computer: PairedComputer, cancel: ConnectCancel? = nil) async throws -> RemoteService {
 		let label = computer.name ?? YOUR_COMPUTER
 		let words = PairedWords(label: label)
 		let host = computer.host
 		guard let trusted = pairedFingerprint(computer.id) else { throw RemoteError("ssh", "This phone has nothing kept for that paired computer: pair it again from the Pine app.") }
+
+		// Try native 2-channel Ed25519 transport first.
+		let nativePair: NativeChannelPair?
+		do {
+			nativePair = try await openNativePeer(service: computer.service, id: computer.id, within: meet, route: route, cancel: cancel)
+		} catch is NativeUnsupported {
+			nativePair = nil
+		} catch let e as PeerClosed {
+			throw RemoteError("ssh", words.peer(e.reason), passing: true)
+		} catch {
+			throw RemoteError("ssh", words.cut, passing: true)
+		}
+
+		if let nativePair {
+			let client = try await NativeAccessClient.connect(
+				pair: nativePair,
+				machineId: computer.id,
+				host: host,
+				label: label,
+				key: key,
+				readLimit: readDuration,
+				handshakeLimit: answerDuration
+			)
+			let started: Bool
+			if let b = client.info["started"] as? Bool {
+				started = b
+			} else if let s = client.info["started"] as? String {
+				started = !s.isEmpty
+			} else {
+				started = false
+			}
+			let rawHome = client.info["home"] as? String ?? ""
+			let home = rawHome.isEmpty ? "~/.pine" : rawHome
+			let version = client.info["version"] as? String
+			return RemoteService(host: host, label: label, started: started, home: home, version: version, native: client)
+		}
+
+		// Legacy SSH fallback for older hosts that reject `pine-control`/`pine-bulk`.
 		let signIn = SignIn(user: PAIRED_USER, key: try key.privateKey())
 		let hostKey = MachineIdCheck(trusted: trusted, words: words, host: host)
 		let link: PeerLink
 		do {
-			link = try await openPeer(service: computer.service, id: computer.id, within: meet, route: route)
+			link = try await openPeer(service: computer.service, id: computer.id, within: meet, route: route, cancel: cancel)
 		} catch let e as PeerClosed {
 			throw RemoteError("ssh", words.peer(e.reason), passing: true)
 		}

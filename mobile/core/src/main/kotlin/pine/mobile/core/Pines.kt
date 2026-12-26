@@ -63,6 +63,15 @@ class Pines(
 	private var paused = false
 	/** The host whose `ensure()` is currently connecting, so overlapping `check()` calls do not clobber it. */
 	private var connecting: String? = null
+	/** Cooperative cancel token for the active in-flight connection attempt (cancelled on pause, network switch, host switch, or retry). */
+	private var activeCancel: ConnectCancel? = null
+
+	private fun cancelInFlight(): ConnectCancel? {
+		val prev = activeCancel
+		activeCancel = null
+		connecting = null
+		return prev
+	}
 
 	/** Whether each held machine's event stream is up, by machine: what the page is told when it is shown again. */
 	private val streams = mutableMapOf<String, Boolean>()
@@ -246,13 +255,14 @@ class Pines(
 
 	/** Connect again to the machine in use. */
 	fun retry() {
-		val (host, inPlace, mine) = synchronized(lock) {
+		val (host, inPlace, mine, prevCancel) = synchronized(lock) {
 			val host = use ?: return start(null)
 			val status = state.optString("status")
 			val inPlace = (status == "ready" || (status == "error" && state.optBoolean("passing", false))) && shown == host
 			if (!inPlace) return start(host)
 			val open = pairing.also { pairing = null }
 			open?.cancel()
+			val cancelled = cancelInFlight()
 			val next = ++round
 			if (status == "ready") {
 				streams[host] = false
@@ -260,8 +270,9 @@ class Pines(
 				connected = false
 				if (was) page.connection(false)
 			}
-			Triple(host, true, next)
+			Quad(host, true, next, cancelled)
 		}
+		prevCancel?.cancel()
 		thread(isDaemon = true, name = "pine-connect") {
 			connect(host, mine, tries = 0, quiet = inPlace)
 		}
@@ -290,42 +301,57 @@ class Pines(
 	}
 
 	/** One call of the control API to the pine in use (503 before there is one). */
-	fun call(method: String, url: String, body: Any?): CallResult = callDaemon(daemon(), method, url, body)
+	fun call(method: String, url: String, body: Any?): CallResult =
+		daemon()?.call(method, url, body) ?: callDaemon(null, method, url, body)
 
 	/** A picture, video or sound of the pine in use, under `mediaFromDaemon`'s rules. */
-	fun media(method: String, path: String, search: String, range: String? = null): MediaAnswer = mediaFromDaemon(daemon(), method, path, search, range)
+	fun media(method: String, path: String, search: String, range: String? = null): MediaAnswer =
+		daemon()?.media(method, path, search, range) ?: mediaFromDaemon(null, method, path, search, range)
 
 	private fun daemon(): RemoteService? = synchronized(lock) {
 		if (state.optString("status") != "ready") null else held[shown]?.service
 	}
 
-	/** The app went to the background: passing troubles wait for `check()` on return instead of flipping a ready page to the gate. */
-	fun pause() = synchronized(lock) { paused = true }
+	/** The app went to the background: cancel any stale in-flight dial and hold passing troubles until `check()` on return. */
+	fun pause() {
+		val prev = synchronized(lock) {
+			paused = true
+			cancelInFlight()
+		}
+		prev?.cancel()
+	}
 
 	/**
-	 * The app came back to the front: the pine in use is asked whether it still answers (Android may
-	 * have cut the link meanwhile), and connected to again when it does not. A ready page stays in its
-	 * conversations while connecting again instead of flashing the gate. A machine that could not be
-	 * reached is tried again, except when its host key waits for the owner's yes. Returns when that is known.
+	 * The app came back to the front (or the OS switched active network): the pine in use is asked
+	 * whether it still answers, and connected to again when it does not. On `networkChanged`, any
+	 * in-flight dial on the old network is cancelled immediately so reconnection does not stall.
 	 */
-	fun check() {
+	fun check(networkChanged: Boolean = false) {
 		var wasReady = false
 		var wasPassing = false
+		var prevCancel: ConnectCancel? = null
 		val (host, mine, service) = synchronized(lock) {
 			if (closed) return
 			paused = false
 			val host = shown ?: return
-			if (connecting == host) return
 			val status = state.optString("status")
 			wasReady = status == "ready"
 			wasPassing = status == "error" && state.optBoolean("passing", false) && host == use
 			val again = status == "error" && host == use && state.optString("kind") in listOf("ssh", "failed") && !state.has("fingerprint") && host !in stuck
 			if (!wasReady && !again) return
+			if (networkChanged) {
+				prevCancel = cancelInFlight()
+			} else if (connecting == host) {
+				return
+			}
 			Triple(host, round, if (wasReady) held[host]?.service else null)
 		}
-		if (service != null && service.isOpen && answers(service)) return
-		val again = synchronized(lock) {
-			if (mine != round || closed || paused || connecting == host) return
+		prevCancel?.cancel()
+		if (!networkChanged && service != null && service.isOpen && service.probe()) return
+		val (again, staleCancel) = synchronized(lock) {
+			if (mine != round || closed || paused) return
+			if (!networkChanged && connecting == host) return
+			val cancelled = cancelInFlight()
 			val next = ++round
 			if (wasReady) {
 				streams[host] = false
@@ -335,13 +361,17 @@ class Pines(
 			} else if (!wasPassing) {
 				show(next, starting(host), host)
 			}
-			next
+			next to cancelled
 		}
+		staleCancel?.cancel()
 		connect(host, again, quiet = wasReady || wasPassing, stale = service)
 	}
 
 	private fun start(host: String?) {
-		val (mine, open) = synchronized(lock) { ++round to pairing.also { pairing = null } }
+		val (mine, open, prevCancel) = synchronized(lock) {
+			Triple(++round, pairing.also { pairing = null }, cancelInFlight())
+		}
+		prevCancel?.cancel()
 		// Whatever is started now ends a pairing under way, which keeps nothing.
 		open?.cancel()
 		if (host == null) return show(mine, nobody(), null)
@@ -351,22 +381,49 @@ class Pines(
 
 	/** Connects to `host` for the connection `mine`; `tries` is how many attempts failed before, `quiet` keeps a ready page in its conversations across passing troubles, `stale` skips re-probing a session already proven dead. */
 	private fun connect(host: String, mine: Int, tries: Int = 0, quiet: Boolean = false, stale: RemoteService? = null) {
+		val cancel = ConnectCancel()
 		val h = synchronized(lock) {
 			if (closed || round != mine) return
 			connecting = host
-			held.getOrPut(host) { HeldRemote(remote, host, follow(host), failed = { e -> lost(host, e) }, retryMs, batchMs, computer = { paired(host) }) }
+			activeCancel = cancel
+			held.getOrPut(host) {
+				HeldRemote(
+					remote,
+					host,
+					follow(host),
+					failed = { e -> lost(host, e) },
+					retryMs,
+					batchMs,
+					computer = { paired(host) },
+					isPaused = { synchronized(lock) { paused || closed } },
+					onReconnected = { s ->
+						synchronized(lock) {
+							if (!closed && shown == host) {
+								stuck.remove(host)
+								show(round, ready(s), host)
+							}
+						}
+					},
+				)
+			}
 		}
 		try {
-			val s = h.ensure(stale = stale)
+			val s = h.ensure(stale = stale, cancel = cancel)
 			synchronized(lock) {
 				if (closed || round != mine) return
 				stuck.remove(host)
 				show(mine, ready(s), host)
 			}
 		} catch (e: Exception) {
+			if (cancel.isCancelled) return
 			fault(host, mine, e, tries, quiet)
 		} finally {
-			synchronized(lock) { if (connecting == host && round == mine) connecting = null }
+			synchronized(lock) {
+				if (activeCancel === cancel) {
+					activeCancel = null
+					connecting = null
+				}
+			}
 		}
 	}
 
@@ -466,16 +523,19 @@ class Pines(
 	)
 
 	override fun close() {
-		val (all, open) = synchronized(lock) {
+		val (all, open, prevCancel) = synchronized(lock) {
 			closed = true
 			shutdown.countDown()
 			connected = false
 			shown = null
-			held.values.toList().also { held.clear() } to pairing.also { pairing = null }
+			Triple(held.values.toList().also { held.clear() }, pairing.also { pairing = null }, cancelInFlight())
 		}
+		prevCancel?.cancel()
 		open?.cancel()
 		all.forEach { it.stop() }
 	}
+
+	private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
 	private companion object {
 		const val HOSTS = "hosts"

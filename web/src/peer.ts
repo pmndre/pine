@@ -6,13 +6,47 @@
 import { CLOSE, isIceServer } from "../relay/src/meet.ts";
 import { PeerClosed, type OpenStream, type Transport } from "./ssh.ts";
 
-/** The channel the browser makes and the paired computer takes. */
+/** The legacy channel the browser makes and the paired computer takes (kept for pairing and older hosts). */
 export const LABEL = "ssh";
+/** Native access control channel (auth, heartbeat, RPC headers/small responses, events). */
+export const CONTROL_LABEL = "pine-control";
+/** Native access bulk channel (large API payloads, uploads, media, downloads — isolated from control). */
+export const BULK_LABEL = "pine-bulk";
 /** Writes are cut to this: the size every data channel carries without trouble. */
 export const PIECE = 16 * 1024;
 /** A writer waits while more than this waits in the channel, and goes on once it fell to `LOW`. */
-export const HIGH = 1024 * 1024;
-const LOW = 256 * 1024;
+export const HIGH = 128 * 1024;
+export const LOW = 32 * 1024;
+/** Fallback poll interval while waiting for `onbufferedamountlow` to fire. */
+const DRAIN_POLL_MS = 50;
+
+/** Thrown when an older host rejects `pine-control`/`pine-bulk`, signaling legacy `ssh` fallback. */
+export class NativeUnsupportedError extends Error {
+	constructor(message = "Host does not support native access channels.") {
+		super(message);
+		this.name = "NativeUnsupportedError";
+	}
+}
+
+/** Message-framed bulk data channel (`pine-bulk`) with bounded SCTP backpressure. */
+export type BulkTransport = {
+	/** Sends one binary frame (`<= PIECE` bytes), waiting while the channel buffer exceeds `HIGH`. */
+	send(frame: Uint8Array): Promise<void>;
+	/** Registers the handler for incoming binary frames (delivers any frames buffered since open). */
+	onMessage(listener: (frame: Uint8Array) => void): void;
+	/** Ends the channel and underlying peer connection. */
+	close(): void;
+};
+
+/** Two open native WebRTC channels (`pine-control` byte stream + `pine-bulk` framed channel). */
+export type NativeTransport = {
+	control: Transport;
+	bulk: BulkTransport;
+	close(): void;
+};
+
+/** Opens a native two-channel transport (`pine-control` + `pine-bulk`). */
+export type OpenNativeStream = () => Promise<NativeTransport>;
 
 export type PeerOptions = {
 	/** An address of the deployment: the meeting service answers at `meet/join` beside it. */
@@ -33,7 +67,7 @@ export function iceOf(config: unknown): RTCIceServer[] {
 }
 
 const OVERLAY_TYPE_PREF = 50;
-const OVERLAY_DELAY_MS = 1_200;
+export const OVERLAY_DELAY_MS = 2_500;
 
 function isOverlayAddress(address: string): boolean {
 	const a = address.toLowerCase().replace(/^::ffff:(?=\d+\.)/, "");
@@ -136,6 +170,166 @@ export function channelTransport(pc: RTCPeerConnection, dc: RTCDataChannel, earl
 	};
 }
 
+function toBytes(data: unknown): Uint8Array {
+	if (data instanceof ArrayBuffer) return new Uint8Array(data);
+	if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+	return new Uint8Array(0);
+}
+
+function isPeerConnected(pc: RTCPeerConnection): boolean {
+	return pc.connectionState === "connected" || pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed";
+}
+
+/**
+ * Two open data channels (`pine-control` byte stream + `pine-bulk` message-framed channel) on one
+ * peer connection with bounded SCTP backpressure (`HIGH` / `LOW`).
+ */
+export function nativeChannelTransport(
+	pc: RTCPeerConnection,
+	controlDc: RTCDataChannel,
+	bulkDc: RTCDataChannel,
+	earlyControl: Uint8Array[] = [],
+	earlyBulk: Uint8Array[] = [],
+): NativeTransport {
+	let controlListener: ((bytes: Uint8Array) => void) | undefined;
+	let bulkListener: ((frame: Uint8Array) => void) | undefined;
+	let sawControlData = earlyControl.length > 0;
+	controlDc.onmessage = (e) => {
+		sawControlData = true;
+		const bytes = toBytes(e.data);
+		if (controlListener) controlListener(bytes);
+		else earlyControl.push(bytes);
+	};
+	bulkDc.onmessage = (e) => {
+		const frame = toBytes(e.data);
+		if (bulkListener) bulkListener(frame);
+		else earlyBulk.push(frame);
+	};
+
+	let over = false;
+	let controlRoom: (() => void) | undefined;
+	let bulkRoom: (() => void) | undefined;
+	controlDc.bufferedAmountLowThreshold = LOW;
+	bulkDc.bufferedAmountLowThreshold = LOW;
+	controlDc.onbufferedamountlow = () => {
+		const go = controlRoom;
+		controlRoom = undefined;
+		go?.();
+	};
+	bulkDc.onbufferedamountlow = () => {
+		const go = bulkRoom;
+		bulkRoom = undefined;
+		go?.();
+	};
+
+	let finish!: (reason?: Error) => void;
+	const ended = new Promise<Error | undefined>((resolve) => (finish = resolve));
+	const end = (reason?: Error) => {
+		if (over) return;
+		over = true;
+		const cGo = controlRoom;
+		controlRoom = undefined;
+		cGo?.();
+		const bGo = bulkRoom;
+		bulkRoom = undefined;
+		bGo?.();
+		try {
+			controlDc.close();
+		} catch {}
+		try {
+			bulkDc.close();
+		} catch {}
+		try {
+			pc.close();
+		} catch {}
+		finish(reason);
+	};
+	const onChannelClose = () => {
+		// In browsers, locally created DCs can fire `onopen` via DCEP before an older host's
+		// immediate channel rejection arrives. If the peer closed the channels before sending a
+		// single byte while DTLS/ICE is still connected, treat it as native-unsupported.
+		if (!sawControlData && isPeerConnected(pc)) return end(new NativeUnsupportedError());
+		end();
+	};
+	controlDc.onclose = onChannelClose;
+	bulkDc.onclose = onChannelClose;
+	controlDc.onerror = () => end();
+	bulkDc.onerror = () => end();
+	pc.addEventListener("connectionstatechange", () => (pc.connectionState === "failed" || pc.connectionState === "closed") && end());
+
+	const waitRoom = (dc: RTCDataChannel, setRoom: (fn: (() => void) | undefined) => void) =>
+		new Promise<void>((resolve) => {
+			let settled = false;
+			let poll: ReturnType<typeof setInterval> | undefined;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				if (poll !== undefined) clearInterval(poll);
+				setRoom(undefined);
+				resolve();
+			};
+			setRoom(done);
+			if (over || dc.bufferedAmount <= LOW) return done();
+			poll = setInterval(() => {
+				if (over || dc.bufferedAmount <= LOW) done();
+			}, DRAIN_POLL_MS);
+		});
+
+	let controlQueue = Promise.resolve();
+	const sendControl = async (bytes: Uint8Array) => {
+		for (let at = 0; at < bytes.length; ) {
+			if (over) throw new Error("The connection to the computer is closed.");
+			if (controlDc.bufferedAmount > HIGH) {
+				await waitRoom(controlDc, (fn) => (controlRoom = fn));
+				continue;
+			}
+			const piece = bytes.subarray(at, at + PIECE);
+			at += piece.length;
+			controlDc.send(piece as Uint8Array<ArrayBuffer>);
+		}
+	};
+
+	let bulkQueue = Promise.resolve();
+	const sendBulk = async (frame: Uint8Array) => {
+		if (frame.length > PIECE) throw new Error(`Bulk frame exceeds ${PIECE} bytes.`);
+		while (bulkDc.bufferedAmount > HIGH) {
+			if (over) throw new Error("The connection to the computer is closed.");
+			await waitRoom(bulkDc, (fn) => (bulkRoom = fn));
+		}
+		if (over) throw new Error("The connection to the computer is closed.");
+		bulkDc.send(frame as Uint8Array<ArrayBuffer>);
+	};
+
+	return {
+		control: {
+			write(bytes) {
+				const done = controlQueue.then(() => sendControl(bytes));
+				controlQueue = done.catch(() => {});
+				return done;
+			},
+			onData(next) {
+				controlListener = next;
+				for (const bytes of earlyControl.splice(0)) next(bytes);
+			},
+			ended,
+			close: () => end(),
+		},
+		bulk: {
+			send(frame) {
+				const done = bulkQueue.then(() => sendBulk(frame));
+				bulkQueue = done.catch(() => {});
+				return done;
+			},
+			onMessage(next) {
+				bulkListener = next;
+				for (const frame of earlyBulk.splice(0)) next(frame);
+			},
+			close: () => end(),
+		},
+		close: () => end(),
+	};
+}
+
 /**
  * Opens the way to the paired computer `id`: the join socket of the meeting service, the offer and
  * the `ssh` channel, the computer's answer. Throws `PeerClosed` when no computer waits ("absent"), when the meeting
@@ -164,16 +358,19 @@ export function peerStream(id: string, options: PeerOptions): OpenStream {
 				overlayTimers.clear();
 			};
 			const afterOverlayDelay = (fn: () => void) => {
-				const wait = overlayDeadline - Date.now();
-				if (wait <= 0) {
-					if (!settled) fn();
-					return;
-				}
-				const t = setTimeout(() => {
-					overlayTimers.delete(t);
-					if (!settled) fn();
-				}, wait);
-				overlayTimers.add(t);
+				const schedule = () => {
+					const wait = overlayDeadline - Date.now();
+					if (wait <= 0) {
+						if (!settled) fn();
+						return;
+					}
+					const t = setTimeout(() => {
+						overlayTimers.delete(t);
+						if (!settled) schedule();
+					}, wait);
+					overlayTimers.add(t);
+				};
+				schedule();
 			};
 			const fail = (error: Error) => {
 				if (settled) return;
@@ -201,6 +398,7 @@ export function peerStream(id: string, options: PeerOptions): OpenStream {
 				if (!pc || settled) return;
 				try {
 					if (d.sdp && d.sdp.type === "answer" && typeof d.sdp.sdp === "string") {
+						overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
 						await pc.setRemoteDescription({ type: "answer", sdp: deprioritizeOverlaySdp(d.sdp.sdp) });
 						answered = true;
 						for (const candidate of pending.splice(0)) await pc.addIceCandidate(candidate);
@@ -270,6 +468,191 @@ export function peerStream(id: string, options: PeerOptions): OpenStream {
 							socket.close(1000, "The channel is open.");
 							resolve(channelTransport(peer, dc, early));
 						};
+						await peer.setLocalDescription(await peer.createOffer());
+						signal({ sdp: { type: peer.localDescription!.type, sdp: deprioritizeOverlaySdp(peer.localDescription!.sdp) } });
+						for (const queued of pendingSignals.splice(0)) await handleSignal(queued);
+					} catch (error) {
+						fail(new PeerClosed("no-path", `No connection could be offered to the computer: ${error instanceof Error ? error.message : error}`));
+					}
+					return;
+				}
+				if (message.t !== "signal" || !message.d || typeof message.d !== "object") return;
+				if (!pc) {
+					pendingSignals.push(message.d);
+					return;
+				}
+				await handleSignal(message.d);
+			};
+		});
+	};
+}
+
+/**
+ * Opens the native two-channel (`pine-control` + `pine-bulk`) WebRTC peer to a paired computer `id`.
+ * Throws `NativeUnsupportedError` when an older host rejects the native channels before opening,
+ * or `PeerClosed` when the meeting service cannot reach the computer.
+ */
+export function offerNative(id: string, options: PeerOptions): OpenNativeStream {
+	return async () => {
+		const icePromise = options
+			.config()
+			.then(iceOf)
+			.catch(() => [] as RTCIceServer[]);
+		const url = new URL(`meet/join?id=${encodeURIComponent(id)}`, options.service);
+		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+		const ms = options.openMs ?? 20_000;
+		return new Promise<NativeTransport>((resolve, reject) => {
+			const socket = new WebSocket(url);
+			let pc: RTCPeerConnection | undefined;
+			let settled = false;
+			let starting = false;
+			let overlayDeadline = 0;
+			const overlayTimers = new Set<ReturnType<typeof setTimeout>>();
+			const clearOverlayTimers = () => {
+				for (const t of overlayTimers) clearTimeout(t);
+				overlayTimers.clear();
+			};
+			const afterOverlayDelay = (fn: () => void) => {
+				const schedule = () => {
+					const wait = overlayDeadline - Date.now();
+					if (wait <= 0) {
+						if (!settled) fn();
+						return;
+					}
+					const t = setTimeout(() => {
+						overlayTimers.delete(t);
+						if (!settled) schedule();
+					}, wait);
+					overlayTimers.add(t);
+				};
+				schedule();
+			};
+			const fail = (error: Error) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				clearOverlayTimers();
+				socket.close();
+				pc?.close();
+				reject(error);
+			};
+			const timer = setTimeout(() => fail(new PeerClosed("no-path")), ms);
+			const signal = (d: unknown) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ t: "signal", d }));
+			const pendingSignals: any[] = [];
+			const pending: RTCIceCandidateInit[] = [];
+			let answered = false;
+			const addCandidate = async (candidate: RTCIceCandidateInit) => {
+				if (!pc || settled) return;
+				try {
+					if (answered) await pc.addIceCandidate(candidate);
+					else pending.push(candidate);
+				} catch {}
+			};
+			const handleSignal = async (d: any) => {
+				if (!pc || settled) return;
+				try {
+					if (d.sdp && d.sdp.type === "answer" && typeof d.sdp.sdp === "string") {
+						overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
+						await pc.setRemoteDescription({ type: "answer", sdp: deprioritizeOverlaySdp(d.sdp.sdp) });
+						answered = true;
+						for (const candidate of pending.splice(0)) await pc.addIceCandidate(candidate);
+					} else if (d.ice && typeof d.ice.candidate === "string" && d.ice.candidate) {
+						const raw = d.ice.candidate;
+						const candidate: RTCIceCandidateInit = {
+							candidate: deprioritizeOverlayCandidate(raw),
+							sdpMid: d.ice.sdpMid ?? null,
+							sdpMLineIndex: d.ice.sdpMLineIndex ?? null,
+						};
+						if (isOverlayHostCandidate(raw)) afterOverlayDelay(() => void addCandidate(candidate));
+						else await addCandidate(candidate);
+					}
+				} catch {
+					// Malformed signal ignored; openMs bounds the attempt.
+				}
+			};
+			socket.onerror = () => {};
+			socket.onclose = (e) => {
+				if (settled) return;
+				if (e.code === 1006 && !pc && !starting) return fail(new Error("The meeting service could not be reached. Check the network, then try again."));
+				fail(whyClosed(e.code));
+			};
+			socket.onmessage = async (e) => {
+				if (settled) return;
+				let message: { t?: unknown; d?: any };
+				try {
+					message = JSON.parse(String(e.data));
+				} catch {
+					return;
+				}
+				if (!message || typeof message !== "object") return;
+				if (message.t === "ready" && !pc && !starting) {
+					starting = true;
+					try {
+						const ice = await icePromise;
+						if (settled) return;
+						overlayDeadline = Date.now() + OVERLAY_DELAY_MS;
+						const peer = (pc = new RTCPeerConnection({ iceServers: ice }));
+						peer.onicecandidate = (c) => {
+							if (!c.candidate || !c.candidate.candidate) return;
+							const raw = c.candidate.candidate;
+							const send = () =>
+								signal({
+									ice: {
+										candidate: deprioritizeOverlayCandidate(raw),
+										sdpMid: c.candidate!.sdpMid,
+										sdpMLineIndex: c.candidate!.sdpMLineIndex,
+									},
+								});
+							if (isOverlayHostCandidate(raw)) afterOverlayDelay(send);
+							else send();
+						};
+						peer.onconnectionstatechange = () => peer.connectionState === "failed" && fail(new PeerClosed("no-path"));
+
+						const controlDc = peer.createDataChannel(CONTROL_LABEL, { ordered: true });
+						const bulkDc = peer.createDataChannel(BULK_LABEL, { ordered: true });
+						controlDc.binaryType = "arraybuffer";
+						bulkDc.binaryType = "arraybuffer";
+
+						const earlyControl: Uint8Array[] = [];
+						const earlyBulk: Uint8Array[] = [];
+						controlDc.onmessage = (m) => earlyControl.push(toBytes(m.data));
+						bulkDc.onmessage = (m) => earlyBulk.push(toBytes(m.data));
+
+						let controlOpen = false;
+						let bulkOpen = false;
+						const maybeOpen = () => {
+							if (settled || !controlOpen || !bulkOpen) return;
+							settled = true;
+							clearTimeout(timer);
+							clearOverlayTimers();
+							peer.onicecandidate = peer.onconnectionstatechange = null;
+							controlDc.onopen = bulkDc.onopen = null;
+							controlDc.onclose = bulkDc.onclose = null;
+							controlDc.onerror = bulkDc.onerror = null;
+							socket.close(1000, "Native channels open.");
+							resolve(nativeChannelTransport(peer, controlDc, bulkDc, earlyControl, earlyBulk));
+						};
+						const onRejected = () => {
+							if (settled) return;
+							if (controlOpen || bulkOpen || isPeerConnected(peer)) {
+								fail(new NativeUnsupportedError());
+							} else {
+								fail(new PeerClosed("no-path"));
+							}
+						};
+						controlDc.onopen = () => {
+							controlOpen = true;
+							maybeOpen();
+						};
+						bulkDc.onopen = () => {
+							bulkOpen = true;
+							maybeOpen();
+						};
+						controlDc.onclose = onRejected;
+						bulkDc.onclose = onRejected;
+						controlDc.onerror = onRejected;
+						bulkDc.onerror = onRejected;
+
 						await peer.setLocalDescription(await peer.createOffer());
 						signal({ sdp: { type: peer.localDescription!.type, sdp: deprioritizeOverlaySdp(peer.localDescription!.sdp) } });
 						for (const queued of pendingSignals.splice(0)) await handleSignal(queued);

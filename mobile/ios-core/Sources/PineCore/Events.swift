@@ -26,15 +26,24 @@ public final class Following: @unchecked Sendable {
 	private var batch: [Any] = []
 	private var timer: Task<Void, Never>?
 	private var task: Task<Void, Never>?
+	private var onStop: (@Sendable () -> Void)?
+
+	init() {}
+
+	init(onStop: @escaping @Sendable () -> Void) {
+		self.onStop = onStop
+	}
 
 	/** Ends the reading: nothing more is handed on. */
 	public func stop() {
-		let (c, reader, flush) = lock.withLock {
+		let (c, reader, flush, custom) = lock.withLock { () -> (Duplex?, Task<Void, Never>?, Task<Void, Never>?, (@Sendable () -> Void)?) in
+			if stopped { return (nil, nil, nil, nil) }
 			stopped = true
 			batch = []
-			defer { conn = nil; task = nil; timer = nil }
-			return (conn, task, timer)
+			defer { conn = nil; task = nil; timer = nil; onStop = nil }
+			return (conn, task, timer, onStop)
 		}
+		custom?()
 		flush?.cancel()
 		c?.close()
 		reader?.cancel()
@@ -135,6 +144,9 @@ public final class Following: @unchecked Sendable {
  */
 @discardableResult
 public func followEvents(_ daemon: Daemon, _ on: EventHandlers, retry: Duration = .seconds(1), batch: Duration = .milliseconds(24)) -> Following {
+	if let remote = daemon as? RemoteService, let native = remote.native {
+		return native.follow(on, onDead: { _ = on.lost(1) })
+	}
 	let following = Following()
 	following.start(daemon, on, retry: retry, batch: batch)
 	return following

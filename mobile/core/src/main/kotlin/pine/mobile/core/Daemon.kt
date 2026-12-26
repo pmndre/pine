@@ -40,6 +40,7 @@ private fun failure(status: Int, error: String) = CallResult(false, status, JSON
  */
 fun callDaemon(daemon: Daemon?, method: String, url: String, body: Any?): CallResult {
 	if (daemon == null) return failure(503, "pine is not running yet")
+	if (daemon is RemoteService && daemon.native != null) return daemon.call(method, url, body)
 	if ((method != "GET" && method != "POST") || !url.startsWith("/") || url.startsWith("//") || url.any { it.isWhitespace() || it.isISOControl() }) return failure(400, "not a call of the control API")
 	return try {
 		daemon.open().use { conn ->

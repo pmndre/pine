@@ -38,6 +38,9 @@ func unsafeText(_ text: String) -> Bool {
  */
 public func callDaemon(_ daemon: Daemon?, method: String, url: String, body: Any? = nil) async -> CallResult {
 	guard let daemon else { return refusal(503, "pine is not running yet") }
+	if let remote = daemon as? RemoteService, let native = remote.native {
+		return await native.call(method: method, url: url, body: body)
+	}
 	if (method != "GET" && method != "POST") || !url.hasPrefix("/") || url.hasPrefix("//") || unsafeText(url) { return refusal(400, "not a call of the control API") }
 	var payload: [UInt8]?
 	if let body {

@@ -27,15 +27,50 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
 
-/** The channel the phone makes and the paired computer takes. */
+/** Legacy SSH channel label (kept for pairing and older hosts). */
 const val LABEL = "ssh"
+/** Native access control channel (auth, heartbeat, RPC headers/small responses, events). */
+const val CONTROL_LABEL = "pine-control"
+/** Native access bulk channel (large API payloads, uploads, media, downloads). */
+const val BULK_LABEL = "pine-bulk"
 
 /** Writes are cut to this: the size every data channel carries without trouble. */
 const val PIECE = 16 * 1024
 
 /** A writer waits while more than this waits in the channel, and goes on once it fell to `LOW`. */
-const val HIGH = 1024 * 1024
-const val LOW = 256 * 1024
+const val HIGH = 128 * 1024
+const val LOW = 32 * 1024
+
+/** Thrown when an older host rejects `pine-control`/`pine-bulk` before opening, signaling legacy `ssh` fallback. */
+internal class NativeUnsupportedException : Exception("Host does not support native access channels.")
+
+/** Cooperative cancellation token for in-flight connection attempts (pause, network switch, host switch, retry). */
+class ConnectCancel {
+	private val lock = Any()
+	@Volatile
+	var isCancelled: Boolean = false
+		private set
+	private val hooks = mutableListOf<() -> Unit>()
+
+	fun onCancel(fn: () -> Unit) {
+		val fireNow = synchronized(lock) {
+			if (isCancelled) true else {
+				hooks.add(fn)
+				false
+			}
+		}
+		if (fireNow) runCatching { fn() }
+	}
+
+	fun cancel() {
+		val list = synchronized(lock) {
+			if (isCancelled) return
+			isCancelled = true
+			hooks.toList().also { hooks.clear() }
+		}
+		list.forEach { runCatching { it() } }
+	}
+}
 
 /**
  * Why the way to a paired computer could not be opened: the meeting service could not be reached
@@ -94,7 +129,7 @@ fun iceOf(config: JSONObject?): List<URI> {
 }
 
 private const val OVERLAY_TYPE_PREF = 50L
-private const val OVERLAY_DELAY_MS = 1_200L
+private const val OVERLAY_DELAY_MS = 2_500L
 private val HOST_CANDIDATE = Regex("^((?:a=)?candidate:\\S+\\s+\\d+\\s+\\S+\\s+)(\\d+)(\\s+(\\S+)\\s+\\d+\\s+typ\\s+host(?:\\s|$).*)$", RegexOption.IGNORE_CASE)
 private val SDP_CANDIDATE_LINE = Regex("^a=candidate:[^\\r\\n]+", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
 private val IPV4_ADDR = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.\\d{1,3}\\.\\d{1,3}$")
@@ -300,7 +335,15 @@ class ChannelStream internal constructor(make: (PeerEvents) -> PeerChannel, priv
  * The library's calls may wait for its own threads (libwebrtc's do), so its callbacks here take no
  * lock that is held while one of its calls is made: they only send signals and complete futures.
  */
-internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebRtc, openMs: Long = 20_000): ChannelStream {
+internal fun openPeer(
+	base: String,
+	id: String,
+	http: OkHttpClient,
+	webrtc: WebRtc,
+	openMs: Long = 20_000,
+	cancel: ConnectCancel? = null,
+): ChannelStream {
+	if (cancel?.isCancelled == true) throw PeerClosed("no-path")
 	// Fetch ICE config in parallel with opening the join WebSocket; it is only needed once "ready" arrives.
 	val configTimeoutMs = minOf(5_000L, openMs)
 	val iceFuture = CompletableFuture<List<URI>>()
@@ -418,6 +461,7 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 					val ice = d.optJSONObject("ice")
 					if (sdp != null && sdp.optString("type") == "answer" && sdp.opt("sdp") is String) {
 						if (answered) return
+						overlayDeadline = System.currentTimeMillis() + OVERLAY_DELAY_MS
 						peer.answer(deprioritizeOverlaySdp(sdp.getString("sdp")))
 						answered = true
 						pending.forEach { (c, mid) -> peer.candidate(c, mid) }
@@ -451,12 +495,380 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 		}
 	})
 
+	cancel?.onCancel {
+		result.completeExceptionally(PeerClosed("no-path"))
+		socket.cancel()
+		synchronized(lock) { stream?.close() }
+	}
+
 	try {
 		return result.get(openMs, TimeUnit.MILLISECONDS)
 	} catch (e: Exception) {
 		result.completeExceptionally(PeerClosed("no-path"))
 		socket.cancel()
 		synchronized(lock) { stream?.close() }
+		throw when (e) {
+			is ExecutionException -> e.cause as? Exception ?: PeerClosed("no-path")
+			is TimeoutException -> PeerClosed("no-path")
+			else -> PeerClosed("no-path")
+		}
+	} finally {
+		synchronized(lock) {
+			overlayTimer?.cancel()
+			overlayTimer = null
+		}
+		configCall.cancel()
+	}
+}
+
+/**
+ * Two open native WebRTC channels (`pine-control` byte stream + `pine-bulk` framed channel).
+ * Control messages arrive in `controlInput` in order; bulk messages are delivered via `onBulkMessage`
+ * (buffering any frames that arrived before a handler was registered).
+ */
+class NativeChannelPair internal constructor(
+	private val channel: NativePeerChannel,
+	private val onClose: () -> Unit = {},
+) : AutoCloseable {
+	private val controlLock = Object()
+	private val bulkLock = Object()
+	private val controlArrived = LinkedBlockingQueue<ByteArray>()
+	private val bulkPending = mutableListOf<ByteArray>()
+	@Volatile
+	private var bulkHandler: ((ByteArray) -> Unit)? = null
+	@Volatile
+	private var ended = false
+	private var closing = false
+
+	internal val controlOpened = CompletableFuture<Unit>()
+	internal val bulkOpened = CompletableFuture<Unit>()
+	internal val bothOpened: CompletableFuture<Unit> = CompletableFuture.allOf(controlOpened, bulkOpened).thenApply { }
+
+	internal fun onControlOpen() {
+		controlOpened.complete(Unit)
+	}
+
+	internal fun onBulkOpen() {
+		bulkOpened.complete(Unit)
+	}
+
+	internal fun onControlMessage(bytes: ByteArray) {
+		if (!ended) controlArrived.add(bytes)
+	}
+
+	internal fun onBulkMessage(bytes: ByteArray) {
+		if (ended) return
+		val h = synchronized(bulkLock) {
+			val fn = bulkHandler
+			if (fn == null) {
+				bulkPending.add(bytes)
+				null
+			} else fn
+		}
+		h?.invoke(bytes)
+	}
+
+	fun setBulkHandler(fn: (ByteArray) -> Unit) {
+		val queued = synchronized(bulkLock) {
+			bulkHandler = fn
+			bulkPending.toList().also { bulkPending.clear() }
+		}
+		queued.forEach { if (!ended) fn(it) }
+	}
+
+	internal fun onControlDrained() {
+		synchronized(controlLock) { controlLock.notifyAll() }
+	}
+
+	internal fun onBulkDrained() {
+		synchronized(bulkLock) { bulkLock.notifyAll() }
+	}
+
+	internal fun answer(sdp: String) = channel.answer(sdp)
+	internal fun candidate(candidate: String, mid: String) = channel.candidate(candidate, mid)
+
+	val isOpen: Boolean get() = !ended
+
+	internal fun markEnded() {
+		if (ended) return
+		ended = true
+		controlArrived.add(END)
+		synchronized(controlLock) { controlLock.notifyAll() }
+		synchronized(bulkLock) {
+			bulkPending.clear()
+			bulkLock.notifyAll()
+		}
+		onClose()
+	}
+
+	val controlInput: InputStream = object : InputStream() {
+		private var piece: ByteArray = ByteArray(0)
+		private var at = 0
+
+		override fun read(): Int {
+			val one = ByteArray(1)
+			return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+		}
+
+		override fun read(b: ByteArray, off: Int, len: Int): Int {
+			if (len == 0) return 0
+			while (at >= piece.size) {
+				val next = controlArrived.take()
+				if (next === END) {
+					controlArrived.add(END)
+					return -1
+				}
+				piece = next
+				at = 0
+			}
+			val n = minOf(len, piece.size - at)
+			System.arraycopy(piece, at, b, off, n)
+			at += n
+			return n
+		}
+
+		override fun close() = this@NativeChannelPair.close()
+	}
+
+	val controlOutput: OutputStream = object : OutputStream() {
+		override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+		override fun write(b: ByteArray, off: Int, len: Int) = synchronized(this) {
+			var at = off
+			while (at < off + len) {
+				synchronized(controlLock) {
+					while (!ended && runCatching { channel.controlBuffered() }.getOrDefault(0L) > HIGH) controlLock.wait(50)
+				}
+				if (ended) throw IOException("The connection to the computer is closed.")
+				val n = minOf(PIECE, off + len - at)
+				try {
+					channel.sendControl(b, at, n)
+				} catch (e: Exception) {
+					markEnded()
+					throw IOException("The connection to the computer is closed.", e)
+				}
+				at += n
+			}
+		}
+
+		override fun close() = this@NativeChannelPair.close()
+	}
+
+	/** Sends one framed binary packet (`<= PIECE` bytes) on `pine-bulk` with bounded SCTP pacing. */
+	fun sendBulkFrame(frame: ByteArray) = synchronized(bulkLock) {
+		while (!ended && runCatching { channel.bulkBuffered() }.getOrDefault(0L) > HIGH) bulkLock.wait(50)
+		if (ended) throw IOException("The connection to the computer is closed.")
+		try {
+			channel.sendBulk(frame, 0, frame.size)
+		} catch (e: Exception) {
+			markEnded()
+			throw IOException("The connection to the computer is closed.", e)
+		}
+	}
+
+	override fun close() {
+		markEnded()
+		synchronized(controlLock) {
+			if (closing) return
+			closing = true
+		}
+		thread(isDaemon = true, name = "pine-native-peer-close") { runCatching { channel.close() } }
+	}
+
+	private companion object {
+		val END = ByteArray(0)
+	}
+}
+
+/**
+ * Opens the native two-channel (`pine-control` + `pine-bulk`) WebRTC peer to a paired computer.
+ * Returns null if `webrtc` does not implement `offerNative`; throws `NativeUnsupportedException` if
+ * an older host answers and closes the unknown native channels before open.
+ */
+internal fun openNativePeer(
+	base: String,
+	id: String,
+	http: OkHttpClient,
+	webrtc: WebRtc,
+	openMs: Long = 20_000,
+	cancel: ConnectCancel? = null,
+): NativeChannelPair? {
+	if (cancel?.isCancelled == true) throw PeerClosed("no-path")
+	val configTimeoutMs = minOf(5_000L, openMs)
+	val iceFuture = CompletableFuture<List<URI>>()
+	val configCall = http.newBuilder().callTimeout(configTimeoutMs, TimeUnit.MILLISECONDS).build()
+		.newCall(Request.Builder().url("$base/meet/config").build())
+	configCall.enqueue(object : Callback {
+		override fun onFailure(call: Call, e: IOException) {
+			iceFuture.complete(emptyList())
+		}
+
+		override fun onResponse(call: Call, response: Response) {
+			val servers = runCatching {
+				response.use { r -> if (r.isSuccessful) iceOf(JSONObject(r.body.string())) else emptyList() }
+			}.getOrDefault(emptyList())
+			iceFuture.complete(servers)
+		}
+	})
+
+	val result = CompletableFuture<NativeChannelPair?>()
+	val lock = Any()
+	var pair: NativeChannelPair? = null
+	var answered = false
+	val pending = mutableListOf<Pair<String, String>>()
+	var overlayDeadline = 0L
+	val deferredRemote = mutableListOf<Pair<String, String>>()
+	val deferredLocal = mutableListOf<Pair<String, String>>()
+	var overlayTimer: java.util.Timer? = null
+	fun scheduleOverlayFlush(webSocket: WebSocket) {
+		if (overlayTimer != null || result.isDone) return
+		val wait = maxOf(0L, overlayDeadline - System.currentTimeMillis())
+		val t = java.util.Timer("pine-overlay-ice", true)
+		overlayTimer = t
+		t.schedule(object : java.util.TimerTask() {
+			override fun run() {
+				try {
+					val (peer, locals, remotes) = synchronized(lock) {
+						overlayTimer = null
+						if (result.isDone) return
+						val l = deferredLocal.toList().also { deferredLocal.clear() }
+						val r = if (answered) deferredRemote.toList().also { deferredRemote.clear() } else {
+							pending.addAll(deferredRemote)
+							deferredRemote.clear()
+							emptyList()
+						}
+						Triple(pair, l, r)
+					}
+					locals.forEach { (c, mid) ->
+						runCatching { webSocket.send(JSONObject().put("t", "signal").put("d", JSONObject().put("ice", JSONObject().put("candidate", c).put("sdpMid", mid).put("sdpMLineIndex", 0))).toString()) }
+					}
+					if (peer != null) remotes.forEach { (c, mid) -> runCatching { peer.candidate(c, mid) } }
+				} finally {
+					t.cancel()
+				}
+			}
+		}, wait)
+	}
+
+	val join = base.replaceFirst(Regex("^http"), "ws") + "/meet/join?id=$id"
+	val socket = http.newWebSocket(Request.Builder().url(join).build(), object : WebSocketListener() {
+		override fun onMessage(webSocket: WebSocket, text: String) {
+			val message = runCatching { JSONObject(text) }.getOrNull() ?: return
+			val signal = { d: JSONObject -> webSocket.send(JSONObject().put("t", "signal").put("d", d).toString()) }
+			try {
+				if (message.optString("t") == "ready") {
+					val ice = runCatching { iceFuture.get(configTimeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
+					synchronized(lock) {
+						if (pair != null || result.isDone) return
+						overlayDeadline = System.currentTimeMillis() + OVERLAY_DELAY_MS
+						lateinit var built: NativeChannelPair
+						val events = object : NativePeerEvents {
+							override fun description(type: String, sdp: String) {
+								signal(JSONObject().put("sdp", JSONObject().put("type", type).put("sdp", deprioritizeOverlaySdp(sdp))))
+							}
+
+							override fun candidate(candidate: String, mid: String) {
+								val raw = candidate.removePrefix("a=")
+								val clean = deprioritizeOverlayCandidate(raw)
+								if (isOverlayHostCandidate(raw) && System.currentTimeMillis() < overlayDeadline) {
+									synchronized(lock) {
+										if (!result.isDone) {
+											deferredLocal.add(clean to mid)
+											scheduleOverlayFlush(webSocket)
+										}
+									}
+									return
+								}
+								signal(JSONObject().put("ice", JSONObject().put("candidate", clean).put("sdpMid", mid).put("sdpMLineIndex", 0)))
+							}
+
+							override fun controlOpen() = built.onControlOpen()
+							override fun bulkOpen() = built.onBulkOpen()
+							override fun controlMessage(bytes: ByteArray) = built.onControlMessage(bytes)
+							override fun bulkMessage(bytes: ByteArray) = built.onBulkMessage(bytes)
+							override fun controlDrained() = built.onControlDrained()
+							override fun bulkDrained() = built.onBulkDrained()
+							override fun channelRejected() {
+								if (!result.isDone) result.completeExceptionally(NativeUnsupportedException())
+								built.markEnded()
+							}
+
+							override fun ended() {
+								if (!result.isDone) result.completeExceptionally(PeerClosed("no-path"))
+								built.markEnded()
+							}
+						}
+						val ch = webrtc.offerNative(ice, events)
+						if (ch == null) {
+							result.complete(null)
+							webSocket.close(1000, "No native transport.")
+							return
+						}
+						built = NativeChannelPair(ch)
+						pair = built
+						built.bothOpened.thenRun {
+							synchronized(lock) {
+								overlayTimer?.cancel()
+								overlayTimer = null
+							}
+							if (result.complete(built)) webSocket.close(1000, "Native channels open.")
+						}
+					}
+					return
+				}
+				if (message.optString("t") != "signal") return
+				val d = message.optJSONObject("d") ?: return
+				synchronized(lock) {
+					val peer = pair ?: return
+					val sdp = d.optJSONObject("sdp")
+					val ice = d.optJSONObject("ice")
+					if (sdp != null && sdp.optString("type") == "answer" && sdp.opt("sdp") is String) {
+						if (answered) return
+						overlayDeadline = System.currentTimeMillis() + OVERLAY_DELAY_MS
+						peer.answer(deprioritizeOverlaySdp(sdp.getString("sdp")))
+						answered = true
+						pending.forEach { (c, mid) -> peer.candidate(c, mid) }
+						pending.clear()
+					} else if (ice != null && ice.optString("candidate").isNotEmpty()) {
+						val raw = ice.getString("candidate")
+						val candidate = deprioritizeOverlayCandidate(raw) to (ice.opt("sdpMid") as? String ?: "0")
+						if (isOverlayHostCandidate(raw) && System.currentTimeMillis() < overlayDeadline) {
+							deferredRemote.add(candidate)
+							scheduleOverlayFlush(webSocket)
+						} else if (answered) {
+							peer.candidate(candidate.first, candidate.second)
+						} else {
+							pending.add(candidate)
+						}
+					}
+				}
+			} catch (e: Exception) {
+				// Malformed signal ignored; openMs deadline bounds the attempt.
+			}
+		}
+
+		override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+			webSocket.close(1000, null)
+			result.completeExceptionally(whyClosed(code))
+		}
+
+		override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+			result.completeExceptionally(if (synchronized(lock) { pair == null }) PeerClosed("unreachable") else PeerClosed("no-path"))
+		}
+	})
+
+	cancel?.onCancel {
+		result.completeExceptionally(PeerClosed("no-path"))
+		socket.cancel()
+		synchronized(lock) { pair?.close() }
+	}
+
+	try {
+		return result.get(openMs, TimeUnit.MILLISECONDS)
+	} catch (e: Exception) {
+		result.completeExceptionally(PeerClosed("no-path"))
+		socket.cancel()
+		synchronized(lock) { pair?.close() }
 		throw when (e) {
 			is ExecutionException -> e.cause as? Exception ?: PeerClosed("no-path")
 			is TimeoutException -> PeerClosed("no-path")

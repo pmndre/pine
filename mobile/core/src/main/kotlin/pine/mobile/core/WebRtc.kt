@@ -19,11 +19,44 @@ interface WebRtc {
 	fun offer(ice: List<URI>, label: String, events: PeerEvents): PeerChannel
 
 	/**
+	 * Makes a peer connection that uses the servers `ice`, two ordered data channels (`pine-control`
+	 * and `pine-bulk`) on it, and its offer. Returns null when this WebRTC implementation only
+	 * supports the legacy single-channel `ssh` transport.
+	 */
+	fun offerNative(ice: List<URI>, events: NativePeerEvents): NativePeerChannel? = null
+
+	/**
 	 * What the computer may send on one SSH channel before the phone says it took it in (sshj's
 	 * connection window), for a library that cannot take a larger burst at once; null keeps sshj's
 	 * own (2 MiB).
 	 */
 	val sshWindow: Long? get() = null
+}
+
+/** Callbacks for a two-channel native WebRTC peer connection (`pine-control` + `pine-bulk`). */
+interface NativePeerEvents {
+	fun description(type: String, sdp: String)
+	fun candidate(candidate: String, mid: String)
+	fun controlOpen()
+	fun bulkOpen()
+	fun controlMessage(bytes: ByteArray)
+	fun bulkMessage(bytes: ByteArray)
+	fun controlDrained()
+	fun bulkDrained()
+	/** A data channel closed while the peer connection was still alive before both channels opened (older host). */
+	fun channelRejected()
+	fun ended()
+}
+
+/** The phone's side of a two-channel native WebRTC peer connection. */
+interface NativePeerChannel {
+	fun answer(sdp: String)
+	fun candidate(candidate: String, mid: String)
+	fun sendControl(bytes: ByteArray, offset: Int, length: Int)
+	fun sendBulk(bytes: ByteArray, offset: Int, length: Int)
+	fun controlBuffered(): Long
+	fun bulkBuffered(): Long
+	fun close()
 }
 
 /**

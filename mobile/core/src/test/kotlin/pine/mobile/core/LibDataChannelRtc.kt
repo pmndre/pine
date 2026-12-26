@@ -30,6 +30,74 @@ object LibDataChannelRtc : WebRtc {
 
 	override val sshWindow: Long = 512L * 1024
 
+	override fun offerNative(ice: List<URI>, events: NativePeerEvents): NativePeerChannel {
+		val pc = PeerConnection.createPeer(PeerConnectionConfiguration.DEFAULT.withIceServers(ice))
+		val ended = AtomicBoolean()
+		val controlOpened = AtomicBoolean()
+		val bulkOpened = AtomicBoolean()
+		val connected = AtomicBoolean()
+		val end = { if (ended.compareAndSet(false, true)) events.ended() }
+		val rejectOrEnd = {
+			if (!ended.get() && connected.get() && (!controlOpened.get() || !bulkOpened.get())) {
+				if (ended.compareAndSet(false, true)) events.channelRejected()
+			} else {
+				end()
+			}
+		}
+		pc.onLocalDescription.register { _, sdp, type -> events.description(type.name.lowercase(), sdp) }
+		pc.onLocalCandidate.register { _, candidate, mid -> events.candidate(candidate.removePrefix("a="), mid) }
+		pc.onStateChange.register { _, state ->
+			if (state == PeerState.RTC_CONNECTED) connected.set(true)
+			if (state == PeerState.RTC_FAILED || state == PeerState.RTC_CLOSED) end()
+		}
+		val controlDc = pc.createDataChannel(CONTROL_LABEL)
+		val bulkDc = pc.createDataChannel(BULK_LABEL)
+		controlDc.bufferedAmountLowThreshold(LOW)
+		bulkDc.bufferedAmountLowThreshold(LOW)
+		controlDc.onOpen.register {
+			controlOpened.set(true)
+			events.controlOpen()
+		}
+		bulkDc.onOpen.register {
+			bulkOpened.set(true)
+			events.bulkOpen()
+		}
+		controlDc.onMessage.register(DataChannelCallback.Message.handleBinary { _, buffer -> events.controlMessage(ByteArray(buffer.remaining()).also { buffer.get(it) }) })
+		bulkDc.onMessage.register(DataChannelCallback.Message.handleBinary { _, buffer -> events.bulkMessage(ByteArray(buffer.remaining()).also { buffer.get(it) }) })
+		controlDc.onBufferedAmountLow.register { events.controlDrained() }
+		bulkDc.onBufferedAmountLow.register { events.bulkDrained() }
+		controlDc.onClosed.register { rejectOrEnd() }
+		controlDc.onError.register { _, _ -> end() }
+		bulkDc.onClosed.register { rejectOrEnd() }
+		bulkDc.onError.register { _, _ -> end() }
+		return object : NativePeerChannel {
+			override fun answer(sdp: String) {
+				pc.setRemoteDescription(sdp, SessionDescriptionType.ANSWER)
+			}
+
+			override fun candidate(candidate: String, mid: String) {
+				pc.addRemoteCandidate(candidate, mid)
+			}
+
+			override fun sendControl(bytes: ByteArray, offset: Int, length: Int) {
+				controlDc.sendMessage(ByteBuffer.allocateDirect(length).put(bytes, offset, length).flip())
+			}
+
+			override fun sendBulk(bytes: ByteArray, offset: Int, length: Int) {
+				bulkDc.sendMessage(ByteBuffer.allocateDirect(length).put(bytes, offset, length).flip())
+			}
+
+			override fun controlBuffered(): Long = controlDc.bufferedAmount().toLong()
+			override fun bulkBuffered(): Long = bulkDc.bufferedAmount().toLong()
+
+			override fun close() {
+				runCatching { controlDc.close() }
+				runCatching { bulkDc.close() }
+				runCatching { pc.close() }
+			}
+		}
+	}
+
 	override fun offer(ice: List<URI>, label: String, events: PeerEvents): PeerChannel {
 		val pc = PeerConnection.createPeer(PeerConnectionConfiguration.DEFAULT.withIceServers(ice))
 		val ended = AtomicBoolean()

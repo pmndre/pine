@@ -17,13 +17,19 @@ import livekit.org.webrtc.PeerConnectionFactory
 import livekit.org.webrtc.RtpReceiver
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
+import pine.mobile.core.BULK_LABEL
+import pine.mobile.core.CONTROL_LABEL
 import pine.mobile.core.LOW
+import pine.mobile.core.NativePeerChannel
+import pine.mobile.core.NativePeerEvents
 import pine.mobile.core.PeerChannel
 import pine.mobile.core.PeerEvents
 import pine.mobile.core.WebRtc
 import java.net.URI
 import java.nio.Buffer
 import java.nio.ByteBuffer
+import java.util.Timer
+import java.util.TimerTask
 import java.util.concurrent.atomic.AtomicBoolean
 
 class LibWebRtc(context: Context) : WebRtc {
@@ -36,7 +42,176 @@ class LibWebRtc(context: Context) : WebRtc {
 		PeerConnectionFactory.builder().createPeerConnectionFactory()
 	}
 
-	// libwebrtc takes the Pine app's bursts of several megabytes: sshj keeps its own window (null).
+	// Keep legacy SSH bursts bounded to 256 KiB on cellular/Wi-Fi.
+	override val sshWindow: Long = 256L * 1024
+
+	override fun offerNative(ice: List<URI>, events: NativePeerEvents): NativePeerChannel {
+		val config = PeerConnection.RTCConfiguration(ice.map(::server)).apply {
+			sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+			continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+		}
+		val ended = AtomicBoolean()
+		val controlOpened = AtomicBoolean()
+		val bulkOpened = AtomicBoolean()
+		val timerLock = Any()
+		var disconnectTimer: Timer? = null
+		fun cancelDisconnectTimer() = synchronized(timerLock) {
+			disconnectTimer?.cancel()
+			disconnectTimer = null
+		}
+		val end = {
+			cancelDisconnectTimer()
+			if (ended.compareAndSet(false, true)) events.ended()
+		}
+		fun scheduleDisconnectGrace() = synchronized(timerLock) {
+			if (ended.get() || disconnectTimer != null) return@synchronized
+			val t = Timer("pine-ice-grace", true)
+			disconnectTimer = t
+			t.schedule(object : TimerTask() {
+				override fun run() {
+					end()
+				}
+			}, DISCONNECTED_GRACE_MS)
+		}
+
+		val pc = factory.createPeerConnection(config, object : PeerConnection.Observer {
+			override fun onIceCandidate(candidate: IceCandidate) = events.candidate(candidate.sdp.removePrefix("a="), candidate.sdpMid ?: "0")
+
+			override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
+				when (state) {
+					PeerConnection.PeerConnectionState.CONNECTED -> cancelDisconnectTimer()
+					PeerConnection.PeerConnectionState.DISCONNECTED -> scheduleDisconnectGrace()
+					PeerConnection.PeerConnectionState.FAILED, PeerConnection.PeerConnectionState.CLOSED -> end()
+					else -> Unit
+				}
+			}
+
+			override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+				when (state) {
+					PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> cancelDisconnectTimer()
+					PeerConnection.IceConnectionState.DISCONNECTED -> scheduleDisconnectGrace()
+					PeerConnection.IceConnectionState.FAILED -> end()
+					else -> Unit
+				}
+			}
+
+			override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
+			override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+			override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
+			override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
+			override fun onAddStream(stream: MediaStream) = Unit
+			override fun onRemoveStream(stream: MediaStream) = Unit
+			override fun onDataChannel(channel: DataChannel) = Unit
+			override fun onRenegotiationNeeded() = Unit
+			override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) = Unit
+		}) ?: throw IllegalStateException("libwebrtc made no peer connection.")
+
+		val controlDc = pc.createDataChannel(CONTROL_LABEL, DataChannel.Init().apply { ordered = true })
+		val bulkDc = pc.createDataChannel(BULK_LABEL, DataChannel.Init().apply { ordered = true })
+
+		fun onChannelClosedBeforeOpen() {
+			if (!ended.get() && (!controlOpened.get() || !bulkOpened.get()) && pc.connectionState() == PeerConnection.PeerConnectionState.CONNECTED) {
+				if (ended.compareAndSet(false, true)) {
+					cancelDisconnectTimer()
+					events.channelRejected()
+				}
+			} else {
+				end()
+			}
+		}
+
+		controlDc.registerObserver(object : DataChannel.Observer {
+			override fun onStateChange() {
+				when (controlDc.state()) {
+					DataChannel.State.OPEN -> {
+						controlOpened.set(true)
+						events.controlOpen()
+					}
+					DataChannel.State.CLOSING, DataChannel.State.CLOSED -> onChannelClosedBeforeOpen()
+					else -> Unit
+				}
+			}
+
+			override fun onMessage(buffer: DataChannel.Buffer) {
+				if (!buffer.binary) return
+				events.controlMessage(ByteArray(buffer.data.remaining()).also { buffer.data.get(it) })
+			}
+
+			override fun onBufferedAmountChange(previous: Long) {
+				if (previous > LOW && controlDc.bufferedAmount() <= LOW) events.controlDrained()
+			}
+		})
+
+		bulkDc.registerObserver(object : DataChannel.Observer {
+			override fun onStateChange() {
+				when (bulkDc.state()) {
+					DataChannel.State.OPEN -> {
+						bulkOpened.set(true)
+						events.bulkOpen()
+					}
+					DataChannel.State.CLOSING, DataChannel.State.CLOSED -> onChannelClosedBeforeOpen()
+					else -> Unit
+				}
+			}
+
+			override fun onMessage(buffer: DataChannel.Buffer) {
+				if (!buffer.binary) return
+				events.bulkMessage(ByteArray(buffer.data.remaining()).also { buffer.data.get(it) })
+			}
+
+			override fun onBufferedAmountChange(previous: Long) {
+				if (previous > LOW && bulkDc.bufferedAmount() <= LOW) events.bulkDrained()
+			}
+		})
+
+		pc.createOffer(object : Sdp() {
+			override fun onCreateSuccess(description: SessionDescription) {
+				pc.setLocalDescription(object : Sdp() {
+					override fun onSetSuccess() = events.description("offer", description.description)
+				}, description)
+			}
+		}, MediaConstraints())
+
+		return object : NativePeerChannel {
+			override fun answer(sdp: String) = pc.setRemoteDescription(Sdp(), SessionDescription(SessionDescription.Type.ANSWER, sdp))
+
+			override fun candidate(candidate: String, mid: String) {
+				pc.addIceCandidate(IceCandidate(mid, 0, candidate))
+			}
+
+			override fun sendControl(bytes: ByteArray, offset: Int, length: Int) {
+				val piece = ByteBuffer.allocateDirect(length).put(bytes, offset, length)
+				(piece as Buffer).flip()
+				if (!controlDc.send(DataChannel.Buffer(piece, true))) throw IllegalStateException("The control channel took nothing.")
+			}
+
+			override fun sendBulk(bytes: ByteArray, offset: Int, length: Int) {
+				val piece = ByteBuffer.allocateDirect(length).put(bytes, offset, length)
+				(piece as Buffer).flip()
+				if (!bulkDc.send(DataChannel.Buffer(piece, true))) throw IllegalStateException("The bulk channel took nothing.")
+			}
+
+			override fun controlBuffered(): Long = controlDc.bufferedAmount()
+			override fun bulkBuffered(): Long = bulkDc.bufferedAmount()
+
+			override fun close() {
+				cancelDisconnectTimer()
+				runCatching { controlDc.unregisterObserver() }
+				runCatching { bulkDc.unregisterObserver() }
+				runCatching { controlDc.close() }
+				runCatching { bulkDc.close() }
+				runCatching { pc.close() }
+				end()
+				runCatching { controlDc.dispose() }
+				runCatching { bulkDc.dispose() }
+				runCatching { pc.dispose() }
+			}
+		}
+	}
+
+	private companion object {
+		const val DISCONNECTED_GRACE_MS = 3_000L
+	}
 
 	override fun offer(ice: List<URI>, label: String, events: PeerEvents): PeerChannel {
 		val config = PeerConnection.RTCConfiguration(ice.map(::server)).apply {

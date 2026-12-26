@@ -37,6 +37,9 @@ interface Following : AutoCloseable {
  * `batchMs`. A lost stream is opened again `retryMs` later.
  */
 fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batchMs: Long = 24): Following {
+	if (daemon is RemoteService && daemon.native != null) {
+		return daemon.native.follow(on, onDead = { on.lost(1) })
+	}
 	val lock = Any()
 	val stopped = CountDownLatch(1)
 	var conn: Duplex? = null

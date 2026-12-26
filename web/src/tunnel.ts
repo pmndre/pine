@@ -177,7 +177,7 @@ export function exchange(
 }
 
 /** Decompress a gzip HTTP response body with a hard output size cap. */
-async function gunzipBounded(bytes: Uint8Array, max: number): Promise<Uint8Array<ArrayBuffer>> {
+export async function gunzipBounded(bytes: Uint8Array, max: number): Promise<Uint8Array<ArrayBuffer>> {
 	const ds = new DecompressionStream("gzip");
 	const writer = ds.writable.getWriter();
 	const reader = ds.readable.getReader();
@@ -195,9 +195,13 @@ async function gunzipBounded(bytes: Uint8Array, max: number): Promise<Uint8Array
 			parts.push(value);
 		}
 	})();
-	await writer.write(bytes as Uint8Array<ArrayBuffer>);
-	await writer.close();
+	const writing = (async () => {
+		await writer.write(bytes as Uint8Array<ArrayBuffer>);
+		await writer.close();
+	})();
+	writing.catch(() => {});
 	await reading;
+	await writing;
 	const out = new Uint8Array(total);
 	let at = 0;
 	for (const p of parts) {

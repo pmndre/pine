@@ -7,7 +7,7 @@ import NIOCore
 import NIOPosix
 import NIOSSH
 
-/** A daemon on another machine, held by one SSH session. */
+/** A daemon on another machine, held either by a native two-channel WebRTC session or an SSH session. */
 public final class RemoteService: Daemon, @unchecked Sendable {
 	/** The machine as the owner wrote it. */
 	public let host: String
@@ -20,12 +20,17 @@ public final class RemoteService: Daemon, @unchecked Sendable {
 	public let home: String
 	public let version: String?
 	public let end: Loopback
-	private let session: Channel
-	private let command: ChannelDuplex
-	private let readLimit: TimeAmount
+	private let session: Channel?
+	private let command: ChannelDuplex?
+	private let readLimit: TimeAmount?
+	/** Native two-channel WebRTC access client (`pine-access-v2`); nil for legacy SSH sessions. */
+	let native: NativeAccessClient?
 
 	/** Reached over a data channel through the meeting service: a computer paired by its link. */
 	public let paired: Bool
+
+	/** Whether this paired connection uses the native two-channel `pine-access-v2` protocol. */
+	public var isNative: Bool { native != nil }
 
 	init(host: String, label: String, paired: Bool, line: ServiceLine, session: Channel, command: ChannelDuplex, readLimit: TimeAmount) {
 		self.host = host
@@ -39,14 +44,35 @@ public final class RemoteService: Daemon, @unchecked Sendable {
 		self.session = session
 		self.command = command
 		self.readLimit = readLimit
+		self.native = nil
+	}
+
+	init(host: String, label: String, started: Bool, home: String, version: String?, native: NativeAccessClient) {
+		self.host = host
+		self.label = label
+		self.paired = true
+		self.token = ""
+		self.started = started
+		self.home = home
+		self.version = version
+		self.end = Loopback(host: "127.0.0.1", port: 0)
+		self.session = nil
+		self.command = nil
+		self.readLimit = nil
+		self.native = native
 	}
 
 	/** Whether the session still stands. */
-	public var isOpen: Bool { session.isActive && command.channel.isActive }
+	public var isOpen: Bool {
+		if let native { return native.isOpen }
+		return (session?.isActive ?? false) && (command?.channel.isActive ?? false)
+	}
 
 	/** A `direct-tcpip` channel of the session to the daemon's port. */
 	public func open() async throws -> Duplex {
-		let session = self.session
+		guard let session, let readLimit else {
+			throw RemoteError("failed", "Native access sessions do not expose raw TCP tunnels.")
+		}
 		let end = self.end
 		let promise = session.eventLoop.makePromise(of: Channel.self)
 		session.eventLoop.execute {
@@ -61,13 +87,31 @@ public final class RemoteService: Daemon, @unchecked Sendable {
 		return try await ChannelDuplex.of(try await promise.futureResult.get(), limit: readLimit)
 	}
 
-	/** One call of the control API: `callDaemon` with this daemon. */
+	/** One call of the control API: direct on native, `callDaemon` on SSH. */
 	public func call(method: String, url: String, body: Any? = nil) async -> CallResult {
-		await callDaemon(self, method: method, url: url, body: body)
+		if let native { return await native.call(method: method, url: url, body: body) }
+		return await callDaemon(self, method: method, url: url, body: body)
 	}
 
-	/** Ends the session: its stdin first, so that a daemon it started stops, then the connection. */
+	/** One media request: streaming over `pine-bulk` on native, `mediaFromDaemon` on SSH. */
+	public func media(method: String, path: String, search: String, range: String? = nil) async -> MediaAnswer {
+		if let native { return await native.media(method: method, path: path, search: search, range: range) }
+		return await mediaFromDaemon(self, method: method, path: path, search: search, range: range)
+	}
+
+	/** Liveness probe: `GET /health` over `pine-control` on native, `answers` on SSH. */
+	public func probe(within limit: Duration = .milliseconds(2500)) async -> Bool {
+		if let native { return await native.probe(within: limit) }
+		return await answers(self, within: limit)
+	}
+
+	/** Ends the session: native channels directly, or SSH stdin first then connection. */
 	public func stop(dead: Bool = false) async {
+		if let native {
+			native.close()
+			return
+		}
+		guard let session, let command else { return }
 		if !dead, started, session.isActive {
 			await command.closeOutput()
 			_ = await settled(command.channel.closeFuture, within: .seconds(2))
@@ -87,8 +131,10 @@ public final class Remote: Sendable {
 	public let key: DeviceKey
 	public let known: KnownHosts
 	let answer: TimeAmount
+	let answerDuration: Duration
 	let connectLimit: TimeAmount
 	let read: TimeAmount
+	let readDuration: Duration
 	/** How long a paired computer has to be reached, from the join of the meeting to the open channel. */
 	let meet: Duration
 	let group: EventLoopGroup
@@ -107,8 +153,10 @@ public final class Remote: Sendable {
 		self.key = key
 		self.known = known
 		self.answer = TimeAmount(answer)
+		self.answerDuration = answer
 		self.connectLimit = TimeAmount(connect)
 		self.read = TimeAmount(read)
+		self.readDuration = read
 		self.meet = meet
 		self.group = group
 	}
@@ -117,12 +165,12 @@ public final class Remote: Sendable {
 	 * The daemon of the machine `value` names (host, user@host or user@host:port, or `paired:<machine
 	 * id>` with what is kept for that computer as `paired`), or a `RemoteError` that says what to do.
 	 */
-	public func connect(_ value: String, paired: PairedComputer? = nil) async throws -> RemoteService {
+	public func connect(_ value: String, paired: PairedComputer? = nil, cancel: ConnectCancel? = nil) async throws -> RemoteService {
 		if value.hasPrefix(PAIRED) {
 			guard case let .paired(id)? = try listed(value), let paired, paired.id == id else {
 				throw RemoteError("ssh", "This phone has nothing kept for that paired computer: pair it again from the Pine app.")
 			}
-			return try await connect(paired: paired)
+			return try await connect(paired: paired, cancel: cancel)
 		}
 		guard let named = try sshHost(value) else { throw RemoteError("ssh", "Name the machine as you would after ssh: user@host, or user@host:port.") }
 		guard let user = named.user else { throw RemoteError("ssh", "Name the user too: user@\(named.given). A phone has no user name of its own to sign in with.") }

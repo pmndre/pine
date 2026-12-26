@@ -114,6 +114,7 @@ private fun cutStream(stream: InputStream, first: Long, last: Long): InputStream
  * older daemon answers 200 with the whole: the part is cut here then.
  */
 fun mediaFromDaemon(daemon: Daemon?, method: String, path: String, search: String, range: String? = null): MediaAnswer {
+	if (daemon is RemoteService && daemon.native != null) return daemon.media(method, path, search, range)
 	val target = path + search
 	if (daemon == null || method != "GET" || !MEDIA.any { it.matches(path) } || (search.isNotEmpty() && !search.startsWith("?")) || target.any { it.isWhitespace() || it.isISOControl() }) return plain(404, "not found")
 	val conn = try {
