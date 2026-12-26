@@ -123,6 +123,7 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 	it("discovers AgentCards, executes blocking and async tasks with push notifications, and supports loopback control API", async () => {
 		const h = await harness({
 			pine: { http: { host: "127.0.0.1", port: 0, token: "daemon-loopback-token-001" } },
+			mockOptions: { directivesWithoutTools: true },
 			agents: {
 				social: {
 					persona: "# Social\n\nPR reels and release announcements.\n",
@@ -243,6 +244,9 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 			assert.equal(sendRes.task.artifacts![0].parts[0].text, '{"ok":true,"reel":"ready"}');
 			assert.deepEqual(sendRes.task.artifacts![0].parts[1].data, { ok: true, reel: "ready" });
 			assert.equal(sendRes.task.metadata?.session, `a2a-${sendRes.task.id}~u`);
+			const socialReqs = h.requestsFor("PR reels and release announcements.");
+			assert.ok(socialReqs.length > 0, "expected captured request for social");
+			assert.deepEqual(h.toolsOffered(socialReqs[0]), [], "A2A defaults to zero tools unless explicitly opted in");
 
 			// Push notifications received over PeerChannel (`a2a.status` and `a2a.artifact`).
 			assert.ok(

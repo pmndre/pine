@@ -2200,8 +2200,6 @@ export class AgentManager {
 		const parentTrust = o.parent?.meta.trust;
 		const own: Trust = o.trust ?? o.event?.trust ?? (o.parent ? "owner" : "untrusted");
 		const trust: Trust = parentTrust === "untrusted" || own === "untrusted" ? "untrusted" : "owner";
-		if (trust === "untrusted" && agent.untrusted === false) throw new Error(`agent ${agent.id} does not accept tasks from untrusted sources`);
-
 		const wanted = o.session ?? "main";
 		const ephemeral = wanted === "new";
 		// Handed on from a run at a stricter level: held to that level. A run from outside is held to "safe" anyway.
@@ -2212,6 +2210,9 @@ export class AgentManager {
 		// at that agent's level ("~safe"; a name of the owner's or a model's never has a "~").
 		// A leading underscore is reserved for one-off sessions ("_t<task id>").
 		const session = ephemeral ? "pending" : `${sessionKey(wanted)}${level ? `~${level}` : ""}${trust === "untrusted" ? "~u" : ""}`;
+		if (trust === "untrusted" && agent.untrusted === false && !(!ephemeral && isA2ASession(session) && agent.a2a?.enabled)) {
+			throw new Error(`agent ${agent.id} does not accept tasks from untrusted sources`);
+		}
 		const kind = o.kind ?? (o.event ? "event" : "prompt");
 		const isBg = isBgEvent(kind, o.reply, o.answers);
 		const sourceKey = bgSourceKey(o.event, o.label);
@@ -10723,6 +10724,19 @@ export class AgentManager {
 		if (task?.meta.guestShare || (task && isGuestShareSession(task.session))) {
 			return guestShareProfile();
 		}
+		// Isolated P2P A2A v1.0 tasks (`a2a-<taskId>~u`): safe-by-default zero tools, explicit opt-in via `a2a.tools`,
+		// never inheriting `agent.untrusted.*` and never escalating beyond the agent's own configured tools.
+		if (task && isA2ASession(task.session)) {
+			const allowed = agent.tools ?? DEFAULT_TOOLS;
+			const requested = agent.a2a?.enabled ? agent.a2a.tools : [];
+			let tools = [...new Set(requested.filter((t) => allowed.includes(t)))];
+			if (!sandboxAvailable() && tools.includes("bash")) {
+				if (!this.warnedNoSandbox.has(agent.id)) this.log.warn(`agent ${agent.id}: no OS sandbox on this machine, so runs that events from outside start get no shell`);
+				this.warnedNoSandbox.add(agent.id);
+				tools = tools.filter((t) => t !== "bash");
+			}
+			return { tools, mcp: {}, delegates: [], subagents: false, publish: [], stateWrite: false, board: false, leaf: true };
+		}
 		// Servers added for one conversation reach that conversation and what it starts, nothing else.
 		const all = effectiveMcp(this.cfg, agent, task ? this.permSession(task).replace(/~u$/, "") : "main");
 		const pick = (names: string[]) => Object.fromEntries(Object.entries(all).filter(([n]) => names.includes(n)));
@@ -10856,6 +10870,7 @@ export class AgentManager {
 		const persistTaint = !ephemeral && cfg.security.taint === "session";
 
 		const guestShare = Boolean(task.meta.guestShare || isGuestShareSession(task.session));
+		const isA2A = isA2ASession(task.session);
 		const live: Live = {
 			agent,
 			key: task.session,
@@ -10920,7 +10935,7 @@ export class AgentManager {
 		// ACP sessions normalize `deferred` MCP servers to `direct` family routers (bridge advertises `listChanged: false`), so omit `tool_search` there.
 		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), ...(acpModel ? [] : [createToolSearchExtension()]), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core, ...patchExtensions];
 		const excludeTools = BUILTIN_TOOLS.filter((t) => !profile.tools.includes(t));
-		const own = guestShare ? [] : pineTools(this, agent, live, profile);
+		const own = guestShare || isA2A ? [] : pineTools(this, agent, live, profile);
 		// A sub-agent is declared what its conversation is declared (steady()), so that the model server
 		// reads on from what it has kept. What it does not have answers for itself: never declared by
 		// the sub-agent's own session, and no more than a sentence when it is called.
@@ -11003,7 +11018,7 @@ export class AgentManager {
 					// prompt that defeats cache-preserving mid-session tool changes.
 					systemPromptOverride: (base: string | undefined) => `${base ?? basePrompt(this.cfg, agent, trust)}\n\n${fixed}`,
 					extensionFactories,
-					additionalExtensionPaths: guestShare ? [] : [...cfg.extensions, ...agent.extensions, ...installed.extensions],
+					additionalExtensionPaths: guestShare || isA2A ? [] : [...cfg.extensions, ...agent.extensions, ...installed.extensions],
 					// Disable pi's ambient skill walking (parent dirs, ~/.pi, unconditional ~/.agents/skills)
 					// and supply pine's exact ordered, validated skill paths instead.
 					noSkills: true,
@@ -11012,7 +11027,7 @@ export class AgentManager {
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
 					// Exactly the files pine names, read safely with symlink containment: pi's own search would also take what lies in
 					// the folders above.
-					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder, guestShare || isA2ASession(task.session)).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
+					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder, guestShare || isA2A).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
 				},
 			});
 			const thinkingLevel = (live.thinking ?? (trust === "owner" ? this.sessionThinking(agent.id, this.permSession(task)) : undefined) ?? agent.thinking) as any;

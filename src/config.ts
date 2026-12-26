@@ -523,10 +523,14 @@ export interface AgentConfig {
 	cleanup: Partial<Cleanup> & { folders: Record<string, number>; protect: string[] };
 }
 
+export const BUILTIN_TOOLS: readonly string[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
 export interface A2AConfig {
 	enabled: boolean;
 	/** Optional machine or agent capability tags advertised on the P2P A2A v1.0 AgentCard. */
 	capabilities: string[];
+	/** Explicit opt-in allowlist of built-in tools for isolated `a2a-<taskId>~u` tasks (defaults to `[]`). */
+	tools: string[];
 }
 
 export interface PineConfig {
@@ -753,7 +757,7 @@ function loadMcp(raw: unknown, where: string, problems: string[]): Record<string
 
 function loadA2A(raw: unknown, where: string, problems: string[]): A2AConfig | undefined {
 	if (raw === undefined || raw === false) return undefined;
-	if (raw === true) return { enabled: true, capabilities: [] };
+	if (raw === true) return { enabled: true, capabilities: [], tools: [] };
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		problems.push(`${where}: a2a must be a boolean or an object`);
 		return undefined;
@@ -761,7 +765,17 @@ function loadA2A(raw: unknown, where: string, problems: string[]): A2AConfig | u
 	const o = raw as Record<string, unknown>;
 	if (o.enabled !== undefined && typeof o.enabled !== "boolean") problems.push(`${where}: a2a.enabled must be true or false`);
 	if (o.capabilities !== undefined && !stringList(o.capabilities)) problems.push(`${where}: a2a.capabilities must be a list of strings`);
-	return { enabled: o.enabled === true, capabilities: strings(o.capabilities, []) };
+	let tools: string[] = [];
+	if (o.tools !== undefined) {
+		if (!stringList(o.tools)) {
+			problems.push(`${where}: use a list of tool names for a2a.tools`);
+		} else {
+			const unknown = o.tools.filter((t) => !BUILTIN_TOOLS.includes(t));
+			if (unknown.length) problems.push(`${where}: a2a.tools has unknown tool${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} (valid: ${BUILTIN_TOOLS.join(", ")})`);
+			tools = [...new Set(o.tools.filter((t) => BUILTIN_TOOLS.includes(t)))];
+		}
+	}
+	return { enabled: o.enabled === true, capabilities: strings(o.capabilities, []), tools };
 }
 
 function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems: string[]): AgentConfig {

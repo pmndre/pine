@@ -1,5 +1,7 @@
 // Tier 1 security invariant tests for A2A v1.0 over WebRTC Ed25519 PeerChannel (src/a2a-webrtc.ts + src/shares.ts).
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
@@ -11,8 +13,10 @@ import {
 	redactSecrets,
 } from "../src/a2a-webrtc.ts";
 import { isA2ASession } from "../src/agents.ts";
+import { ConfigError, loadConfig } from "../src/config.ts";
 import { parseLiveShareLink } from "../src/live-links.ts";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
+import type { Task } from "../src/types.ts";
 import { harness, mockMsg } from "./support/harness.ts";
 
 function duplexPair(): [Duplex, Duplex] {
@@ -125,6 +129,159 @@ describe("A2A v1.0 over WebRTC security invariants (pure)", () => {
 		assert.equal(isA2ASession("main~u"), false);
 		assert.equal(redactSecrets("token=SUPER_SECRET_KEY_999 ok", ["SUPER_SECRET_KEY_999"]), "token=[redacted] ok");
 	});
+
+	it("parses a2a.tools with zero-tool default and rejects invalid or unknown tool entries", () => {
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "pine-a2a-cfg-"));
+		try {
+			fs.writeFileSync(path.join(home, "pine.json"), JSON.stringify({ defaults: { model: "mock/m" } }));
+			const writeAgent = (id: string, raw: Record<string, unknown>) => {
+				const dir = path.join(home, "agents", id);
+				fs.mkdirSync(path.join(dir, "workspace"), { recursive: true });
+				fs.writeFileSync(path.join(dir, "agent.json"), JSON.stringify(raw));
+			};
+			writeAgent("bool_a2a", { a2a: true });
+			writeAgent("obj_default", { a2a: { enabled: true, capabilities: ["gpu"] } });
+			writeAgent("obj_tools", { a2a: { enabled: true, tools: ["read"] } });
+
+			const cfg = loadConfig(home);
+			assert.deepEqual(cfg.agents.bool_a2a.a2a, { enabled: true, capabilities: [], tools: [] });
+			assert.deepEqual(cfg.agents.obj_default.a2a, { enabled: true, capabilities: ["gpu"], tools: [] });
+			assert.deepEqual(cfg.agents.obj_tools.a2a, { enabled: true, capabilities: [], tools: ["read"] });
+
+			// Non-array, non-string entry, and unknown tool name each report a ConfigError.
+			for (const badTools of ["read", ["read", 42], ["read", "not_a_real_tool"]]) {
+				writeAgent("bad_tools", { a2a: { enabled: true, tools: badTools } });
+				assert.throws(
+					() => loadConfig(home),
+					(e: unknown) => e instanceof ConfigError && /a2a\.tools/.test(e.message),
+					`expected ConfigError for a2a.tools=${JSON.stringify(badTools)}`,
+				);
+			}
+		} finally {
+			fs.rmSync(home, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("A2A v1.0 granular per-tool opt-in and profile isolation", () => {
+	it("enforces zero-tool default, blocks untrusted.* inheritance, supports untrusted:false, and caps tools to agent.tools", async () => {
+		const h = await harness({
+			mockOptions: { directivesWithoutTools: true },
+			agents: {
+				default_zero: {
+					persona: "# DefaultZero\n\nA2A agent with permissive untrusted profile.\n",
+					agent: {
+						a2a: true,
+						mcp: { dummy: { command: "node", args: ["-e", ""] } },
+						untrusted: {
+							tools: ["bash", "read", "grep"],
+							mcp: ["dummy"],
+							delegates: ["*"],
+							publish: ["demo/topic"],
+							stateWrite: true,
+							subagents: true,
+							board: true,
+						},
+					},
+				},
+				untrusted_off: {
+					persona: "# UntrustedOff\n\nA2A agent with untrusted disabled.\n",
+					agent: {
+						a2a: { enabled: true },
+						untrusted: false,
+					},
+				},
+				capped_tools: {
+					persona: "# CappedTools\n\nA2A agent requesting more tools than agent.tools allows.\n",
+					agent: {
+						tools: ["read"],
+						a2a: { enabled: true, tools: ["read", "bash"] },
+						mcp: { dummy: { command: "node", args: ["-e", ""] } },
+						untrusted: {
+							tools: ["bash", "read", "write"],
+							mcp: ["dummy"],
+							delegates: ["*"],
+							publish: ["demo/topic"],
+							stateWrite: true,
+							subagents: true,
+							board: true,
+						},
+					},
+				},
+			},
+		});
+
+		const makeA2ATask = (agent: string, id: string): Task => ({
+			id: 1,
+			agent,
+			session: `a2a-${id}~u`,
+			kind: "event",
+			prompt: "hi",
+			status: "running",
+			priority: 0,
+			created: Date.now(),
+			hops: 0,
+			depth: 0,
+			meta: { trust: "untrusted" },
+		});
+
+		// 1. Default a2a: true yields tools: [] even when agent.untrusted grants bash/read/mcp/delegates/etc.
+		const pZero = h.pine.agents.profileFor(h.pine.cfg.agents.default_zero, "untrusted", makeA2ATask("default_zero", "t1"));
+		assert.deepEqual(pZero, {
+			tools: [],
+			mcp: {},
+			delegates: [],
+			subagents: false,
+			publish: [],
+			stateWrite: false,
+			board: false,
+			leaf: true,
+		});
+
+		// 2. Agent with untrusted: false still works for A2A tasks with safe zero-tool profile (both profileFor and live PeerChannel send).
+		const pOff = h.pine.agents.profileFor(h.pine.cfg.agents.untrusted_off, "untrusted", makeA2ATask("untrusted_off", "t2"));
+		assert.deepEqual(pOff, {
+			tools: [],
+			mcp: {},
+			delegates: [],
+			subagents: false,
+			publish: [],
+			stateWrite: false,
+			board: false,
+			leaf: true,
+		});
+		const guestOff = await connectGuest(h, "untrusted_off", "room-off", "chat", "guest-off");
+		try {
+			const res = (await guestOff.channel.call("a2a.send", {
+				agent: "untrusted_off",
+				message: {
+					messageId: "uoff-1",
+					role: "ROLE_USER",
+					parts: [{ text: mockMsg([{ text: "a2a-ok-without-untrusted" }], "untrusted off test") }],
+				},
+			})) as { task: { status: { state: string }; artifacts: Array<{ parts: Array<{ text?: string }> }> } };
+			assert.equal(res.task.status.state, "TASK_STATE_COMPLETED");
+			assert.equal(res.task.artifacts[0].parts[0].text, "a2a-ok-without-untrusted");
+			const offReqs = h.requestsFor("A2A agent with untrusted disabled.");
+			assert.ok(offReqs.length > 0);
+			assert.deepEqual(h.toolsOffered(offReqs[0]), [], "A2A session with default tools must expose zero tools (not even state_get)");
+		} finally {
+			guestOff.channel.close();
+		}
+
+		// 3. a2a.tools: ["read", "bash"] on agent with tools: ["read"] yields only ["read"] and zero MCP/delegates/subagents/board/stateWrite.
+		const pCapped = h.pine.agents.profileFor(h.pine.cfg.agents.capped_tools, "untrusted", makeA2ATask("capped_tools", "t3"));
+		assert.deepEqual(pCapped, {
+			tools: ["read"],
+			mcp: {},
+			delegates: [],
+			subagents: false,
+			publish: [],
+			stateWrite: false,
+			board: false,
+			leaf: true,
+		});
+	});
 });
 
 describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () => {
@@ -143,7 +300,7 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 			agents: {
 				alpha: {
 					persona: "# Alpha\n\nOpt-in P2P A2A alpha agent.\n",
-					agent: { a2a: { enabled: true, capabilities: ["gpu-metal"] } },
+					agent: { a2a: { enabled: true, capabilities: ["gpu-metal"], tools: ["read"] } },
 					files: {
 						"MEMORY.md": `# Private Memory\n${privateMemoryMarker}\n`,
 					},
@@ -303,6 +460,7 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 
 			const reqs = h.requestsFor("Opt-in P2P A2A alpha agent.");
 			assert.ok(reqs.length > 0, "captured model request for alpha");
+			assert.deepEqual(h.toolsOffered(reqs[0]), ["read"], "alpha opted into read only — no other built-ins or state_get");
 			const sysText = h.system(reqs[0]);
 			assert.equal(sysText.includes(privateUserMarker), false, "USER.md must never enter A2A session");
 			assert.equal(sysText.includes(privateMemoryMarker), false, "MEMORY.md must never enter A2A session");
