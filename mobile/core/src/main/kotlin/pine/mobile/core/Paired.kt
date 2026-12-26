@@ -5,9 +5,6 @@
 // desktop/electron/access/store.ts) on the phone; mobile/cases holds both cores to them.
 package pine.mobile.core
 
-import net.schmizz.sshj.transport.verification.HostKeyVerifier
-import java.security.PublicKey
-
 /** How a computer paired by its link is written among the machines: `paired:` and its machine id. */
 const val PAIRED = "paired:"
 
@@ -105,26 +102,6 @@ fun openedLink(value: String?): String? {
 /** The host key fingerprint a machine id stands for, as OpenSSH prints it (`SHA256:` and base64); null for what is not a machine id. */
 fun pairedFingerprint(id: String): String? =
 	if (MACHINE_ID.matches(id)) "SHA256:" + id.replace('-', '+').replace('_', '/') else null
-
-/**
- * The host key check of a computer paired by its link: only the key its machine id stands for
- * (`trusted`, from `pairedFingerprint`) is taken, during key exchange, before the phone's key is
- * offered. `seen` is the other key it presented, if it presented one.
- */
-internal class PinnedKey(private val trusted: String) : HostKeyVerifier {
-	@Volatile
-	var seen: String? = null
-		private set
-
-	override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
-		val presented = fingerprint(key)
-		if (presented == trusted) return true
-		seen = presented
-		return false
-	}
-
-	override fun findExistingAlgorithms(hostname: String, port: Int): List<String> = emptyList()
-}
 
 /** The longest name the Pine app keeps for a device (`NAME_LENGTH`). */
 private const val NAME_LENGTH = 60

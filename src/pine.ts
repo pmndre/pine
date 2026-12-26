@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
 import { AgentManager, NO_MODEL } from "./agents.ts";
+import { DaemonAccess } from "./access/daemon.ts";
 import { Boards } from "./boards.ts";
 import { loadConfig, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "./config.ts";
 import { seedBundledMcp } from "./mcp-config.ts";
@@ -39,6 +40,7 @@ export interface Pine {
 	schedules: Scheduler;
 	peers: PeerManager;
 	push: PushService;
+	access?: DaemonAccess;
 	shares: ShareManager;
 	remoteShares: RemoteShareManager;
 	/** What pine has to tell or ask its owner at a start. */
@@ -360,6 +362,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	peers.setShareManager(shares);
 	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));
 	let http: HttpServer | undefined;
+	let access: DaemonAccess | undefined;
+	startup.defer(async () => access?.stop());
 	startup.defer(async () => http?.stop());
 	startup.defer(() => router.stop());
 	router.start();
@@ -419,11 +423,19 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => stopping.abort());
 
 	if (cfg.http && opts.http !== false) {
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
-		await http.start();
 		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
-		peers.setControlTarget({ base: `http://${loopbackHost}:${cfg.http.port}`, token, home: cfg.home, version: pineVersion() });
+		const daemonLine = async () => {
+			if (!http) throw new Error("pine http control server is not running");
+			const base = `http://${loopbackHost}:${http.port || cfg.http!.port}`;
+			return JSON.stringify({ base, token, mode: "attached", started: false, home: cfg.home, version: pineVersion() });
+		};
+		access = new DaemonAccess({ dataDir: cfg.dataDir, bus, push, log: log.child("access"), daemon: daemonLine });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, access, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
+		await http.start();
+		const activePort = http.port || cfg.http.port;
+		peers.setControlTarget({ base: `http://${loopbackHost}:${activePort}`, token, home: cfg.home, version: pineVersion() });
 		startup.defer(() => peers.setControlTarget(undefined));
+		await access.start();
 	}
 
 	// A home whose model cannot answer while another one can (a sign-in with `pine login`, or a new home with no model yet):
@@ -443,7 +455,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, shares, remoteShares, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, access, shares, remoteShares, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

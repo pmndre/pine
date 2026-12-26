@@ -562,6 +562,8 @@ export class Tab extends Model {
 	loaded = false;
 	/** Initial load failed (e.g. opened while offline): re-run `fill()` cleanly once reconnected. */
 	loadFailed = false;
+	/** Event stream dropped and resumed while this tab was inactive; catch up lazily on next `activate()`. */
+	staleAfterReconnect = false;
 	/** For a conversation that is still being read: what happened in it meanwhile, taken once its history stands (`Store.fill`). */
 	held?: PineEvent[];
 
@@ -970,6 +972,9 @@ const storedEnvSidebars = (): Record<string, unknown> => localJson(ENV_SIDEBARS_
 
 type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: Stash[] };
 
+/** The page of the web client and the mobile app, whose way to pine is often slow: it reads what is in front first, and the rest one after another. */
+const SPARING = typeof bridge.windowLayout !== "function";
+
 /** The app as a whole. */
 export class Store extends Model {
 	service: ServiceState = { status: "starting" };
@@ -993,6 +998,9 @@ export class Store extends Model {
 	private lastReadyLabel?: { host?: string; label?: string };
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
+	/** Conversations still to be read, behind the one in front (`readRest`). */
+	private toRead = new Map<Tab, () => Promise<unknown>>();
+	private readingRest = false;
 	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
@@ -1756,7 +1764,7 @@ export class Store extends Model {
 			void this.onService(s);
 		});
 		bridge.onEvents((batch: PineEvent[]) => this.onEvents(batch));
-		LISTS.subscribe(() => void this.refreshSkills());
+		LISTS.subscribe(() => void this.skillsChanged());
 		bridge.onConnection((up: boolean) => {
 			const back = up && !this.connected;
 			const resumed = back && this.lostConnection;
@@ -1786,21 +1794,44 @@ export class Store extends Model {
 			if (back && this.agents.length) void this.dropAnswered(resumed && this.opened);
 			if (resumed && this.opened) {
 				this.clearPreviews();
-				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshSidebar(), this.refreshTaints(), this.refreshPeers()];
+				// Refresh lightweight metadata in the background without blocking the Reconnecting banner.
+				void Promise.allSettled([this.refreshConversations(), this.refreshSidebar(), this.refreshTaints(), this.refreshPeers()]);
+				// Catch up the active tab (and any tab with an in-flight turn) right away; defer idle
+				// background tabs until activated so reconnect never floods slow mobile/VPN links.
+				const foreground: Array<Promise<unknown>> = [];
 				for (const tab of this.tabs) {
+					const isActive = tab === this.active;
 					if (tab.kind === "peer-chat" && tab.peerName && tab.peerAgent) {
-						tasks.push(this.syncPeerChat(tab));
+						if (isActive) foreground.push(this.syncPeerChat(tab));
+						else tab.staleAfterReconnect = true;
 						continue;
 					}
-					if (tab.kind !== "chat") continue;
+					if (tab.kind !== "chat" || this.toRead.has(tab)) continue;
 					if (tab.loadFailed) {
-						tab.held = [];
-						tasks.push(this.fill(tab));
+						if (isActive) {
+							tab.held = [];
+							foreground.push(this.fill(tab));
+						} else {
+							tab.staleAfterReconnect = true;
+						}
 					} else if (tab.loaded) {
-						tasks.push(this.catchUpTab(tab));
+						if (isActive || tab.running.size > 0) {
+							const p = this.catchUpTab(tab);
+							if (isActive) foreground.push(p);
+						} else {
+							tab.staleAfterReconnect = true;
+						}
 					}
 				}
-				void Promise.allSettled(tasks).then(hideNotice);
+				if (foreground.length) {
+					const cap = setTimeout(hideNotice, 5000);
+					void Promise.allSettled(foreground).then(() => {
+						clearTimeout(cap);
+						hideNotice();
+					});
+				} else {
+					hideNotice();
+				}
 			} else if (up && wasVisible) {
 				hideNotice();
 			}
@@ -2770,6 +2801,7 @@ export class Store extends Model {
 		this.clearConnectionTimers();
 		this.connectionBanner = "hidden";
 		this.catchUpAgain.clear();
+		this.toRead.clear();
 		this.machinesChosen = undefined;
 		this.agents = [];
 		this.peersStatus = undefined;
@@ -3044,6 +3076,8 @@ export class Store extends Model {
 	}
 
 	private async loadInner(epoch: number): Promise<void> {
+		// Asked along with the agents, and not after them: over a phone's link every round trip is felt.
+		const earlyTabs = SPARING ? api.tabs().catch(() => undefined) : undefined;
 		try {
 			const agents = await this.askAgents();
 			if (epoch !== this.loadEpoch) return;
@@ -3060,7 +3094,7 @@ export class Store extends Model {
 		}
 		for (const a of this.agents) learnHome(a.workspace);
 		void this.checkSkills();
-		void this.refreshSkills();
+		void this.skillsChanged();
 		void this.refreshPeers();
 		// The browser build is fetched onto this computer: another machine's pine is not asked about it here.
 		if (!this.remote) void this.checkBrowser();
@@ -3171,7 +3205,7 @@ export class Store extends Model {
 				// Generic New Window on an environment already viewed by another window starts on NoTab.
 				panes = { code: false, view: false };
 			} else {
-				const saved = await api.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string }>, active: 0, code: false }));
+				const saved = (await earlyTabs) ?? await api.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string }>, active: 0, code: false }));
 				if (epoch !== this.loadEpoch) return;
 				// The page of the web client and the mobile app keeps its arrangement itself: the daemon keeps the tabs.
 				if (typeof bridge.windowLayout !== "function") kept = localDock();
@@ -3213,9 +3247,10 @@ export class Store extends Model {
 		const front = this.active as Tab | undefined;
 		const rest = this.tabs.filter((t) => t !== front && t.kind === "chat");
 		void (async () => {
+			if (SPARING) for (const t of rest) this.toRead.set(t, () => this.fill(t));
 			if (front?.kind === "chat") await this.fill(front);
 			if (epoch !== this.loadEpoch) return;
-			await Promise.all(rest.map((t) => this.fill(t)));
+			await (SPARING ? this.readRest() : Promise.all(rest.map((t) => this.fill(t))));
 		})();
 		void this.refreshTaints();
 		void this.refreshConversations();
@@ -6175,6 +6210,11 @@ export class Store extends Model {
 	/** The toast about skill files pine cannot read: its id while shown, and which files it was said for. */
 	private unread: { id?: string; said?: string } = {};
 
+	/** Reads the skills again where they were read. The page of a phone or a browser waits for the first `/skill:` (Composer.tsx): the list is long, and few conversations need it. */
+	private async skillsChanged(): Promise<void> {
+		if (!SPARING || this.skillsLoaded) await this.refreshSkills();
+	}
+
 	/** Fetch the daemon's skills so `/skill:` autocomplete has them without waiting on a keystroke. */
 	async refreshSkills(): Promise<Skill[]> {
 		const current = this.beginRefresh("skills");
@@ -6570,12 +6610,27 @@ export class Store extends Model {
 		this.saveTabs();
 		this.touch();
 		this.badge();
+		const read = this.toRead.get(tab);
+		if (read) {
+			this.toRead.delete(tab);
+			void read();
+		}
 		if (tab.kind === "chat" && !options?.skipLiveFetch) {
+			if (tab.staleAfterReconnect) {
+				tab.staleAfterReconnect = false;
+				if (tab.loadFailed) {
+					tab.held = [];
+					void this.fill(tab);
+				} else if (tab.loaded) {
+					void this.catchUpTab(tab);
+				}
+			}
 			void this.pollPrograms();
 			void this.refreshBoards(tab);
 			void this.refreshDesign(tab);
 		}
 		if (tab.kind === "peer-chat" && !options?.skipLiveFetch && !tab.busy && !tab.peerPendingSend) {
+			tab.staleAfterReconnect = false;
 			void this.syncPeerChat(tab);
 		}
 	}
@@ -7817,6 +7872,7 @@ export class Store extends Model {
 			}
 		}
 		this.drainHeld(tab, sync, { markLoaded: true });
+		if (SPARING) PREVIEWS.touch();
 	}
 
 	/**
@@ -7995,11 +8051,26 @@ export class Store extends Model {
 		tab.touch();
 	}
 
+	/** Reads what waits in `toRead` one conversation at a time, so that it never crowds out what the owner looks at. One that is brought to the front is read at once (`activate`). */
+	private async readRest(): Promise<void> {
+		if (this.readingRest) return;
+		this.readingRest = true;
+		try {
+			for (let next = this.toRead.entries().next().value; next; next = this.toRead.entries().next().value) {
+				this.toRead.delete(next[0]);
+				await next[1]().catch(() => {});
+			}
+		} finally {
+			this.readingRest = false;
+		}
+	}
+
 	/**
 	 * Catch up a loaded chat tab after the event stream reconnects so replies or state transitions
 	 * that happened while the connection was down appear without a manual reload.
 	 */
 	private async catchUpTab(tab: Tab): Promise<void> {
+		tab.staleAfterReconnect = false;
 		if (tab.kind !== "chat" || !tab.loaded || !this.tabs.includes(tab)) return;
 		if (tab.held) {
 			this.catchUpAgain.add(tab);
@@ -8010,13 +8081,22 @@ export class Store extends Model {
 		const prevRoots = new Set(tab.roots);
 		const prevRunning = new Set(tab.running);
 		const wasRunning = prevRunning.size > 0;
+		const hasPendingWaiting = tab.items.some((i) => Boolean(i.waits));
 		const designTick = tab.designAgentTick;
+		// When the tab was idle and already has loaded turns, ask the daemon only for tasks newer than
+		// its latest root (plus any newly started running/pending turn) instead of re-fetching 40 full turns.
+		let deltaAfter: number | undefined;
+		if (!wasRunning && !hasPendingWaiting && !tab.awaiting.length && prevRoots.size > 0) {
+			let maxRoot = 0;
+			for (const id of prevRoots) if (id > maxRoot) maxRoot = id;
+			if (maxRoot > 0) deltaAfter = maxRoot;
+		}
 		tab.held = [];
 		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
 		let refilled = false;
 		try {
 			const [raw, designState] = await Promise.all([
-				api.history(agent, session).catch(() => undefined),
+				api.history(agent, session, deltaAfter !== undefined ? { limit: 40, after: deltaAfter } : 40).catch(() => undefined),
 				api.design(agent, session).catch(() => undefined),
 			]);
 			if (epoch !== this.loadEpoch || !this.tabs.includes(tab) || !raw) return;
@@ -8041,7 +8121,6 @@ export class Store extends Model {
 			}
 			const history = raw.filter((t) => isConversationTurn(t)).reverse();
 			const hasRunning = history.some((t) => t.status === "running");
-			const hasPendingWaiting = tab.items.some((i) => Boolean(i.waits));
 			if (!wasRunning && !hasRunning && !hasPendingWaiting && !tab.awaiting.length) {
 				// Fast append-only path: nothing was running or awaiting start before disconnect and nothing is running now.
 				// Append only turns whose id is not yet in `tab.roots`, preserving existing items,
@@ -8058,7 +8137,9 @@ export class Store extends Model {
 					this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
 				}
 			} else {
-				const applied = await this.applyHistory(tab, raw, { epoch, refill: true });
+				const fullRaw = deltaAfter !== undefined ? await api.history(agent, session).catch(() => undefined) : raw;
+				if (!fullRaw || epoch !== this.loadEpoch || !this.tabs.includes(tab)) return;
+				const applied = await this.applyHistory(tab, fullRaw, { epoch, refill: true });
 				if (!applied || epoch !== this.loadEpoch || !this.tabs.includes(tab)) return;
 				sync = applied;
 				refilled = true;
@@ -8645,6 +8726,13 @@ export class Store extends Model {
 		const key = `${agent}:${session}`;
 		const existing = this.conversationPreview(agent, session);
 		if (existing) return existing;
+		if (SPARING) {
+			// Its tab is about to be read, or being read: that says it too, and is not asked twice. It goes before the others.
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session && !t.loaded && t.held);
+			const read = tab && this.toRead.get(tab);
+			if (tab && read) this.toRead = new Map([[tab, read], ...this.toRead]);
+			if (tab) return { loading: true, messages: [], totalMessages: 0 };
+		}
 		// The loading entry is also the request token: invalidating it retires this read.
 		const loading: ConversationPreviewData = { loading: true, messages: [], totalMessages: 0 };
 		this.conversationPreviews.set(key, loading);
@@ -13183,7 +13271,7 @@ export class Store extends Model {
 			return;
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
-		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
+		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.skillsChanged());
 		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();

@@ -275,7 +275,7 @@ export interface AppState {
 	share?: ShareSupport;
 }
 
-export type { AccessChange, AccessDevice, AccessProblem, AccessState } from "../electron/access/control.ts";
+export type { AccessChange, AccessDevice, AccessProblem, AccessState } from "../../src/access/prefs.ts";
 export type { LocalDaemon } from "./machines.ts";
 
 /**

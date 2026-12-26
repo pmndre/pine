@@ -1,7 +1,7 @@
 // The bridge between the page and the main process: a short list of things the page may ask
 // for, each by name. The page has no Node, no token and no other way out.
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { AccessChange, AccessState } from "./access/control.ts";
+import type { AccessChange, AccessState } from "../../src/access/prefs.ts";
 import type { NotifyOptions } from "./notifications.ts";
 import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";

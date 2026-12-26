@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { gzipSync } from "node:zlib";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import { type AcpLimit, modelsOf, readAcp, cannotRun as acpCannot } from "./acp.ts";
 import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acpInstall, OFFERED as ACP_OFFERED, remove as acpRemove, usersOf as acpUsers } from "./acp-install.ts";
@@ -47,6 +48,8 @@ import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
 import type { PeerManager } from "./peers.ts";
+import type { DaemonAccess } from "./access/daemon.ts";
+import { parseAccessChange } from "./access/prefs.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { webrtcAvailable } from "./peer-transport.ts";
 import type { ShareManager } from "./shares.ts";
@@ -150,6 +153,7 @@ export class HttpServer {
 	private schedules?: Scheduler;
 	private peers?: PeerManager;
 	private push?: PushService;
+	private access?: DaemonAccess;
 	private shares?: ShareManager;
 	private remoteShares?: RemoteShareManager;
 	private notices?: Notices;
@@ -157,13 +161,14 @@ export class HttpServer {
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; access?: DaemonAccess; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
 		this.thumbs = new MediaThumbs(deps.cfg.dataDir);
 		this.sources = deps.sources;
 		this.schedules = deps.schedules;
 		this.peers = deps.peers;
 		this.push = deps.push;
+		this.access = deps.access;
 		this.shares = deps.shares;
 		this.remoteShares = deps.remoteShares;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner, tidy: deps.tidy });
@@ -231,9 +236,17 @@ export class HttpServer {
 	}
 
 	private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+		const acceptsGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] ?? ""));
 		const send = (status: number, body: unknown) => {
 			if (res.headersSent || res.destroyed) return;
 			const json = JSON.stringify(body);
+			// Compress larger JSON payloads (e.g. /tasks histories) when the client accepts gzip.
+			if (acceptsGzip && json.length >= 4096) {
+				const gz = gzipSync(json, { level: 1 });
+				res.writeHead(status, { "content-type": "application/json", "content-encoding": "gzip", "content-length": gz.length, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+				res.end(gz);
+				return;
+			}
 			res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
 			res.end(json);
 		};
@@ -458,7 +471,7 @@ export class HttpServer {
 						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(scheds ? { schedules: scheds } : {}), ...(subs?.paused || a.subscriptionsPaused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
 					}));
 				}
-				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
+				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, after: num("after"), before: num("before"), limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, q.get("all") === "1" ? await this.manager.catalogModels() : await this.manager.availableModels());
 				// Agent Client Protocol: the programs installed, and what the registry offers (read only when asked).
 				if (url.pathname === "/acp") {
@@ -474,6 +487,10 @@ export class HttpServer {
 				if (url.pathname === "/ui/push/info") {
 					if (!this.push) throw new HttpError(404, "push unavailable");
 					return send(200, this.push.info());
+				}
+				if (url.pathname === "/access/state") {
+					if (!this.access) throw new HttpError(404, "remote access unavailable");
+					return send(200, await this.access.state());
 				}
 				if (url.pathname === "/zones") return send(200, this.manager.zonesState());
 				if (url.pathname === "/boards") return send(200, this.manager.boardList());
@@ -1163,7 +1180,49 @@ export class HttpServer {
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
 			// Durable owner sidebar configuration synced across devices (colors, folder names, pins, zone views, group/sort).
 			if (url.pathname === "/ui/sidebar") return send(200, this.manager.saveUiSidebar(body));
-			// Mobile push notification registration, focus heartbeats, host binding, and E2E inline actions.
+			// Daemon-owned Remote Access (ADR 0014): owner-only control-API mutations (Rule 1 / Rule 10).
+			if (parts[0] === "access" && parts.length === 2) {
+				if (!this.access) throw new HttpError(404, "remote access unavailable");
+				try {
+					if (parts[1] === "set") return send(200, await this.access.set(parseAccessChange(body)));
+					if (parts[1] === "pair") return send(200, await this.access.openPairing());
+					if (parts[1] === "cancel") {
+						await this.access.cancelPairing();
+						return send(200, { ok: true });
+					}
+					if (parts[1] === "test-pair") {
+						const svc = typeof body.service === "string" ? body.service : "";
+						const opened = svc ? await this.access.testPairing(svc) : undefined;
+						return send(200, { pairing: opened ?? null });
+					}
+					if (parts[1] === "answer") {
+						await this.access.answer(
+							body.yes === true,
+							typeof body.id === "string" ? body.id.slice(0, 64) : undefined,
+							typeof body.digits === "string" ? body.digits.slice(0, 8) : undefined,
+						);
+						return send(200, { ok: true });
+					}
+					if (parts[1] === "remove") {
+						if (typeof body.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id)) {
+							throw new HttpError(400, "That device is not in the list.");
+						}
+						const removed = await this.access.remove(body.id);
+						return send(200, { ok: true, removed });
+					}
+					if (parts[1] === "migrate") {
+						const result = await this.access.migrate({
+							prefs: body.prefs,
+							vaultJson: typeof body.vaultJson === "string" ? body.vaultJson : undefined,
+						});
+						return send(200, result);
+					}
+				} catch (e) {
+					if (e instanceof HttpError) throw e;
+					throw new HttpError(400, errText(e));
+				}
+			}
+			// Mobile push notification registration, focus heartbeats, and E2E inline actions.
 			if (parts[0] === "ui" && parts[1] === "push" && parts.length === 3) {
 				if (!this.push) throw new HttpError(404, "push unavailable");
 				try {
@@ -1192,10 +1251,6 @@ export class HttpServer {
 					if (parts[2] === "focus") {
 						this.push.setFocus(typeof body.clientId === "string" ? body.clientId : "desktop", body.focused === true);
 						return send(200, { ok: true });
-					}
-					if (parts[2] === "host") {
-						this.push.setHost({ machineId: typeof body.machineId === "string" ? body.machineId : undefined, service: typeof body.service === "string" ? body.service : undefined });
-						return send(200, { ok: true, ...this.push.info() });
 					}
 					if (parts[2] === "action") {
 						const result = this.push.executeAction({

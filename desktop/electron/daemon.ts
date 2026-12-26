@@ -288,6 +288,7 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 	};
 	const loop = async () => {
 		let down = 0;
+		let lastEventId: string | undefined;
 		while (!signal.aborted) {
 			const attempt = new AbortController();
 			const onOuterAbort = () => attempt.abort();
@@ -299,7 +300,9 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 			};
 			try {
 				armIdle();
-				const res = await fetch(`${daemon.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${daemon.token}` }, signal: attempt.signal });
+				const headers: Record<string, string> = { authorization: `Bearer ${daemon.token}` };
+				if (lastEventId !== undefined) headers["last-event-id"] = lastEventId;
+				const res = await fetch(`${daemon.base}/events/stream?topic=%23&ids=1`, { headers, signal: attempt.signal });
 				if (!res.ok || !res.body) {
 					void res.body?.cancel().catch(() => {});
 					throw new Error(`HTTP ${res.status}`);
@@ -317,9 +320,18 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 					for (let i = buf.indexOf("\n\n", start); i >= 0; i = buf.indexOf("\n\n")) {
 						const block = buf.slice(0, i);
 						buf = buf.slice(i + 2);
-						if (!block.startsWith("data: ")) continue;
+						let dataLine: string | undefined;
+						for (const line of block.split("\n")) {
+							if (line.startsWith("id: ")) {
+								const id = line.slice(4).trim();
+								if (/^\d+$/.test(id)) lastEventId = id;
+							} else if (line.startsWith("data: ")) {
+								dataLine = line.slice(6);
+							}
+						}
+						if (dataLine === undefined) continue;
 						try {
-							batch.push(JSON.parse(block.slice(6)));
+							batch.push(JSON.parse(dataLine));
 							timer ??= setTimeout(flush, 12);
 						} catch {
 							// A malformed frame is skipped; the stream goes on.
