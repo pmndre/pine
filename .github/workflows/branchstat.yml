@@ -1,15 +1,7 @@
 name: Branch size
 
-# Posts and updates a sticky `branchstat` comment on every pull request (including forks) without
-# ever checking out or executing code from the PR head:
-# - Checks out only the trusted default branch (for `.github/scripts/branchstat.mts`,
-#   `skills-lock.json`, and `branchstat.json`).
-# - Fetches each PR's base branch and head purely as git refs and runs `cloc --git --diff` against
-#   git objects.
-# - Downloads `branchstat.sh` and `branchstat.report.mts` at the exact commit SHA pinned in
-#   `skills-lock.json` from `abernier/dotagents` (with retries on transient 5xx/429).
-# - For stacked PRs, appends a collapsible cumulative diff against the stack root branch and
-#   refreshes open stacked child/descendant PRs when a parent PR is updated or retargeted.
+# Calls the reusable stacked-PR `branchstat` workflow from `abernier/dotagents` without ever
+# checking out or executing code from the PR head (safe on fork PRs under `pull_request_target`).
 
 on:
   pull_request_target:
@@ -25,34 +17,9 @@ concurrency:
 jobs:
   branchstat:
     if: github.event.action != 'edited' || github.event.changes.base != null
-    runs-on: ubuntu-latest
+    uses: abernier/dotagents/.github/workflows/branchstat.yml@8e5d720626c69abea2c50f8885c3eb52d2f09fbb
+    with:
+      marker: "<!-- pine-branchstat -->"
     permissions:
       contents: read
       pull-requests: write
-    env:
-      PR: ${{ github.event.pull_request.number }}
-      EVENT_ACTION: ${{ github.event.action }}
-      BASE_REF: ${{ github.event.pull_request.base.ref }}
-      HEAD_REF: ${{ github.event.pull_request.head.ref }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      HEAD_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Install cloc
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cloc
-
-      - name: Compute branchstat and post sticky comment
-        run: node .github/scripts/branchstat.mts
