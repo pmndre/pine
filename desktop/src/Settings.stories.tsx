@@ -5,8 +5,6 @@ import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { SettingsDialog } from "./settings-parts.tsx";
-import { ParticipantAvatar, ParticipantHovercard, ParticipantsList } from "@/components/participant-hovercard";
-import { A2ATaskCardView, ArtifactCardView } from "./A2ACards.tsx";
 import { AgentExportTab, CatalogsTab, ImportAgentTab, NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
 import { THEMES } from "../.storybook/themes.ts";
 import type { ThemeEntry } from "./theme.ts";
@@ -728,6 +726,45 @@ function mockCatalogCalls() {
 	const prev = window.pine.call;
 	window.pine.call = async (method, url, body) => {
 		if (method === "GET" && url === "/catalogs/p2p") {
+			const scoutEntry = {
+				sourceKind: "peer",
+				sourceId: "mm",
+				sourceName: "mm",
+				hostName: "mm",
+				peerId: "peer-mm-1234",
+				online: true,
+				canInvoke: true,
+				agentId: "scout",
+				exportable: true,
+				card: {
+					name: "scout",
+					description: "Runs fast web & repo research tasks over isolated WebRTC A2A.",
+					version: "0.22.2",
+					supportedInterfaces: [
+						{
+							url: "pine-p2p://peer-mm-1234/scout",
+							protocolBinding: "PINE_WEBRTC_JSONRPC",
+							protocolVersion: "1.0",
+						},
+					],
+					capabilities: {
+						streaming: true,
+						pushNotifications: false,
+						stateTransitionHistory: true,
+						extensions: [
+							{
+								uri: "https://pmndre.dev/pine/a2a/exportable-bundle/v1",
+								description: "Exposes a secret-free Agent Plugins 1.1.0 bundle for local cloning over PeerChannel.",
+							},
+						],
+					},
+					defaultInputModes: ["text/plain"],
+					defaultOutputModes: ["text/plain", "application/json"],
+					skills: [
+						{ id: "web-research", name: "web-research", description: "Search docs and summarize", tags: ["skill", "research"] },
+					],
+				},
+			};
 			return {
 				ok: true,
 				status: 200,
@@ -742,90 +779,10 @@ function mockCatalogCalls() {
 							online: true,
 							canInvoke: true,
 							refreshedAt: Date.now() - 12_000,
-							entries: [
-								{
-									sourceKind: "peer",
-									sourceId: "mm",
-									sourceName: "mm",
-									hostName: "mm",
-									peerId: "peer-mm-1234",
-									online: true,
-									canInvoke: true,
-									agentId: "scout",
-									exportable: true,
-									card: {
-										name: "scout",
-										description: "Runs fast web & repo research tasks over isolated WebRTC A2A.",
-										version: "0.22.2",
-										supportedInterfaces: [
-											{
-												url: "pine-p2p://peer-mm-1234/scout",
-												protocolBinding: "PINE_WEBRTC_JSONRPC",
-												protocolVersion: "1.0",
-											},
-										],
-										capabilities: {
-											streaming: true,
-											pushNotifications: false,
-											stateTransitionHistory: true,
-											extensions: [
-												{
-													uri: "https://pmndre.dev/pine/a2a/exportable-bundle/v1",
-													description: "Exposes a secret-free Agent Plugins 1.1.0 bundle for local cloning over PeerChannel.",
-												},
-											],
-										},
-										defaultInputModes: ["text/plain"],
-										defaultOutputModes: ["text/plain", "application/json"],
-										skills: [
-											{ id: "web-research", name: "web-research", description: "Search docs and summarize", tags: ["skill", "research"] },
-										],
-									},
-								},
-							],
+							entries: [scoutEntry],
 						},
 					],
-					entries: [
-						{
-							sourceKind: "peer",
-							sourceId: "mm",
-							sourceName: "mm",
-							hostName: "mm",
-							peerId: "peer-mm-1234",
-							online: true,
-							canInvoke: true,
-							agentId: "scout",
-							exportable: true,
-							card: {
-								name: "scout",
-								description: "Runs fast web & repo research tasks over isolated WebRTC A2A.",
-								version: "0.22.2",
-								supportedInterfaces: [
-									{
-										url: "pine-p2p://peer-mm-1234/scout",
-										protocolBinding: "PINE_WEBRTC_JSONRPC",
-										protocolVersion: "1.0",
-									},
-								],
-								capabilities: {
-									streaming: true,
-									pushNotifications: false,
-									stateTransitionHistory: true,
-									extensions: [
-										{
-											uri: "https://pmndre.dev/pine/a2a/exportable-bundle/v1",
-											description: "Exposes a secret-free Agent Plugins 1.1.0 bundle for local cloning over PeerChannel.",
-										},
-									],
-								},
-								defaultInputModes: ["text/plain"],
-								defaultOutputModes: ["text/plain", "application/json"],
-								skills: [
-									{ id: "web-research", name: "web-research", description: "Search docs and summarize", tags: ["skill", "research"] },
-								],
-							},
-						},
-					],
+					entries: [scoutEntry],
 				},
 			};
 		}
@@ -1073,75 +1030,6 @@ export const CatalogsInstallPlugin: Story = {
 		const secretInput = await body.findByLabelText("BIGQUERY_PROJECT_ID");
 		await expect(secretInput).toHaveAttribute("type", "password");
 	},
-};
-
-/** Unified Participants list & avatar hovercard (humans + agents) plus structured A2A Artifact rendering. */
-export const ParticipantsHovercardShowcase: Story = {
-	args: { section: "agents" },
-	render: () => (
-		<div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-4">
-			<div className="flex flex-wrap items-center gap-4">
-				<ParticipantHovercard
-					defaultOpen
-					side="bottom"
-					profile={{
-						id: "agent:host:scout",
-						name: "scout",
-						handle: "scout",
-						avatar: { id: "scout", color: "#4f7cff" },
-						online: true,
-						roleLabel: "Paul's agent",
-						hostLabel: "mm",
-						description: "Runs isolated research tasks over Ed25519 WebRTC PeerChannel.",
-						version: "0.22.2",
-						skills: [{ id: "web-research", name: "web-research", description: "Search docs" }],
-						meta: ["Exportable", "Sandboxed"],
-						actions: [
-							{ label: "@scout", variant: "secondary", onClick: () => {} },
-							{ label: "Clone", variant: "outline", onClick: () => {} },
-						],
-					}}
-				>
-					<ParticipantAvatar avatar={{ id: "scout", color: "#4f7cff" }} name="scout" size="default" online showStatus />
-				</ParticipantHovercard>
-				<ParticipantsList
-					className="w-60 rounded-lg border border-border/60 p-2"
-					participants={[
-						{ id: "host:Paul", name: "Paul", avatar: { id: "Paul", neutral: true }, online: true, roleLabel: "Host" },
-						{ id: "guest:me", name: "Antoine", avatar: { id: "Antoine", neutral: true }, online: true, roleLabel: "You · Can chat" },
-						{ id: "agent:host:scout", name: "scout", handle: "scout", avatar: { id: "scout", color: "#4f7cff" }, online: true, roleLabel: "Paul's agent" },
-					]}
-				/>
-			</div>
-			<A2ATaskCardView
-				agentName="scout"
-				task={{
-					id: "task-demo-01",
-					contextId: "ctx-demo",
-					status: { state: "TASK_STATE_COMPLETED", timestamp: new Date().toISOString() },
-					artifacts: [
-						{
-							artifactId: "art-demo-01",
-							name: "summary",
-							parts: [
-								{ text: "Checked **2 repositories** with zero errors." },
-								{ data: { ok: true, checked: 2 }, mediaType: "application/json" },
-								{ url: "https://github.com/pmndre/pine", filename: "pmndre/pine", mediaType: "text/html" },
-								{ url: "javascript:alert(1)", filename: "evil.js" },
-							],
-						},
-					],
-				}}
-			/>
-			<ArtifactCardView
-				artifact={{
-					artifactId: "art-demo-02",
-					name: "attachment",
-					parts: [{ raw: "SGVsbG8gd29ybGQ=", filename: "notes.txt", mediaType: "text/plain" }],
-				}}
-			/>
-		</div>
-	),
 };
 
 /** The theme picker of General: pine's themes, pmndre in force, and a file in the folder that is not a theme. */

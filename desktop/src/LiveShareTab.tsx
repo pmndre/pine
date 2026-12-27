@@ -1,6 +1,6 @@
 // Live Guest Tab (`tab.kind === "live-share"`): renders a P2P-shared conversation hosted on
 // another Pine ("viewer" read-only or "chat" with unlocked guest composer and editable display name).
-import { ArrowUpIcon, AtSignIcon, CheckCheckIcon, CheckIcon, DownloadIcon, FilmIcon, ListChecksIcon, LogOutIcon, PencilIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOutIcon, PencilIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, UsersIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -8,6 +8,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EventRow } from "@/components/event-row";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
 import { a2aCardToProfileFields, ParticipantAvatar, ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
+import { buildLiveShareParticipants } from "@/components/participants-panel";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
@@ -21,7 +22,6 @@ import { Message, MessageContent, MessageFooter, MessageHeader } from "@/compone
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { a2aCardIsExportable } from "../../src/a2a-sanitize.ts";
 import { type A2AAgentCard, api, media, type RoomAgentInfo } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
 import { formatJoinNotice } from "./event-format.ts";
@@ -565,124 +565,29 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		requestAnimationFrame(() => inputRef.current?.focus());
 	};
 
-	const a2aCardByAgent = new Map<string, A2AAgentCard>();
-	for (const card of a2aCards) a2aCardByAgent.set(card.name, card);
-
 	const a2aTasks = s.liveShareA2ATasksOf(share.id);
 	const activeA2ATasks = a2aTasks.filter(
 		(t) => t.status.state === "TASK_STATE_SUBMITTED" || t.status.state === "TASK_STATE_WORKING",
 	);
 
-	// Build one unified list of everyone in the room (humans + agents indifferently).
-	const hostProfile: ParticipantProfile = {
-		id: `host:${hostName}`,
-		name: hostName,
-		avatar: { id: hostName, neutral: true },
-		online,
-		roleLabel: "Host",
-		hostLabel: hostName,
-	};
-
-	const myProfile: ParticipantProfile = {
-		id: `guest:${share.grantId ?? "me"}`,
-		name: displayName,
-		avatar: { id: displayName, neutral: true },
-		online: !share.revoked,
-		roleLabel: canChat ? "You · Can chat" : "You · View only",
-		actions: canChat
-			? [
-					{
-						label: "Edit name",
-						icon: <PencilIcon data-icon="inline-start" />,
-						variant: "outline",
-						onClick: () => {
-							setEditingName(true);
-						},
-					},
-				]
-			: undefined,
-	};
-
-	const otherHumanMap = new Map<string, ParticipantProfile>();
-	for (const t of turns) {
-		if (t.kind === "guest" && t.participant) {
-			const gid = t.participant.grantId;
-			if (gid && gid === share.grantId) continue;
-			const key = `guest:${gid || t.participant.name}`;
-			if (!otherHumanMap.has(key)) {
-				otherHumanMap.set(key, {
-					id: key,
-					name: t.participant.name,
-					avatar: { id: t.participant.name, neutral: true },
-					online,
-					roleLabel: "Guest",
-				});
-			}
-		}
-	}
-
-	const workingAgentKeys = new Set(workingAgents.map((w) => `${w.grantId ?? "host"}:${w.agent}`));
-	const agentProfileMap = new Map<string, ParticipantProfile>();
-	const agentProfiles: ParticipantProfile[] = roomAgents.map((a) => {
-		const isHostAgent = a.owner === "host";
-		const isMyAgent = a.owner === "guest" && a.grantId === share.grantId;
-		const localInfo = isMyAgent ? s.agent(a.id) : undefined;
-		const card = isHostAgent ? a2aCardByAgent.get(a.id) : undefined;
-		const cardFields = a2aCardToProfileFields(card);
-		const exportable = card ? a2aCardIsExportable(card) : false;
-		const isWorking = workingAgentKeys.has(`${isHostAgent ? "host" : (a.grantId ?? "guest")}:${a.id}`);
-		const meta: string[] = [...(cardFields.meta ?? [])];
-		if (!isMyAgent && !meta.includes("Sandboxed")) meta.push("Sandboxed");
-
-		const actions: ParticipantProfile["actions"] = [];
-		if (canChat && a.online && online) {
-			actions.push({
-				label: `@${a.handle}`,
-				icon: <AtSignIcon data-icon="inline-start" />,
-				variant: "secondary",
-				onClick: () => insertMention(a.handle),
-			});
-		}
-		if (exportable && online) {
-			actions.push({
-				label: "Clone",
-				icon: <DownloadIcon data-icon="inline-start" />,
-				variant: "outline",
-				onClick: () => store.openSettings("agents"),
-			});
-		}
-
-		const profile: ParticipantProfile = {
-			id: `agent:${isHostAgent ? "host" : (a.grantId ?? "guest")}:${a.id}`,
-			name: a.id,
-			handle: a.handle,
-			avatar: {
-				id: a.id,
-				color: a.color ?? localInfo?.color,
-				initials: a.initials ?? localInfo?.initials,
-				main: isMyAgent && Boolean(localInfo?.main),
-			},
-			online: a.online && online,
-			working: isWorking,
-			roleLabel: isMyAgent ? "Your agent" : `${a.ownerName}'s agent`,
-			hostLabel: isHostAgent ? hostName : a.ownerName,
-			description: cardFields.description ?? (a.id === agentInfo.id ? snapshot?.agent?.description : undefined),
-			version: cardFields.version,
-			skills: cardFields.skills,
-			meta: meta.length > 0 ? meta : undefined,
-			actions: actions.length > 0 ? actions : undefined,
-		};
-		agentProfileMap.set(`${a.owner}:${a.grantId ?? ""}:${a.id}`, profile);
-		if (!agentProfileMap.has(`by-id:${a.id}`)) agentProfileMap.set(`by-id:${a.id}`, profile);
-		return profile;
-	});
-
-	const participants: ParticipantProfile[] = [
+	const {
+		participants,
 		hostProfile,
-		myProfile,
-		...otherHumanMap.values(),
-		...agentProfiles,
-	];
+		otherHumans: otherHumanMap,
+		agentProfileMap,
+		a2aCardByAgent,
+	} = buildLiveShareParticipants({
+		share,
+		snapshot,
+		displayName,
+		canChat,
+		online,
+		a2aCards,
+		workingAgents,
+		onEditName: () => setEditingName(true),
+		onMention: insertMention,
+		onClone: () => store.openSettings("agents"),
+	});
 
 	const profileForSpeaker = (turn: GuestShareTurn): ParticipantProfile => {
 		const responder = turn.responder;

@@ -1,6 +1,5 @@
 // Pure security & formatting helpers for rendering untrusted remote A2A v1.0 AgentCards and Artifacts.
-// Shared between backend/tests (`src/`) and Desktop UI (`desktop/src/`) with zero DOM or Node dependencies.
-import type { A2AAgentCard, A2ATaskState } from "./a2a-webrtc.ts";
+// Shared between backend/tests (`src/`) and Desktop/Web UI (`desktop/src/`) with zero imports or Node deps.
 
 /** Pine A2A v1.0 extension URI advertising that an agent explicitly opted in to `a2a.bundle` cloning. */
 export const PINE_A2A_EXPORTABLE_EXTENSION_URI = "https://pmndre.dev/pine/a2a/exportable-bundle/v1" as const;
@@ -36,7 +35,7 @@ export function sanitizeA2AInterfaceUri(raw: unknown): string | undefined {
 }
 
 /** Return true if a remote A2A v1.0 AgentCard advertises opt-in P2P bundle cloning (`a2a.bundle`). */
-export function a2aCardIsExportable(card: Pick<A2AAgentCard, "capabilities">): boolean {
+export function a2aCardIsExportable(card: { capabilities?: { extensions?: Array<{ uri?: string } | null> } }): boolean {
 	return Boolean(card.capabilities?.extensions?.some((ext) => ext?.uri === PINE_A2A_EXPORTABLE_EXTENSION_URI));
 }
 
@@ -46,7 +45,7 @@ export interface A2AStateDisplay {
 	spinning: boolean;
 }
 
-export function formatA2ATaskState(state: A2ATaskState): A2AStateDisplay {
+export function formatA2ATaskState(state: string): A2AStateDisplay {
 	switch (state) {
 		case "TASK_STATE_SUBMITTED":
 			return { label: "Submitted", tone: "info", spinning: true };
