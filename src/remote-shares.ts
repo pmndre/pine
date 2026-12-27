@@ -186,7 +186,6 @@ export class RemoteShareManager {
 	private mediaCache = new Map<string, { mime: string; bytes: Buffer }>();
 	private mediaCacheBytes = 0;
 	private mediaInFlight = new Map<string, Promise<{ mime: string; bytes: Buffer }>>();
-	private a2aCardCache = new Map<string, { cards: A2AAgentCard[]; refreshedAt: number }>();
 	private guestDisplayName: string;
 
 	constructor(opts: {

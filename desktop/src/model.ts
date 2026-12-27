@@ -6816,6 +6816,7 @@ export class Store extends Model {
 			if (this.remoteShareOf(shareId)) this.revealLiveShare(shareId, true);
 		}
 		if (tab.kind === "chat" || tab.kind === "peer-chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
+		else if (tab.kind === "live-share") this.chatLast = tab;
 		this.placeNoModelNotice(tab);
 		this.closeAttentionToastsForTab(tab);
 		this.place(tab);
@@ -7424,9 +7425,27 @@ export class Store extends Model {
 		if (this.codeView === view && !changedRange) return;
 		this.codeView = view;
 		if (view === "running" && this.shown("code")) void this.pollPrograms();
-		if (view === "design" && this.shown("code") && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+		if (view === "design" && this.shown("code") && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		this.saveTabs();
 		this.touch();
+	}
+
+	/** Opens the side panel directly on the Participants tab. */
+	openParticipants(): void {
+		if (!this.codeTab) return;
+		this.setCodeView("participants");
+		if (!this.shown("code")) this.open("code");
+	}
+
+	/** Toggles the side panel on the Participants tab. */
+	toggleParticipants(): void {
+		if (!this.codeTab) return;
+		if (this.shown("code") && this.codeView === "participants") {
+			this.close("code");
+			return;
+		}
+		this.setCodeView("participants");
+		if (!this.shown("code")) this.open("code");
 	}
 
 	/** Expands or restores the Design canvas to fill the entire window without remounting its frames. */
@@ -7755,8 +7774,8 @@ export class Store extends Model {
 	/** The conversation the side panel shows: the one last in front, else one that is in front of a group, else any. */
 	get codeTab(): Tab | undefined {
 		if (this.chatLast && this.tabs.includes(this.chatLast)) return this.chatLast;
-		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t) => t?.kind === "chat" || t?.kind === "peer-chat");
-		return fronts[0] ?? this.tabs.find((t) => t.kind === "chat" || t.kind === "peer-chat");
+		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t) => t?.kind === "chat" || t?.kind === "peer-chat" || t?.kind === "live-share");
+		return fronts[0] ?? this.tabs.find((t) => t.kind === "chat" || t.kind === "peer-chat" || t.kind === "live-share");
 	}
 
 	private hasPane(which: Beside): boolean {
@@ -13047,7 +13066,7 @@ export class Store extends Model {
 			this.sheet = which;
 			if (which === "code" && !wasShown) {
 				if (this.codeView === "running") void this.pollPrograms();
-				if (this.codeView === "design" && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+				if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 			}
 			return this.touch();
 		}
@@ -13055,7 +13074,7 @@ export class Store extends Model {
 		this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, which === "code" ? CODE_SHARE : VIEW_SHARE);
 		if (which === "code" && !wasShown) {
 			if (this.codeView === "running") void this.pollPrograms();
-			if (this.codeView === "design" && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
+			if (this.codeView === "design" && this.codeTab?.kind === "chat" && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		}
 		this.saveTabs();
 		this.touch();
@@ -13065,7 +13084,7 @@ export class Store extends Model {
 		if (which === "code") this.designFullscreen = false;
 		if (which === "code" && this.codeTab) {
 			this.pendingCodeViews.delete(this.codeTab.key);
-			if (this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: false });
+			if (this.codeTab.kind === "chat" && this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: false });
 		}
 		if (this.sheets) {
 			if (this.sheet === which) this.sheet = undefined;

@@ -5,7 +5,8 @@ import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { SettingsDialog } from "./settings-parts.tsx";
-import { A2ATaskCardView, AgentCardView, ArtifactCardView } from "./A2ACards.tsx";
+import { ParticipantAvatar, ParticipantHovercard, ParticipantsList } from "@/components/participant-hovercard";
+import { A2ATaskCardView, ArtifactCardView } from "./A2ACards.tsx";
 import { AgentExportTab, CatalogsTab, ImportAgentTab, NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
 import { THEMES } from "../.storybook/themes.ts";
 import type { ThemeEntry } from "./theme.ts";
@@ -1074,33 +1075,44 @@ export const CatalogsInstallPlugin: Story = {
 	},
 };
 
-/** Unified A2A v1.0 AgentCard, TaskCard, and ArtifactCard rendering (including blocked unsafe URLs). */
-export const A2ACardsShowcase: Story = {
+/** Unified Participants list & avatar hovercard (humans + agents) plus structured A2A Artifact rendering. */
+export const ParticipantsHovercardShowcase: Story = {
 	args: { section: "agents" },
 	render: () => (
 		<div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-4">
-			<AgentCardView
-				card={{
-					name: "scout",
-					description: "Runs isolated research tasks over Ed25519 WebRTC PeerChannel.",
-					version: "0.22.2",
-					supportedInterfaces: [
-						{ url: "pine-p2p://peer-mm-1234/scout", protocolBinding: "PINE_WEBRTC_JSONRPC", protocolVersion: "1.0" },
-					],
-					capabilities: {
-						streaming: true,
-						pushNotifications: false,
-						extensions: [{ uri: "https://pmndre.dev/pine/a2a/exportable-bundle/v1" }],
-					},
-					defaultInputModes: ["text/plain"],
-					defaultOutputModes: ["text/plain", "application/json"],
-					skills: [{ id: "web-research", name: "web-research", description: "Search docs", tags: ["research"] }],
-				}}
-				sourceKind="peer"
-				sourceLabel="mm"
-				online
-				exportable
-			/>
+			<div className="flex flex-wrap items-center gap-4">
+				<ParticipantHovercard
+					defaultOpen
+					side="bottom"
+					profile={{
+						id: "agent:host:scout",
+						name: "scout",
+						handle: "scout",
+						avatar: { id: "scout", color: "#4f7cff" },
+						online: true,
+						roleLabel: "Paul's agent",
+						hostLabel: "mm",
+						description: "Runs isolated research tasks over Ed25519 WebRTC PeerChannel.",
+						version: "0.22.2",
+						skills: [{ id: "web-research", name: "web-research", description: "Search docs" }],
+						meta: ["Exportable", "Sandboxed"],
+						actions: [
+							{ label: "@scout", variant: "secondary", onClick: () => {} },
+							{ label: "Clone", variant: "outline", onClick: () => {} },
+						],
+					}}
+				>
+					<ParticipantAvatar avatar={{ id: "scout", color: "#4f7cff" }} name="scout" size="default" online showStatus />
+				</ParticipantHovercard>
+				<ParticipantsList
+					className="w-60 rounded-lg border border-border/60 p-2"
+					participants={[
+						{ id: "host:Paul", name: "Paul", avatar: { id: "Paul", neutral: true }, online: true, roleLabel: "Host" },
+						{ id: "guest:me", name: "Antoine", avatar: { id: "Antoine", neutral: true }, online: true, roleLabel: "You · Can chat" },
+						{ id: "agent:host:scout", name: "scout", handle: "scout", avatar: { id: "scout", color: "#4f7cff" }, online: true, roleLabel: "Paul's agent" },
+					]}
+				/>
+			</div>
 			<A2ATaskCardView
 				agentName="scout"
 				task={{

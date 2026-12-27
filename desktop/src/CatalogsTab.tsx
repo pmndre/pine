@@ -33,7 +33,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { A2ATaskCardView, AgentCardView } from "./A2ACards.tsx";
+import { a2aCardToProfileFields, ParticipantAvatar, ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
+import { A2ATaskCardView } from "./A2ACards.tsx";
 import { formatBytesCompact } from "../../src/a2a-sanitize.ts";
 import {
 	type A2ATask,
@@ -803,52 +804,128 @@ export function CatalogsTab({ onOpenAgent, catalogsState, initialP2P }: Catalogs
 								) : null}
 							</Empty>
 						) : (
-							<div className="flex flex-col gap-2.5">
-								{filteredP2PEntries.map((entry) => (
-									<AgentCardView
-										key={`${entry.sourceKind}:${entry.sourceId}:${entry.agentId}`}
-										card={entry.card}
-										sourceKind={entry.sourceKind}
-										sourceLabel={entry.sourceName}
-										online={entry.online}
-										exportable={entry.exportable}
-										actions={
-											<>
-												{entry.canInvoke ? (
-													<Button
-														variant="outline"
-														size="sm"
-														disabled={!entry.online}
-														data-action="catalog-p2p-invoke-open"
-														onClick={() => {
-															setCompleted(undefined);
-															setP2PInvoking(entry);
-														}}
-													>
-														<SendIcon data-icon="inline-start" />
-														Invoke…
-													</Button>
+							<ItemGroup className={FLUSH_LIST}>
+								{filteredP2PEntries.map((entry, idx) => {
+									const cardFields = a2aCardToProfileFields(entry.card);
+									const profile: ParticipantProfile = {
+										id: `${entry.sourceKind}:${entry.sourceId}:${entry.agentId}`,
+										name: entry.agentId,
+										handle: entry.agentId,
+										avatar: { id: entry.agentId },
+										online: entry.online,
+										roleLabel: entry.sourceKind === "peer" ? `Peer · ${entry.sourceName}` : `Room · ${entry.sourceName}`,
+										description: cardFields.description,
+										version: cardFields.version,
+										skills: cardFields.skills,
+										meta: cardFields.meta,
+										actions: [
+											...(entry.canInvoke
+												? [
+														{
+															label: "Invoke",
+															icon: <SendIcon data-icon="inline-start" />,
+															variant: "secondary" as const,
+															disabled: !entry.online,
+															onClick: () => {
+																setCompleted(undefined);
+																setP2PInvoking(entry);
+															},
+														},
+													]
+												: []),
+											...(entry.exportable
+												? [
+														{
+															label: "Clone",
+															icon: <DownloadIcon data-icon="inline-start" />,
+															variant: "outline" as const,
+															disabled: !entry.online,
+															onClick: () => {
+																setCompleted(undefined);
+																setP2PCloning(entry);
+															},
+														},
+													]
+												: []),
+										],
+									};
+									const skillSummary = (cardFields.skills ?? []).map((s) => s.name).slice(0, 3).join(", ");
+									return (
+										<Fragment key={`${entry.sourceKind}:${entry.sourceId}:${entry.agentId}`}>
+											{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+											<SettingsItem
+												media={
+													<ParticipantHovercard profile={profile} side="right" align="start">
+														<ParticipantAvatar
+															avatar={profile.avatar}
+															name={profile.name}
+															size="default"
+															online={entry.online}
+															showStatus
+														/>
+													</ParticipantHovercard>
+												}
+												title={
+													<>
+														<span className="font-mono">{entry.agentId}</span>
+														<Badge variant="outline">
+															{entry.sourceKind === "peer" ? `Peer · ${entry.sourceName}` : `Room · ${entry.sourceName}`}
+														</Badge>
+														{cardFields.version ? (
+															<Badge variant="secondary" className="font-mono">
+																{`v${cardFields.version}`}
+															</Badge>
+														) : null}
+														{entry.exportable ? <Badge variant="secondary">Exportable</Badge> : null}
+														{!entry.online ? <Badge variant="outline">Offline</Badge> : null}
+													</>
+												}
+												description={cardFields.description || "No description provided."}
+												actions={
+													<div className="flex flex-wrap items-center gap-1.5">
+														{entry.canInvoke ? (
+															<Button
+																variant="outline"
+																size="sm"
+																disabled={!entry.online}
+																data-action="catalog-p2p-invoke-open"
+																onClick={() => {
+																	setCompleted(undefined);
+																	setP2PInvoking(entry);
+																}}
+															>
+																<SendIcon data-icon="inline-start" />
+																Invoke…
+															</Button>
+														) : null}
+														{entry.exportable ? (
+															<Button
+																variant="secondary"
+																size="sm"
+																disabled={!entry.online}
+																data-action="catalog-p2p-clone-open"
+																onClick={() => {
+																	setCompleted(undefined);
+																	setP2PCloning(entry);
+																}}
+															>
+																<DownloadIcon data-icon="inline-start" />
+																Clone…
+															</Button>
+														) : null}
+													</div>
+												}
+											>
+												{skillSummary ? (
+													<ItemDescription className="truncate">
+														<span className="font-mono text-xs">{`skills: ${skillSummary}`}</span>
+													</ItemDescription>
 												) : null}
-												{entry.exportable ? (
-													<Button
-														variant="secondary"
-														size="sm"
-														disabled={!entry.online}
-														data-action="catalog-p2p-clone-open"
-														onClick={() => {
-															setCompleted(undefined);
-															setP2PCloning(entry);
-														}}
-													>
-														<DownloadIcon data-icon="inline-start" />
-														Clone locally…
-													</Button>
-												) : null}
-											</>
-										}
-									/>
-								))}
-							</div>
+											</SettingsItem>
+										</Fragment>
+									);
+								})}
+							</ItemGroup>
 						)}
 					</div>
 				)}
@@ -1323,13 +1400,25 @@ function P2PInvokePanel({ entry, onBack }: { entry: P2PCatalogEntry; onBack: () 
 				</Badge>
 			</div>
 
-			<AgentCardView
-				card={entry.card}
-				sourceKind={entry.sourceKind}
-				sourceLabel={entry.sourceName}
-				online={entry.online}
-				exportable={entry.exportable}
-			/>
+			<div className="flex items-center gap-3 rounded-lg border border-border/60 bg-muted/25 px-3.5 py-2.5">
+				<ParticipantAvatar
+					avatar={{ id: entry.agentId }}
+					name={entry.agentId}
+					size="default"
+					online={entry.online}
+					showStatus
+				/>
+				<div className="min-w-0 flex-1">
+					<div className="flex flex-wrap items-center gap-1.5">
+						<span className="font-mono text-sm font-medium text-foreground">{entry.agentId}</span>
+						<Badge variant="outline">{entry.sourceKind === "peer" ? `Peer · ${entry.sourceName}` : `Room · ${entry.sourceName}`}</Badge>
+						{entry.card.version ? <Badge variant="secondary" className="font-mono">{`v${entry.card.version}`}</Badge> : null}
+					</div>
+					{entry.card.description ? (
+						<p className="mt-0.5 truncate text-xs text-muted-foreground">{entry.card.description}</p>
+					) : null}
+				</div>
+			</div>
 
 			<Section
 				title={`Invoke ${entry.agentId} over A2A`}
