@@ -1,6 +1,6 @@
 // Live Guest Tab (`tab.kind === "live-share"`): renders a P2P-shared conversation hosted on
 // another Pine ("viewer" read-only or "chat" with unlocked guest composer and editable display name).
-import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOutIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckCheckIcon, CheckIcon, DownloadIcon, FilmIcon, ListChecksIcon, LogOutIcon, PlusIcon, RadioIcon, RefreshCwIcon, SendIcon, ShieldCheckIcon, SparklesIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -20,7 +20,9 @@ import { Message, MessageContent, MessageFooter, MessageHeader } from "@/compone
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { media, type RoomAgentInfo } from "./api.ts";
+import { A2ATaskCardView, AgentCardView } from "./A2ACards.tsx";
+import { a2aCardIsExportable } from "../../src/a2a-sanitize.ts";
+import { type A2AAgentCard, api, media, type RoomAgentInfo } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
 import { formatJoinNotice } from "./event-format.ts";
 import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MEDIA_BYTES, SharedMedia } from "./markdown.tsx";
@@ -177,6 +179,11 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(s.guestDisplayName);
 	const [confirmLeave, setConfirmLeave] = useState(false);
+	const [a2aCards, setA2ACards] = useState<A2AAgentCard[]>([]);
+	const [a2aOpen, setA2AOpen] = useState(false);
+	const [a2aSelectedAgent, setA2ASelectedAgent] = useState<string>();
+	const [a2aPrompt, setA2APrompt] = useState("");
+	const [a2aSending, setA2ASending] = useState(false);
 	const endRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
@@ -245,6 +252,31 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	useEffect(() => {
 		setNameDraft(s.guestDisplayName);
 	}, [s.guestDisplayName]);
+
+	// Quietly discover opt-in A2A v1.0 AgentCards exposed by host agents in this shared room.
+	useEffect(() => {
+		if (!share || !share.online || share.revoked) {
+			setA2ACards([]);
+			return;
+		}
+		let cancelled = false;
+		void api
+			.remoteShareA2ACards(share.id)
+			.then((res) => {
+				if (cancelled) return;
+				const list = Array.isArray(res?.cards) ? res.cards : [];
+				setA2ACards(list);
+				if (list.length > 0) {
+					setA2ASelectedAgent((prev) => (prev && list.some((c) => c.name === prev) ? prev : list[0].name));
+				}
+			})
+			.catch(() => {
+				if (!cancelled) setA2ACards([]);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [share?.id, share?.online, share?.revoked]);
 
 	const turns: GuestShareTurn[] = snapshot?.turns ?? [];
 	const turnCount = turns.length;
@@ -516,6 +548,34 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		await store.setGuestDisplayName(clean);
 	};
 
+	const a2aTasks = s.liveShareA2ATasksOf(share.id);
+	const a2aActiveCount = a2aTasks.filter(
+		(t) => t.status.state === "TASK_STATE_SUBMITTED" || t.status.state === "TASK_STATE_WORKING",
+	).length;
+
+	const sendA2ATask = async () => {
+		const target = a2aSelectedAgent || a2aCards[0]?.name;
+		const clean = a2aPrompt.trim();
+		if (!target || !clean || a2aSending || !share.online || share.role !== "chat") return;
+		setA2ASending(true);
+		setA2APrompt("");
+		try {
+			const res = await store.attempt(() =>
+				api.remoteShareA2ASend(share.id, {
+					agent: target,
+					message: {
+						messageId: `a2a-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+						role: "ROLE_USER",
+						parts: [{ text: clean }],
+					},
+				}),
+			);
+			if (res?.task) store.upsertLiveShareA2ATask(share.id, res.task);
+		} finally {
+			setA2ASending(false);
+		}
+	};
+
 	return (
 		<div data-slot="live-share-tab" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
 			{/* Header bar */}
@@ -536,6 +596,21 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 				</Breadcrumb>
 
 				<div className="flex shrink-0 items-center gap-1.5">
+					{a2aCards.length > 0 || a2aTasks.length > 0 ? (
+						<Button
+							variant={a2aOpen ? "secondary" : "outline"}
+							size="xs"
+							data-action="live-share-a2a-toggle"
+							onClick={() => setA2AOpen((v) => !v)}
+						>
+							<SparklesIcon data-icon="inline-start" className="text-info" />
+							<span>A2A</span>
+							<Badge variant="secondary" className="ml-0.5 h-4 px-1 font-mono text-[10px]">
+								{a2aCards.length}
+							</Badge>
+							{a2aActiveCount > 0 ? <Spinner className="ml-0.5 size-2.5" /> : null}
+						</Button>
+					) : null}
 					<div
 						className="flex h-6 items-center gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2 text-xs text-muted-foreground"
 						title={`Hosted on ${hostName}`}
@@ -571,6 +646,116 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 					/>
 				</div>
 			</div>
+
+			{/* Collapsible A2A AgentCards & Artifact panel (unified with Settings > Agents > Catalogs) */}
+			{a2aOpen && (a2aCards.length > 0 || a2aTasks.length > 0) ? (
+				<div
+					data-slot="live-share-a2a-panel"
+					className="max-h-[45%] shrink-0 overflow-y-auto border-b border-border/60 bg-muted/20 px-4 py-3"
+				>
+					<div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+								<SparklesIcon className="size-3.5 text-info" />
+								<span>A2A agents in this room</span>
+								<Badge variant="outline" className="font-mono text-[10px]">
+									WebRTC P2P
+								</Badge>
+							</div>
+							<Button variant="ghost" size="icon-xs" aria-label="Close A2A panel" onClick={() => setA2AOpen(false)}>
+								<XIcon />
+							</Button>
+						</div>
+
+						{a2aCards.length > 0 ? (
+							<div className="flex flex-col gap-2">
+								{a2aCards.map((card) => {
+									const selected = a2aSelectedAgent === card.name;
+									const exportable = a2aCardIsExportable(card);
+									return (
+										<AgentCardView
+											key={card.name}
+											card={card}
+											sourceKind="share"
+											sourceLabel={hostName}
+											online={online}
+											exportable={exportable}
+											compact
+											className={selected ? "border-info/50" : undefined}
+											actions={
+												<>
+													{share.role === "chat" && online ? (
+														<Button
+															variant={selected ? "secondary" : "outline"}
+															size="xs"
+															onClick={() => setA2ASelectedAgent(card.name)}
+														>
+															{selected ? "Selected" : "Invoke"}
+														</Button>
+													) : null}
+													{exportable ? (
+														<Button
+															variant="ghost"
+															size="xs"
+															onClick={() => store.openSettings("agents")}
+														>
+															<DownloadIcon data-icon="inline-start" />
+															Clone in Catalogs
+														</Button>
+													) : null}
+												</>
+											}
+										/>
+									);
+								})}
+							</div>
+						) : null}
+
+						{share.role === "chat" && online && a2aCards.length > 0 ? (
+							<div className="flex items-center gap-2">
+								<Input
+									aria-label="A2A task prompt"
+									placeholder={`Send an isolated A2A v1.0 task to ${a2aSelectedAgent || a2aCards[0].name}…`}
+									value={a2aPrompt}
+									disabled={a2aSending}
+									onChange={(e) => setA2APrompt(e.target.value)}
+									onKeyDown={(e) => {
+										if (e.key === "Enter" && !e.shiftKey) {
+											e.preventDefault();
+											void sendA2ATask();
+										}
+									}}
+								/>
+								<Button
+									size="sm"
+									disabled={a2aSending || !a2aPrompt.trim()}
+									data-action="live-share-a2a-send"
+									onClick={() => void sendA2ATask()}
+								>
+									{a2aSending ? <Spinner data-icon="inline-start" /> : <SendIcon data-icon="inline-start" />}
+									Send
+								</Button>
+							</div>
+						) : null}
+
+						{a2aTasks.length > 0 ? (
+							<div className="flex flex-col gap-2">
+								{a2aTasks.map((task) => (
+									<A2ATaskCardView
+										key={task.id}
+										task={task}
+										onCancel={() => {
+											void store.attempt(() => api.remoteShareA2ACancel(share.id, task.id)).then((updated) => {
+												if (updated) store.upsertLiveShareA2ATask(share.id, updated);
+											});
+										}}
+									/>
+								))}
+							</div>
+						) : null}
+					</div>
+				</div>
+			) : null}
 
 			{/* Transcript */}
 			<LightboxGalleryProvider>

@@ -15,6 +15,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
 	type A2AAgentCard,
+	DEFAULT_A2A_BUNDLE_RATE,
 	DEFAULT_A2A_SEND_RATE,
 	MAX_A2A_PAYLOAD_BYTES,
 	type ShareA2AProvider,
@@ -2573,6 +2574,24 @@ export class ShareManager {
 				}
 				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
 				return this.provider.a2a.cancel(current.id, p);
+			}
+			if (method === "a2a.bundle") {
+				if (!this.provider?.a2a) {
+					throw new PeerError("internal", "a2a is not configured");
+				}
+				const rate = this.rateLimiter.consume(`a2a-bundle:${current.id}`, DEFAULT_A2A_BUNDLE_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "a2a bundle rate limit exceeded; try again later");
+				}
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				const targetAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : current.agent;
+				const hostIds = this.roomAgents(current.agent, current.session)
+					.filter((a) => a.owner === "host")
+					.map((a) => a.id);
+				if (!hostIds.includes(targetAgent)) {
+					throw new PeerError("forbidden", `agent "${targetAgent}" is not in this shared room`);
+				}
+				return await this.provider.a2a.exportBundle(targetAgent);
 			}
 			throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
 		}, (method, params) => {

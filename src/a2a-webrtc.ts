@@ -3,6 +3,7 @@
 // Transports standard A2A v1.0 AgentCard, SendMessage, GetTask, CancelTask, and push
 // status/artifact notifications strictly inside existing authenticated PeerChannel rooms.
 import crypto from "node:crypto";
+import { exportAgentBundleZipEntries } from "./agent-bundle.ts";
 import type { AgentManager } from "./agents.ts";
 import { type AgentConfig, type PineConfig, purposeOf } from "./config.ts";
 import { PeerError } from "./peer-protocol.ts";
@@ -11,6 +12,7 @@ import { listSkills } from "./skills.ts";
 import type { Bus, TaskStore } from "./store.ts";
 import type { TaskStatus } from "./types.ts";
 import { errText, type Logger } from "./util.ts";
+import { zipBuffer } from "./zip.ts";
 
 /** A2A specification version implemented by this custom WebRTC protocol binding. */
 export const A2A_PROTOCOL_VERSION = "1.0" as const;
@@ -18,8 +20,14 @@ export const A2A_PROTOCOL_VERSION = "1.0" as const;
 /** Custom A2A v1.0 protocol binding identifier for Pine's Ed25519 WebRTC PeerChannel. */
 export const PINE_WEBRTC_PROTOCOL_BINDING = "PINE_WEBRTC_JSONRPC" as const;
 
+import { PINE_A2A_EXPORTABLE_EXTENSION_URI } from "./a2a-sanitize.ts";
+export { PINE_A2A_EXPORTABLE_EXTENSION_URI };
+
 /** Maximum serialized params size for an incoming `a2a.send` RPC over PeerChannel (512 KB). */
 export const MAX_A2A_PAYLOAD_BYTES = 512 * 1024;
+
+/** Maximum zipped Agent Plugins bundle size served by `a2a.bundle` over PeerChannel (10 MB). */
+export const MAX_A2A_BUNDLE_BYTES = 10 * 1024 * 1024;
 
 /** Maximum prompt text length extracted from an A2A v1.0 message. */
 export const MAX_A2A_TEXT = 64_000;
@@ -29,6 +37,9 @@ export const MAX_A2A_TASKS = 500;
 
 /** Default per-grant rolling hourly rate limit for `a2a.send` requests. */
 export const DEFAULT_A2A_SEND_RATE = 30;
+
+/** Default per-grant rolling hourly rate limit for `a2a.bundle` clone requests. */
+export const DEFAULT_A2A_BUNDLE_RATE = 10;
 
 export type A2ATaskState =
 	| "TASK_STATE_SUBMITTED"
@@ -100,6 +111,13 @@ export interface A2ASkill {
 	outputModes?: string[];
 }
 
+export interface A2AAgentExtension {
+	uri: string;
+	description?: string;
+	required?: boolean;
+	params?: Record<string, unknown>;
+}
+
 export interface A2AAgentCard {
 	name: string;
 	description: string;
@@ -109,10 +127,26 @@ export interface A2AAgentCard {
 		streaming: boolean;
 		pushNotifications: boolean;
 		stateTransitionHistory?: boolean;
+		extensions?: A2AAgentExtension[];
 	};
 	defaultInputModes: string[];
 	defaultOutputModes: string[];
 	skills: A2ASkill[];
+}
+
+export interface A2ABundleResponse {
+	agent: string;
+	filename: string;
+	sha256: string;
+	bytes: number;
+	zipBase64: string;
+	version?: string;
+	requiredEnv?: string[];
+}
+
+/** Return true when an A2A v1.0 AgentCard advertises opt-in P2P bundle cloning (`a2a.bundle`). */
+export function cardIsExportable(card: A2AAgentCard): boolean {
+	return Boolean(card.capabilities?.extensions?.some((ext) => ext?.uri === PINE_A2A_EXPORTABLE_EXTENSION_URI));
 }
 
 export interface A2ATaskStatusUpdateEvent {
@@ -175,6 +209,8 @@ export interface ShareA2AProvider {
 	cancelGrant(grantId: string): number;
 	/** Immediately cancel every active task attached to a closed guest channel. */
 	cancelChannel(channelId: string): number;
+	/** Export a secret-free Agent Plugins 1.1.0 zip bundle for an opt-in (`a2a.enabled && a2a.exportable`) agent. */
+	exportBundle(agentId: string): Promise<A2ABundleResponse>;
 }
 
 const TERMINAL_STATES = new Set<A2ATaskState>([
@@ -240,6 +276,17 @@ export function buildP2PAgentCard(cfg: PineConfig, agent: AgentConfig, peerId: s
 			streaming: true,
 			pushNotifications: false,
 			stateTransitionHistory: true,
+			...(agent.a2a?.exportable
+				? {
+						extensions: [
+							{
+								uri: PINE_A2A_EXPORTABLE_EXTENSION_URI,
+								description: "Exposes a secret-free Agent Plugins 1.1.0 bundle for local cloning over PeerChannel.",
+								params: { method: "a2a.bundle" },
+							},
+						],
+					}
+				: {}),
 		},
 		defaultInputModes: ["text/plain"],
 		defaultOutputModes: ["text/plain", "application/json"],
@@ -464,6 +511,34 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 		const agent = this.cfg.agents[agentId];
 		if (!agent?.a2a?.enabled) return undefined;
 		return buildP2PAgentCard(this.cfg, agent, this.peerId);
+	}
+
+	async exportBundle(agentId: string): Promise<A2ABundleResponse> {
+		const agent = this.cfg.agents[agentId];
+		if (!agent?.a2a?.enabled || !agent.a2a.exportable) {
+			throw new PeerError("forbidden", `agent "${agentId}" does not allow P2P bundle cloning`);
+		}
+		let packed: Awaited<ReturnType<typeof exportAgentBundleZipEntries>>;
+		try {
+			packed = await exportAgentBundleZipEntries(this.cfg, agentId, { includeMemory: false });
+		} catch (err) {
+			throw new PeerError("bad_request", this.scrub(errText(err)));
+		}
+		let zipBuf: Buffer;
+		try {
+			zipBuf = await zipBuffer(packed.entries, MAX_A2A_BUNDLE_BYTES);
+		} catch {
+			throw new PeerError("bad_request", `agent bundle exceeds ${MAX_A2A_BUNDLE_BYTES} byte limit`);
+		}
+		const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
+		return {
+			agent: agent.id,
+			filename: packed.filename,
+			sha256,
+			bytes: zipBuf.length,
+			zipBase64: zipBuf.toString("base64"),
+			...(packed.result.requiredEnv.length ? { requiredEnv: packed.result.requiredEnv } : {}),
+		};
 	}
 
 	async send(opts: {

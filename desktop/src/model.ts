@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type BrowserAudioMap, type BrowserRoomAudio, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -1099,6 +1099,8 @@ export class Store extends Model {
 	guestDisplayName = "";
 	/** Live snapshot per redeemed remote share id, updated from P2P stream events. */
 	liveShareSnapshots = new Map<string, GuestShareSnapshot>();
+	/** Live A2A v1.0 tasks observed or triggered per remote share id (newest first). */
+	liveShareA2ATasks = new Map<string, A2ATask[]>();
 	/** Remote share ids currently connecting over WebRTC. */
 	liveShareConnecting = new Set<string>();
 	/** Temporary tab ids currently redeeming a pasted live share link over WebRTC. */
@@ -3934,6 +3936,32 @@ export class Store extends Model {
 
 	remoteShareOf(id: string): RemoteShareSummary | undefined {
 		return this.remoteShares.find((r) => r.id === id);
+	}
+
+	liveShareA2ATasksOf(id: string): A2ATask[] {
+		return this.liveShareA2ATasks.get(id) ?? [];
+	}
+
+	upsertLiveShareA2ATask(shareId: string, task: A2ATask): void {
+		const list = [...(this.liveShareA2ATasks.get(shareId) ?? [])];
+		const idx = list.findIndex((t) => t.id === task.id);
+		if (idx >= 0) {
+			const prev = list[idx];
+			list[idx] = {
+				...prev,
+				...task,
+				artifacts: task.artifacts?.length ? task.artifacts : prev.artifacts,
+				history: task.history?.length ? task.history : prev.history,
+				metadata: { ...prev.metadata, ...task.metadata },
+			};
+		} else {
+			list.unshift(task);
+			if (list.length > 25) list.length = 25;
+		}
+		this.liveShareA2ATasks.set(shareId, list);
+		const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === shareId);
+		if (open) open.touch();
+		this.touch();
 	}
 
 	private ensureRoomPresence(key: string) {
@@ -13618,6 +13646,44 @@ export class Store extends Model {
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 				if (open) this.dirty.add(open);
 				this.dirty.add(this);
+				return;
+			}
+			if (p.kind === "a2a_status" && p.event && typeof p.event === "object") {
+				const ev = p.event as A2ATaskStatusUpdateEvent;
+				if (typeof ev.taskId === "string" && ev.status) {
+					const existing = (this.liveShareA2ATasks.get(id) ?? []).find((t) => t.id === ev.taskId);
+					this.upsertLiveShareA2ATask(id, {
+						id: ev.taskId,
+						contextId: ev.contextId || existing?.contextId || "",
+						status: ev.status,
+						...(existing?.artifacts ? { artifacts: existing.artifacts } : {}),
+						...(existing?.history ? { history: existing.history } : {}),
+						...(existing?.metadata || ev.metadata ? { metadata: { ...existing?.metadata, ...ev.metadata } } : {}),
+					});
+				}
+				return;
+			}
+			if (p.kind === "a2a_artifact" && p.event && typeof p.event === "object") {
+				const ev = p.event as A2ATaskArtifactUpdateEvent;
+				if (typeof ev.taskId === "string" && ev.artifact) {
+					const existing = (this.liveShareA2ATasks.get(id) ?? []).find((t) => t.id === ev.taskId);
+					const prevArtifacts = existing?.artifacts ? [...existing.artifacts] : [];
+					const aIdx = prevArtifacts.findIndex((a) => a.artifactId === ev.artifact.artifactId);
+					if (aIdx >= 0) {
+						const prev = prevArtifacts[aIdx];
+						prevArtifacts[aIdx] = ev.append ? { ...prev, parts: [...prev.parts, ...ev.artifact.parts] } : ev.artifact;
+					} else {
+						prevArtifacts.push(ev.artifact);
+					}
+					this.upsertLiveShareA2ATask(id, {
+						id: ev.taskId,
+						contextId: ev.contextId || existing?.contextId || "",
+						status: existing?.status ?? { state: "TASK_STATE_WORKING", timestamp: new Date().toISOString() },
+						artifacts: prevArtifacts,
+						...(existing?.history ? { history: existing.history } : {}),
+						...(existing?.metadata || ev.metadata ? { metadata: { ...existing?.metadata, ...ev.metadata } } : {}),
+					});
+				}
 				return;
 			}
 			if (p.event && typeof p.event === "object") {

@@ -14,6 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+	type A2AAgentCard,
+	type A2ABundleResponse,
 	type A2ACardResponse,
 	type A2ASendRequest,
 	type A2ASendResponse,
@@ -177,6 +179,7 @@ export class RemoteShareManager {
 	private shares = new Map<string, RemoteShareRecord>();
 	private live = new Map<string, PeerChannel>();
 	private connecting = new Map<string, Promise<PeerChannel>>();
+	private a2aCardCache = new Map<string, { cards: A2AAgentCard[]; refreshedAt: number }>();
 	private mediaCache = new Map<string, { mime: string; bytes: Buffer }>();
 	private mediaCacheBytes = 0;
 	private mediaInFlight = new Map<string, Promise<{ mime: string; bytes: Buffer }>>();
@@ -1183,6 +1186,12 @@ export class RemoteShareManager {
 		}
 	}
 
+	/** Return cached A2A v1.0 AgentCards last fetched for a shared room, if any. */
+	cachedA2ACards(id: string): { cards: A2AAgentCard[]; refreshedAt: number } | undefined {
+		const hit = this.a2aCardCache.get(id);
+		return hit ? { cards: [...hit.cards], refreshedAt: hit.refreshedAt } : undefined;
+	}
+
 	/** Discover A2A v1.0 AgentCards of opt-in host agents in a shared room over WebRTC PeerChannel. */
 	async a2aCards(id: string, agent?: string, signal?: AbortSignal): Promise<A2ACardResponse> {
 		const rec = this.shares.get(id);
@@ -1190,6 +1199,22 @@ export class RemoteShareManager {
 		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
 		const channel = await this.ensureChannel(rec);
 		const res = await channel.call<A2ACardResponse>("a2a.card", agent ? { agent } : {}, signal);
+		const now = this.now();
+		rec.lastSeenAt = now;
+		if (!agent && Array.isArray(res?.cards)) {
+			this.a2aCardCache.set(id, { cards: res.cards, refreshedAt: now });
+		}
+		this.save();
+		return res;
+	}
+
+	/** Fetch an exportable Agent Plugins 1.1.0 zip bundle (`a2a.bundle`) for a host agent in a shared room. */
+	async a2aBundle(id: string, agent?: string, signal?: AbortSignal): Promise<A2ABundleResponse> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<A2ABundleResponse>("a2a.bundle", agent ? { agent } : {}, signal);
 		rec.lastSeenAt = this.now();
 		this.save();
 		return res;
@@ -1248,6 +1273,7 @@ export class RemoteShareManager {
 		const rec = this.shares.get(id);
 		if (!rec) return false;
 		this.shares.delete(id);
+		this.a2aCardCache.delete(id);
 		this.clearMediaCache(id);
 		const ch = this.live.get(id);
 		if (ch) {
