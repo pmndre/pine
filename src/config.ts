@@ -535,10 +535,13 @@ export interface A2AConfig {
 	exportable?: boolean;
 }
 
+export type CatalogFormat = "marketplace" | "ard";
+
 export interface CatalogSourceConfig {
 	id: string;
 	name: string;
 	source: string;
+	format?: CatalogFormat;
 	builtin?: boolean;
 	enabled: boolean;
 }
@@ -1125,11 +1128,16 @@ const loadCatalogs = (raw: unknown, problems: string[]): CatalogSourceConfig[] =
 			problems.push(`pine.json: catalogs.${id}.builtin must be true or false`);
 			continue;
 		}
+		if (obj.format !== undefined && obj.format !== "marketplace" && obj.format !== "ard") {
+			problems.push(`pine.json: catalogs.${id}.format must be "marketplace" or "ard"`);
+			continue;
+		}
 		seen.add(id);
 		out.push({
 			id,
 			name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : id,
 			source,
+			...(obj.format === "marketplace" || obj.format === "ard" ? { format: obj.format } : {}),
 			...(obj.builtin === true ? { builtin: true } : {}),
 			enabled: obj.enabled !== false,
 		});

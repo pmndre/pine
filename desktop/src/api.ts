@@ -648,13 +648,20 @@ export type CatalogBundleKind = "agent" | "plugin";
 
 export type CatalogAuthor = string | { name?: string; email?: string; url?: string };
 
+export type CatalogFormat = "marketplace" | "ard";
+
 export interface CatalogPluginEntry {
 	name: string;
 	description?: string;
 	version?: string;
 	source: string;
-	sourceType: "local" | "git";
+	sourceType: "local" | "git" | "ard";
 	kind: CatalogBundleKind;
+	mediaType?: string;
+	identifier?: string;
+	capabilities?: string[];
+	representativeQueries?: string[];
+	installable?: boolean;
 	tags?: string[];
 	author?: CatalogAuthor;
 	skills: string[];
@@ -827,6 +834,7 @@ export interface CatalogView {
 	id: string;
 	name: string;
 	source: string;
+	format?: CatalogFormat;
 	builtin?: boolean;
 	enabled: boolean;
 	manifestPath?: string;
