@@ -419,6 +419,23 @@ test("Control API /catalogs CRUD + refresh + install (agent & attach) and CLI pi
 	assert.equal(attached.result.agentId, "main");
 	assert.deepEqual(attached.result.skills, ["quick-note"]);
 
+	// POST /catalogs/:id/enabled and POST /catalogs/:id/remove aliases (used by GET/POST-only desktop/web/mobile bridges).
+	const postDisableRes = await fetch(`${base}/catalogs/team/enabled`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({ enabled: false }),
+	});
+	assert.equal(postDisableRes.status, 200);
+	assert.equal(((await postDisableRes.json()) as { catalog: any }).catalog.enabled, false);
+
+	const postRemoveRes = await fetch(`${base}/catalogs/team/remove`, {
+		method: "POST",
+		headers,
+		body: "{}",
+	});
+	assert.equal(postRemoveRes.status, 200);
+	assert.deepEqual(await postRemoveRes.json(), { removed: true, id: "team" });
+
 	// CLI smoke test (offline against a fresh temp home).
 	const cliHome = makePineHome(t);
 	const runCli = (args: string[]) =>

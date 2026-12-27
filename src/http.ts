@@ -1136,6 +1136,23 @@ export class HttpServer {
 					throw new HttpError(400, errText(e));
 				}
 			}
+			if (parts[0] === "catalogs" && parts[2] === "enabled" && parts.length === 3) {
+				if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled (boolean) required");
+				try {
+					return send(200, { catalog: setCatalogEnabled(this.cfg, parts[1], body.enabled) });
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "remove" && parts.length === 3) {
+				try {
+					return send(200, removeCatalog(this.cfg, parts[1]));
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
 			if (parts[0] === "catalogs" && parts[2] === "refresh" && parts.length === 3) {
 				try {
 					return send(200, { catalog: await refreshCatalog(this.cfg, parts[1]) });
