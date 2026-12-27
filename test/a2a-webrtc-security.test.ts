@@ -8,14 +8,19 @@ import { describe, it } from "node:test";
 import {
 	type A2ATaskArtifactUpdateEvent,
 	type A2ATaskStatusUpdateEvent,
+	cardSupportsRoomChat,
 	DEFAULT_A2A_SEND_RATE,
+	extractA2ATaskText,
 	MAX_A2A_PAYLOAD_BYTES,
+	parseA2ARoomChatMetadata,
+	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	redactSecrets,
 } from "../src/a2a-webrtc.ts";
 import { isA2ASession } from "../src/agents.ts";
 import { ConfigError, loadConfig } from "../src/config.ts";
 import { parseLiveShareLink } from "../src/live-links.ts";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
+import { MAX_SHARE_MESSAGE_BYTES } from "../src/shares.ts";
 import type { Task } from "../src/types.ts";
 import { harness, mockMsg } from "./support/harness.ts";
 
@@ -128,6 +133,51 @@ describe("A2A v1.0 over WebRTC security invariants (pure)", () => {
 		assert.equal(isA2ASession("share-abc123~u"), false);
 		assert.equal(isA2ASession("main~u"), false);
 		assert.equal(redactSecrets("token=SUPER_SECRET_KEY_999 ok", ["SUPER_SECRET_KEY_999"]), "token=[redacted] ok");
+	});
+
+	it("validates room-chat/v1 extension metadata, capability matching, and task text extraction", () => {
+		assert.equal(parseA2ARoomChatMetadata({}), undefined);
+		assert.equal(parseA2ARoomChatMetadata({ metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: false } }), undefined);
+		assert.equal(parseA2ARoomChatMetadata({ metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: ["bad"] } }), undefined);
+		assert.deepEqual(parseA2ARoomChatMetadata({ metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: true } }), {});
+		assert.deepEqual(
+			parseA2ARoomChatMetadata({
+				metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: { guestName: "  Alice\u0000\u001f  " } },
+			}),
+			{ guestName: "Alice" },
+		);
+		const longName = parseA2ARoomChatMetadata({
+			metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: { guestName: "x".repeat(200) } },
+		});
+		assert.equal(longName?.guestName?.length, 80);
+
+		const cardBase = {
+			name: "alpha",
+			description: "test",
+			version: "1.0.0",
+			supportedInterfaces: [],
+			capabilities: { streaming: true, pushNotifications: false },
+			defaultInputModes: ["text/plain"],
+			defaultOutputModes: ["text/plain"],
+			skills: [],
+		};
+		assert.equal(cardSupportsRoomChat(cardBase), false);
+		assert.equal(
+			cardSupportsRoomChat({
+				...cardBase,
+				capabilities: { ...cardBase.capabilities, extensions: [{ uri: PINE_A2A_ROOM_CHAT_EXTENSION_URI }] },
+			}),
+			true,
+		);
+		assert.equal(
+			extractA2ATaskText({
+				id: "t1",
+				contextId: "c1",
+				status: { state: "TASK_STATE_COMPLETED", timestamp: "2026-01-01T00:00:00Z" },
+				artifacts: [{ artifactId: "a1", parts: [{ text: "hello" }, { data: { ok: true } }] }],
+			}),
+			"hello",
+		);
 	});
 
 	it("parses a2a.tools with zero-tool default and rejects invalid or unknown tool entries", () => {
@@ -597,6 +647,94 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 				);
 			} finally {
 				guestRate.channel.close();
+			}
+			// 11. Unified room-chat/v1 `a2a.send` enforces room message size cap, rejects returnImmediately,
+			// posts to the room transcript, and `share.ask` routes opt-in A2A agents through A2A while keeping
+			// non-A2A room agents on legacy `askGuestAgent`.
+			const guestRoom = await connectGuest(h, "alpha", "room-unify", "chat", "guest-unify");
+			try {
+				await assert.rejects(
+					() =>
+						guestRoom.channel.call("a2a.send", {
+							agent: "alpha",
+							message: { messageId: "rc-async", role: "ROLE_USER", parts: [{ text: "hi" }] },
+							configuration: { returnImmediately: true },
+							metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: { guestName: "UnifyGuest" } },
+						}),
+					(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+				);
+				await assert.rejects(
+					() =>
+						guestRoom.channel.call("a2a.send", {
+							agent: "alpha",
+							message: {
+								messageId: "rc-big",
+								role: "ROLE_USER",
+								parts: [{ text: "x".repeat(MAX_SHARE_MESSAGE_BYTES + 64) }],
+							},
+							metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: { guestName: "UnifyGuest" } },
+						}),
+					(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+				);
+				const unified = (await guestRoom.channel.call("a2a.send", {
+					agent: "alpha",
+					message: {
+						messageId: "rc-ok",
+						role: "ROLE_USER",
+						parts: [{ text: mockMsg([{ text: "unified-room-answer" }], "room unify") }],
+					},
+					metadata: { [PINE_A2A_ROOM_CHAT_EXTENSION_URI]: { guestName: "UnifyGuest" } },
+				})) as { task: { status: { state: string }; metadata?: { roomTaskId?: number; room?: boolean } } };
+				assert.equal(unified.task.status.state, "TASK_STATE_COMPLETED");
+				assert.equal(unified.task.metadata?.room, true);
+				assert.equal(typeof unified.task.metadata?.roomTaskId, "number");
+				const roomSnap = (await guestRoom.channel.call("share.snapshot", {})) as {
+					turns: Array<{ answer?: string; entries?: Array<{ text?: string }> }>;
+				};
+				assert.ok(
+					roomSnap.turns.some(
+						(t) =>
+							t.answer?.includes("unified-room-answer") ||
+							t.entries?.some((e) => e.text?.includes("unified-room-answer")),
+					),
+					"unified room-chat/v1 a2a.send must post the reply into the shared room transcript",
+				);
+			} finally {
+				guestRoom.channel.close();
+			}
+
+			// Legacy `share.ask` wire call targeting an A2A-enabled host agent routes through A2AWebRTCHost.
+			const guestLegacyA2A = await connectGuest(h, "alpha", "room-unify-legacy", "chat", "guest-legacy-a2a");
+			try {
+				const legacyAskOnA2A = (await guestLegacyA2A.channel.call("share.ask", {
+					agent: "alpha",
+					text: mockMsg([{ text: "legacy-wire-via-a2a" }], "legacy ask"),
+				})) as { ok: boolean; answer: string; a2aTask?: { status: { state: string } } };
+				assert.equal(legacyAskOnA2A.ok, true);
+				assert.equal(legacyAskOnA2A.answer, "legacy-wire-via-a2a");
+				assert.equal(legacyAskOnA2A.a2aTask?.status.state, "TASK_STATE_COMPLETED");
+			} finally {
+				guestLegacyA2A.channel.close();
+			}
+
+			// Non-A2A room agent (`private_agent`) still answers via `share.ask` legacy fallback (100% backward compatible).
+			const privLegacy = await connectGuest(h, "private_agent", "room-priv-legacy", "chat", "guest-priv-legacy");
+			try {
+				const privAsk = (await privLegacy.channel.call("share.ask", {
+					agent: "private_agent",
+					text: "hello non-a2a room agent",
+				})) as { ok: boolean; answer: string; a2aTask?: unknown };
+				assert.equal(privAsk.ok, true);
+				assert.ok(privAsk.answer.length > 0);
+				assert.equal(privAsk.a2aTask, undefined);
+				const privTasks = h.pine.tasks.list({ agent: "private_agent" });
+				assert.equal(
+					privTasks.some((t) => isA2ASession(t.session)),
+					false,
+					"non-A2A room agent must never execute in an a2a-*~u session",
+				);
+			} finally {
+				privLegacy.channel.close();
 			}
 		} finally {
 			guestA.channel.close();
