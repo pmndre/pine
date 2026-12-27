@@ -3,7 +3,7 @@ import { EventRow } from "./event-row.tsx";
 
 const meta = {
 	component: EventRow,
-	decorators: [(Story) => <div className="mx-auto max-w-xl p-7"><Story /></div>],
+	decorators: [(Story) => <div className="mx-auto max-w-[calc(100vw-2rem)] py-7 sm:max-w-xl sm:px-7"><Story /></div>],
 } satisfies Meta<typeof EventRow>;
 export default meta;
 
@@ -53,6 +53,26 @@ export const PineNote: Story = {
 	args: {
 		label: "terminal: ended",
 		body: "Command: gh secret set TOKEN\nHow it went: it finished without an error after 2 s (exit code 0).\nThe last lines:\n| ✓ Set Actions secret TOKEN",
+		pine: true,
+	},
+};
+
+/** Quiet pine notice emitted when a live share link is created for the chat. */
+export const ChatShared: Story = {
+	args: {
+		label: "share: chat shared",
+		body: "Can chat",
+		meta: ["single-use", "24h"],
+		pine: true,
+	},
+};
+
+/** Quiet pine notice emitted when a peer joins a shared chat. */
+export const PeerJoined: Story = {
+	args: {
+		label: "share: peer joined",
+		body: "Chrome on Mac",
+		meta: ["can chat"],
 		pine: true,
 	},
 };

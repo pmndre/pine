@@ -3,10 +3,12 @@ import { expect, waitFor } from "storybook/test";
 import { LightboxGalleryProvider } from "@/components/image-lightbox";
 import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "@/components/message-scroll-area";
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
-import type { Approval } from "./api.ts";
+import type { Approval, TranscriptEntry } from "./api.ts";
 import { Composer } from "./Composer.tsx";
-import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, Welcome } from "./Conversation.tsx";
+import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, TaskFooter, Welcome } from "./Conversation.tsx";
 import { type Item, store, Tab } from "./model.ts";
+import { resolveSilentEventGroups } from "./silent-event-groups.ts";
+import { transcriptItems } from "./work-runs.ts";
 
 // A conversation as the app draws it: each item is a Row, the way the transcript lists them.
 // The items are made by hand, as the model would make them from what the daemon says.
@@ -15,11 +17,12 @@ type Made = Item extends infer I ? (I extends Item ? Omit<I, "id" | "v"> : never
 function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at work in the conversation. */ running?: number[]; /** The conversation's turns, the latest last. */ turns?: number[]; /** The turn whose questions' card the owner folded away. */ folded?: number }) {
 	const tab = new Tab("chat", "main", "main");
 	for (const id of running ?? []) tab.running.add(id);
-	for (const id of turns ?? []) tab.roots.add(id);
+	for (const id of turns ?? []) (tab.roots.add(id), tab.ownerTurns.add(id));
 	tab.folded = folded;
 	for (const item of items) tab.add(item as never);
 	const openQTask = store.openQuestions(tab)?.task;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
+	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
 	return (
 		<div className="flex h-160 w-full max-w-160 flex-col">
 			<MessageScrollerProvider defaultScrollPosition="start">
@@ -28,11 +31,12 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 					<MessageScrollViewport>
 						<MessageScrollContent className="gap-3.5">
 							{tab.items.map((item, i) => {
-								if (absorbedInto.has(i)) return null;
+								if (absorbedInto.has(i) || silentEvents.absorbedInto.has(i)) return null;
 								const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
+								const silentGroup = item.t === "event" ? silentEvents.groups.get(item.id) : undefined;
 								return (
 									<MessageScrollerItem key={item.id} messageId={String(item.id)}>
-										<Row item={item} v={item.v} tab={tab} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} />
+										<Row item={item} v={item.v} tab={tab} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} silentGroup={silentGroup} silentGroupSig={silentGroup?.sig} />
 									</MessageScrollerItem>
 								);
 							})}
@@ -58,7 +62,7 @@ const conversation: Made[] = [
 		parts: [
 			{ p: "thought", text: "The owner wants the notes. I read the file first.", done: true, ms: 1200, startedAt: now },
 			{ p: "tool", key: "1", tool: "read", subject: "notes.md", status: "ok", ms: 40, depth: 0 },
-			{ p: "words", text: "Let me look at the notes first." },
+			{ p: "words", text: "Let me look at `notes.md` first and check **open items**." },
 			{ p: "tool", key: "2", tool: "bash", subject: "grep -n TODO notes.md", status: "fail", ms: 90, depth: 0, preview: "grep: notes.md: No such file or directory" },
 			{ p: "child", task: 12, agent: "scout", kind: "subagent", label: "look it up", status: "done", how: "answered (1.4s, 3 tool calls)", tools: 3, depth: 1 },
 		],
@@ -83,6 +87,44 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Conversation: Story = { args: { items: conversation } };
+
+/** Progress stays readable between folded groups of calls, including after the turn finishes. */
+export const ProgressUpdates: Story = {
+	args: {
+		items: [
+			{ t: "user", text: "Fix the export so it respects the date filter.", task: 1, at: now },
+			{
+				t: "work", done: true, startedAt: now, ms: 27400,
+				parts: [
+					{ p: "tool", key: "1", tool: "read", subject: "export.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "2", tool: "read", subject: "filters.ts", status: "ok", depth: 0 },
+					{ p: "words", text: "The table filters rows by date, but the CSV uses every row. I’ll make both use the same filter." },
+					{ p: "tool", key: "3", tool: "edit", subject: "export.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "4", tool: "bash", subject: "npm test -- export", status: "ok", depth: 0 },
+					{ p: "words", text: "The CSV now matches the **12 rows** in the table. I’ll check what happens when the date range is empty." },
+					{ p: "tool", key: "5", tool: "edit", subject: "export.test.ts", status: "ok", depth: 0 },
+					{ p: "tool", key: "6", tool: "bash", subject: "npm test", status: "ok", depth: 0 },
+				],
+			},
+			{ t: "answer", task: 1, agent: "main", live: false, at: now, text: "Fixed the export. Both tests passed, including the empty date range." },
+		],
+	},
+};
+
+/** Long commands share a row with their duration. Open the failed call to read its output. */
+export const ToolCalls: Story = {
+	args: {
+		items: [{
+			t: "work", done: true, open: true, startedAt: now, ms: 13200,
+			parts: [
+				{ p: "thought", text: "Check which files changed before running the desktop build.", done: true, ms: 7300, speed: "↑ 48 t/s", startedAt: now },
+				{ p: "tool", key: "1", tool: "bash", subject: "git diff --check; git diff --stat origin/next -- desktop/src/Conversation.tsx desktop/src/Conversation.stories.tsx desktop/DESIGN.md", status: "ok", ms: 136, depth: 0 },
+				{ p: "tool", key: "2", tool: "read", subject: "desktop/build/logs/preview/desktop-web-mobile/compilation/renderer/last-build.log", status: "fail", ms: 27, depth: 1, preview: "The working directory has no build log yet." },
+				{ p: "child", task: 12, agent: "scout", kind: "subagent", label: "Compare the desktop, web and mobile build logs and report which package failed to compile.", status: "done", how: "answered (1.4s, 3 tool calls)", tools: 3, depth: 1 },
+			],
+		}],
+	},
+};
 
 /** What the agent asks: an approval open, then an approval and a sign-in's choice as they were answered. */
 export const Ask: Story = { args: { items: asks } };
@@ -226,6 +268,15 @@ const compaction: Made[] = [
 ];
 export const Compaction: Story = { args: { items: compaction } };
 
+/** Ephemeral `/btw` side questions: settled, streaming, and error states alongside an active goal. */
+const sideQuestion: Made[] = [
+	{ t: "goal", goal: { agent: "main", session: "main", objective: "Run the full test suite and fix all regressions", status: "active", round: 3, until: 20, note: "not met yet: round 3 of 20 starts" }, full: true },
+	{ t: "btw", btwId: "btw-1", question: "What is it waiting on right now?", text: "It is running `npm test` in round 3 (started 42s ago). Rounds 1–2 fixed the two parser failures in `src/btw.ts`.", live: false, at: now },
+	{ t: "btw", btwId: "btw-2", question: "Which files has it touched so far?", text: "", live: true, at: now },
+	{ t: "btw", btwId: "btw-3", question: "Check remote prod logs", text: "", live: false, error: "Cancelled.", at: now },
+];
+export const SideQuestion: Story = { args: { items: sideQuestion } };
+
 // A picture of 480 by 320, drawn here: the page loads nothing from the web.
 const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><rect width="480" height="320" fill="#5de4c7"/><circle cx="240" cy="160" r="90" fill="#1b1e28"/></svg>')}`;
 
@@ -257,7 +308,7 @@ export const OwnerPicture: Story = { args: { items: ownerPicture } };
 export const PictureLarger: Story = {
 	args: { items: picture },
 	tags: ["!autodocs"],
-	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: "okapi.svg" })),
+	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: "Enlarge okapi.svg" })),
 };
 
 const quoted: Made[] = [
@@ -287,6 +338,16 @@ const quoted: Made[] = [
 
 /** Quotes sent with a message stay badges at the top of its bubble: a click goes back to where they were taken from. */
 export const Quoted: Story = { args: { items: quoted } };
+
+export const SentReferences: Story = {
+	args: {
+		items: [{
+			t: "user", task: 1, at: now, text: "Compare the platform counts.",
+			references: ["Northbound service on weekdays", "Southbound service on weekdays", "Archived platform readings"].map((title, i) => ({ agent: "main", session: `archive-${i}`, title })),
+			quotes: [{ text: "The gate counter missed the 08:10 train.", reply: "Check the date." }],
+		}],
+	},
+};
 
 /** A conversation that has not loaded yet: its shape, from stock Skeleton blocks. */
 export const ConversationSkeleton: Story = { args: { items: [] }, render: () => <ConversationSkeletonView /> };
@@ -447,5 +508,165 @@ export const StatusLineResponsive: Story = {
 				await expect(workingContent.scrollWidth).toBeGreaterThan(workingContent.clientWidth);
 			}
 		}
+	},
+};
+
+const TASK_FOOTER_WIDTHS = [768, 520, 408, 328] as const;
+
+function TaskFooterAtWidths() {
+	const runningTab = new Tab("task", "cad", "_t4521");
+	runningTab.task = 4521;
+	runningTab.model = "anthropic/claude-opus-4-6";
+	runningTab.reasoning = "high";
+	runningTab.running.add(4521);
+	runningTab.thinking = true;
+	runningTab.startedAt = Date.now() - 77_000;
+	runningTab.toolCalls = 3;
+	runningTab.tokens = { input: 31_700, output: 1_800, cached: 112_300, reasoning: 900 };
+	runningTab.speed = { read: 56, write: 75 };
+
+	const doneTab = new Tab("task", "cad", "_t4522");
+	doneTab.task = 4522;
+	doneTab.model = "openrouter/anthropic/claude-sonnet-4-5-20250929-extended";
+	doneTab.reasoning = "medium";
+
+	return (
+		<div className="flex flex-col gap-6">
+			{TASK_FOOTER_WIDTHS.map((w) => (
+				<div key={w} className="max-w-full overflow-x-auto">
+					<div data-task-footer-width={w} style={{ width: w }} className="flex flex-col gap-3">
+						<span className="font-mono text-xs text-muted-foreground">{w}px</span>
+						<TaskFooter tab={runningTab} />
+						<TaskFooter tab={doneTab} />
+					</div>
+				</div>
+			))}
+		</div>
+	);
+}
+
+/** Read-only task tab footer across widths: shows model and reasoning both while running (beside Stop) and once finished. */
+export const TaskFooterResponsive: Story = {
+	args: { items: [] },
+	render: () => <TaskFooterAtWidths />,
+	play: async () => {
+		for (const w of TASK_FOOTER_WIDTHS) {
+			const wrap = await waitFor(() => document.querySelector<HTMLElement>(`[data-task-footer-width="${w}"]`)!);
+			const footers = [...wrap.querySelectorAll<HTMLElement>('[data-slot="task-footer"]')];
+			await expect(footers.length).toBe(2);
+			for (const footer of footers) {
+				const fbox = footer.getBoundingClientRect();
+				const fact = footer.querySelector<HTMLElement>('[data-slot="task-model"]')!;
+				await expect(fact).toBeTruthy();
+				const mbox = fact.getBoundingClientRect();
+				await expect(mbox.right).toBeLessThanOrEqual(fbox.right + 0.5);
+				await expect(fact.textContent).toContain(fact.dataset.reasoning!);
+			}
+		}
+	},
+};
+
+const watchBase = Date.parse("2026-12-21T15:45:02+01:00");
+const watchPrompt = 'Check if pine-social conversation "smxxdpb8m" has finished its mm-render and report the final MP4.';
+const ciPrompt = "Check GitHub CI status on PR #653 and report if green or failed.";
+
+/**
+ * Consecutive identical silent (`NO_REPLY`) event runs fold into one Trace row (`6 runs · schedule: ...`),
+ * break out naturally when a later tick produces an answer, and keep a trailing running tick attached live.
+ */
+export const SilentEventRuns: Story = {
+	args: {
+		running: [204],
+		items: [
+			{ t: "user", text: "Keep watching smxxdpb8m and tell me when the render is ready.", task: 100, at: watchBase - 60_000 },
+			...[0, 1, 2, 3, 4, 5].flatMap<Made>((n) => [
+				{ t: "event", task: 101 + n, label: "schedule: watch-smxxdpb8m", body: watchPrompt, at: watchBase + n * 5 * 60_000 },
+				{
+					t: "work",
+					done: true,
+					startedAt: watchBase + n * 5 * 60_000,
+					ms: 9 + n,
+					parts: [{ p: "tool", key: `w${n}`, tool: "read_conversation", subject: "pine-social", status: "ok", ms: 8 + (n % 4), depth: 0 }],
+				},
+			]),
+			{ t: "event", task: 107, label: "schedule: watch-smxxdpb8m", body: watchPrompt, at: watchBase + 30 * 60_000 },
+			{
+				t: "work",
+				done: true,
+				startedAt: watchBase + 30 * 60_000,
+				ms: 19,
+				parts: [
+					{ p: "tool", key: "w6", tool: "read_conversation", subject: "pine-social", status: "ok", ms: 11, depth: 0 },
+					{ p: "tool", key: "w7", tool: "remove_schedule", subject: "watch-smxxdpb8m", status: "ok", ms: 6, depth: 0 },
+				],
+			},
+			{ t: "answer", task: 107, agent: "pine-social", live: false, at: watchBase + 30 * 60_000 + 1200, text: "Render finished (`reel-pr-652.mp4`, 14 s). Removed `watch-smxxdpb8m`." },
+			...[0, 1, 2].flatMap<Made>((n) => [
+				{ t: "event", task: 201 + n, label: "schedule: watch-ci-pr-653", body: ciPrompt, at: watchBase + (33 + n * 5) * 60_000 },
+				{
+					t: "work",
+					done: true,
+					startedAt: watchBase + (33 + n * 5) * 60_000,
+					ms: 390,
+					parts: [{ p: "tool", key: `c${n}`, tool: "bash", subject: "gh pr checks 653 --json name,state", status: "ok", ms: 380 + n * 10, depth: 0 }],
+				},
+			]),
+			{ t: "event", task: 204, label: "schedule: watch-ci-pr-653", body: ciPrompt, at: watchBase + 48 * 60_000 },
+			{
+				t: "work",
+				done: false,
+				startedAt: watchBase + 48 * 60_000,
+				parts: [{ p: "tool", key: "c3", tool: "bash", subject: "gh pr checks 653 --json name,state", status: "run", depth: 0 }],
+			},
+		],
+	},
+};
+
+const subagentEntries: TranscriptEntry[] = [
+	{ kind: "user", text: "Check chat-titles tests, run tsc and unit tests, and report results." },
+	{ kind: "thinking", text: "Let me inspect git status, read TESTS.md, and locate all TitleSuggestion references." },
+	{ kind: "tool", tool: "bash", subject: "git status && git fetch origin next", ok: true, ms: 811, result: "On branch refactor/auto-titles\nnothing to commit, working tree clean" },
+	{ kind: "tool", tool: "grep", subject: "TitleSuggestion", ok: true, ms: 1100, result: "desktop/src/TitleSuggestionToast.tsx:14" },
+	{ kind: "tool", tool: "read", subject: "TESTS.md", ok: true, ms: 4, result: "# Tests\nDefault to zero new tests." },
+	{ kind: "thinking", text: "Now run the typecheck and unit suite." },
+	{ kind: "tool", tool: "bash", subject: "cd desktop && npm run check && npm run test:unit", ok: true, ms: 3420, result: "ok 184/184" },
+	{ kind: "text", text: "All checks are green (184/184 unit tests passed)." },
+];
+
+/** Sub-agent / ephemeral task transcripts group thoughts and tool calls into the same Work rail as normal chats, collapsed when finished. */
+export const TaskTranscript: Story = {
+	args: {
+		items: [
+			{ t: "note", tone: "muted", text: "sub-agent of dev · task #912 · done" },
+			...transcriptItems(subagentEntries, { taskId: 912, agent: "dev", live: false, startedAt: now - 12_000, finishedAt: now, ms: 12_000 }),
+			{ t: "divider", text: "done · 12.0 s" },
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const work = await waitFor(() => canvasElement.querySelector<HTMLElement>('[data-item="work"]')!);
+		await expect(work.getAttribute("data-tools")).toBe("4");
+		await expect(work.getAttribute("data-open")).toBeNull();
+		const trigger = work.querySelector<HTMLButtonElement>('[data-slot="trace-collapsible-trigger"]')!;
+		trigger.click();
+		await waitFor(() => expect(work.getAttribute("data-open")).toBe("true"));
+		await expect(work.querySelectorAll('[data-part="tool"]')).toHaveLength(4);
+		await expect(work.querySelectorAll('[data-part="thought"]')).toHaveLength(2);
+	},
+};
+
+/** Running sub-agent task transcript shows the live grouped Work rail before finishing. */
+export const TaskTranscriptRunning: Story = {
+	args: {
+		running: [913],
+		items: [
+			{ t: "note", tone: "muted", text: "sub-agent of dev · task #913 · running" },
+			...transcriptItems(subagentEntries.slice(0, -1), { taskId: 913, agent: "dev", live: true, startedAt: now - 8_000 }),
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const work = await waitFor(() => canvasElement.querySelector<HTMLElement>('[data-item="work"]')!);
+		await expect(work.getAttribute("data-tools")).toBe("4");
+		await expect(work.textContent).toContain("4 tool calls so far");
+		await expect(work.querySelectorAll('[data-part="tool"]')).toHaveLength(4);
 	},
 };

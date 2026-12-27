@@ -4,6 +4,7 @@ import { AttachmentGroup } from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Message, MessageContent } from "@/components/ui/message";
+import { store } from "@/model";
 import {
 	ImageLightboxAttachment,
 	ImageLightboxTrigger,
@@ -31,6 +32,8 @@ const meta = {
 		alt: "Changes panel — 3 states",
 		imageClassName: "block max-h-80 max-w-full cursor-zoom-in rounded-md border",
 		draggable: false,
+		onShare: async () => {},
+		onShareMany: async () => {},
 		onAttach: async () => {},
 	},
 	parameters: { layout: "padded" },
@@ -57,9 +60,17 @@ export const Small: Story = {
 	},
 };
 
+/** Inline error fallback when an image fails to load, with Retry button instead of a broken image icon. */
+export const BrokenImage: Story = {
+	render: (args) => {
+		store.connected = true;
+		return <ImageLightboxTrigger {...args} src="data:image/png;base64,not-a-valid-image" alt="missing-frame.png" />;
+	},
+};
+
 /** Vertical Attachment card trigger (as used on owner messages) that opens the full lightbox dialog. */
 export const AsAttachment: Story = {
-	render: (args) => <ImageLightboxAttachment src={args.src} alt={args.alt} onAttach={args.onAttach} />,
+	render: (args) => <ImageLightboxAttachment src={args.src} alt={args.alt} onShare={args.onShare} onAttach={args.onAttach} />,
 };
 
 const SLIDESHOW_ITEMS: LightboxSlideEntry[] = [
@@ -84,8 +95,31 @@ export const Slideshow: Story = {
 					onOpenChange={setOpen}
 					slides={SLIDESHOW_ITEMS}
 					initialIndex={1}
+					onShare={args.onShare}
+					onShareMany={args.onShareMany}
 					onAttach={args.onAttach}
 				/>
+			</>
+		);
+	},
+};
+
+const shifts: LightboxSlideEntry[] = Array.from({ length: 12 }, (_, i) => ({
+	key: `platform-${i}`,
+	groupId: i < 6 ? "morning" : "evening",
+	src: svgDataUrl(960, 640, i < 6 ? "First shift" : "Last shift"),
+	alt: `platform-${i + 1}.png`,
+}));
+
+/** Each group has six identical images. Cross the boundary with an arrow key, then Tab out. The frame should still identify the current image. */
+export const LongFilmstrip: Story = {
+	tags: ["!autodocs"],
+	render: (args) => {
+		const [open, setOpen] = useState(true);
+		return (
+			<>
+				<Button variant="outline" size="sm" onClick={() => setOpen(true)}>Open slideshow</Button>
+				<LightboxDialog open={open} onOpenChange={setOpen} slides={shifts} initialIndex={5} onShare={args.onShare} onShareMany={args.onShareMany} onAttach={args.onAttach} />
 			</>
 		);
 	},
@@ -104,11 +138,15 @@ export const ConversationGallery: Story = {
 								<ImageLightboxAttachment
 									src={svgDataUrl(1200, 800, "Landing cover", 2, "#38bdf8", "#0f172a")}
 									alt="cover-v1.png"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 								<ImageLightboxAttachment
 									src={svgDataUrl(1600, 960, "Hero dark variant", 3, "#5de4c7", "#111827")}
 									alt="hero-dark.png"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 							</AttachmentGroup>
@@ -134,12 +172,16 @@ export const ConversationGallery: Story = {
 										src={svgDataUrl(900, 1400, "Mobile flow v2", 1, "#f59e0b", "#1c1917")}
 										alt="mobile-flow-v2.png"
 										imageClassName="block max-h-60 w-full rounded-md border object-cover"
+										onShare={args.onShare}
+										onShareMany={args.onShareMany}
 										onAttach={args.onAttach}
 									/>
 									<ImageLightboxTrigger
 										src={svgDataUrl(1600, 1000, "Desktop grid refined", 3, "#a78bfa", "#1e1b4b")}
 										alt="desktop-grid.png"
 										imageClassName="block max-h-60 w-full rounded-md border object-cover"
+										onShare={args.onShare}
+										onShareMany={args.onShareMany}
 										onAttach={args.onAttach}
 									/>
 								</div>
@@ -155,11 +197,15 @@ export const ConversationGallery: Story = {
 								<ImageLightboxAttachment
 									src={svgDataUrl(1400, 900, "Header spacing notes", 2, "#f472b6", "#1f1224")}
 									alt="spacing-ref.png"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 								<ImageLightboxAttachment
 									src="data:image/png;base64,not-a-valid-image"
 									alt="broken-export.png"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 							</AttachmentGroup>
@@ -182,6 +228,8 @@ export const ConversationGallery: Story = {
 									src={svgDataUrl(1800, 1000, "Final approved layout", 3, "#34d399", "#06201a")}
 									alt="final-layout.png"
 									imageClassName="block max-h-72 max-w-full rounded-md border object-cover"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 							</div>
@@ -191,4 +239,27 @@ export const ConversationGallery: Story = {
 			</div>
 		</LightboxGalleryProvider>
 	),
+};
+
+/** Composer attachment preview: no Attach button while clean; Save appears once an image is annotated to replace it in place. */
+export const ReplaceMode: Story = {
+	tags: ["!autodocs"],
+	render: (args) => {
+		const [open, setOpen] = useState(true);
+		return (
+			<>
+				<Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+					Open attachment lightbox
+				</Button>
+				<LightboxDialog
+					open={open}
+					onOpenChange={setOpen}
+					slides={SLIDESHOW_ITEMS.slice(0, 2)}
+					initialIndex={0}
+					attachMode="replace"
+					onAttach={args.onAttach}
+				/>
+			</>
+		);
+	},
 };

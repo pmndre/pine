@@ -1,11 +1,14 @@
 import {
+	AlertCircleIcon,
 	AlignCenterIcon,
 	AlignJustifyIcon,
 	AlignLeftIcon,
 	AlignRightIcon,
 	ArrowDownIcon,
 	ArrowUpIcon,
+	ChevronDownIcon,
 	CopyIcon,
+	DownloadIcon,
 	ItalicIcon,
 	LayersIcon,
 	MessageSquarePlusIcon,
@@ -16,18 +19,28 @@ import {
 	StrikethroughIcon,
 	Trash2Icon,
 	UnderlineIcon,
+	UploadIcon,
 	XIcon,
 } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useFileTabStrip } from "../AgentFiles.tsx";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { ScrollContent } from "@/components/scroll-content";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuGroup,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -38,12 +51,15 @@ import {
 	type DesignPreset,
 	type DesignSelection,
 	type DesignToken,
+	type DesignTokenMode,
 	type HtmlNode,
 	type ParsedHtml,
 	parseInlineStyle,
 } from "../../../src/design.ts";
+import { extractCssVarRef, isCssColor, resolveCssTokenValue } from "../../../src/design-tokens.ts";
 import {
 	AffixInput,
+	type BindableToken,
 	ColorInput,
 	FourSideInput,
 	InlineStylesEditor,
@@ -67,7 +83,6 @@ import {
 	FLEX_WRAP_ITEMS,
 	IMAGE_NODE_ID,
 	type InspectorTab,
-	isHexColor,
 	JUSTIFY_ITEMS,
 	OBJECT_FIT_ITEMS,
 	OVERFLOW_ITEMS,
@@ -79,13 +94,33 @@ import {
 	WHITE_SPACE_ITEMS,
 } from "./types.ts";
 
+const CSS_DIMENSION_RE =
+	/^(?:0|[+-]?(?:\d+\.?\d*|\.\d+)(?:px|rem|em|%|vw|vh|dvh|svh|lvh|ch|ex|vmin|vmax|cqi|cqw|cqh|pt|cm|mm|in)|(?:calc|clamp|min|max)\(.+\))$/i;
+const CSS_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+const CSS_GRADIENT_RE = /^(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url)\(/i;
+const CSS_SHADOW_RE =
+	/\b(?:inset\s+)?[+-]?(?:0|\d+(?:\.\d+)?(?:px|rem|em))\s+[+-]?(?:0|\d+(?:\.\d+)?(?:px|rem|em))(?:\s+[+-]?(?:0|\d+(?:\.\d+)?(?:px|rem|em))){0,2}/i;
+const CSS_SHADOW_COLOR_RE =
+	/(?:#[0-9a-f]{3,8}\b|(?:rgb|rgba|hsl|hsla|oklch|oklab|lch|lab|hwb|color|color-mix)\(|\binset\b)/i;
+const SHADOW_NAME_RE = /(?:^|[-_])(shadow|elevation)(?:$|[-_])/i;
+const FONT_NAME_RE = /(?:^|[-_])(font|family|sans|serif|mono|display|heading|body|typeface)(?:$|[-_])/i;
+const FONT_NON_FAMILY_RE = /(?:^|[-_])(weight|size|line|leading|tracking|spacing|style)(?:$|[-_])/i;
+const FONT_GENERIC_RE =
+	/\b(?:sans-serif|serif|monospace|system-ui|ui-sans-serif|ui-serif|ui-monospace|cursive|fantasy)\b/i;
+const FONT_KEYWORD_EXCLUDE_RE = /^(?:normal|bold|bolder|lighter|italic|oblique|none|auto|inherit|initial|unset)$/i;
+
 export interface DesignInspectorProps {
 	inspectorTab: InspectorTab;
 	onTabChange: (tab: InspectorTab) => void;
 	activeFile?: string;
 	activeFrame?: DesignFrameLayout;
+	frameMenu?: ReactNode;
 	activeParsed?: ParsedHtml;
 	activeTokens: DesignToken[];
+	activeModes?: DesignTokenMode[];
+	activeModeId?: string;
+	overriddenTokenNames?: ReadonlySet<string>;
+	onModeChange?: (file: string, modeId: string) => void;
 	selection?: DesignSelection;
 	selectedNode?: HtmlNode;
 	workspacePins: DesignPin[];
@@ -97,6 +132,8 @@ export interface DesignInspectorProps {
 	onLiveStyle: (prop: string, value: string) => void;
 	onCommitStyles: (styles: Record<string, string | null>) => void;
 	onApplyPatch: (file: string, op: DesignPatchOp) => void;
+	onImportTokens: (file: string, rawJson: string, filename: string) => { ok: boolean; error?: string };
+	onExportTokens: (file: string, format?: "tokens" | "resolver") => void;
 	onSelectLayerNode: (node: HtmlNode) => void;
 	onFocusPin: (file: string, nodeId?: string) => void;
 	onRemovePin: (id: string) => void;
@@ -109,8 +146,13 @@ export const DesignInspector = memo(function DesignInspector({
 	onTabChange,
 	activeFile,
 	activeFrame,
+	frameMenu,
 	activeParsed,
 	activeTokens,
+	activeModes,
+	activeModeId,
+	overriddenTokenNames,
+	onModeChange,
 	selection,
 	selectedNode,
 	workspacePins,
@@ -122,12 +164,25 @@ export const DesignInspector = memo(function DesignInspector({
 	onLiveStyle,
 	onCommitStyles,
 	onApplyPatch,
+	onImportTokens,
+	onExportTokens,
 	onSelectLayerNode,
 	onFocusPin,
 	onRemovePin,
 	onClearPins,
 	onSendAllPins,
 }: DesignInspectorProps) {
+	const strip = useFileTabStrip(inspectorTab, true);
+	const tokenInputRef = useRef<HTMLInputElement>(null);
+	const [tokenImportError, setTokenImportError] = useState<string | undefined>(undefined);
+	useEffect(() => {
+		setTokenImportError(undefined);
+	}, [activeFile]);
+	const canEditTokens = Boolean(activeFile && activeFrame?.kind === "html");
+	const openTokenPicker = () => {
+		if (!canEditTokens) return;
+		tokenInputRef.current?.click();
+	};
 	const isImageSelection = selection?.nodeId === IMAGE_NODE_ID;
 	const selectedDynamic = Boolean(!isImageSelection && selection?.nodeId && (selection.nodeId.startsWith("dyn") || !selectedNode));
 	const selectedIdAttr = selectedNode?.attrs.find((a) => a.name === "id")?.value ?? selection?.id ?? "";
@@ -140,33 +195,91 @@ export const DesignInspector = memo(function DesignInspector({
 	const selectedType = selectedNode?.attrs.find((a) => a.name === "type")?.value ?? selection?.attrs?.type ?? "";
 	const selectedInlineStyleRaw = selectedNode?.attrs.find((a) => a.name === "style")?.value ?? selection?.attrs?.style ?? "";
 	const inlineStyleEntries = useMemo(() => parseInlineStyle(selectedInlineStyleRaw), [selectedInlineStyleRaw]);
+	const inlineStyles = useMemo(() => {
+		const map: Record<string, string> = {};
+		for (const [k, v] of inlineStyleEntries) map[k] = v;
+		return map;
+	}, [inlineStyleEntries]);
+	const styleVal = (prop: string, computed?: string): string => {
+		const raw = inlineStyles[prop];
+		if (raw && extractCssVarRef(raw)) return raw;
+		return computed ?? "";
+	};
+
+	const bindableTokens = useMemo(() => {
+		const color: BindableToken[] = [];
+		const font: BindableToken[] = [];
+		const dimension: BindableToken[] = [];
+		const lineHeight: BindableToken[] = [];
+		const shadow: BindableToken[] = [];
+		const gradient: BindableToken[] = [];
+
+		for (const tok of activeTokens) {
+			const { value: resolved } = resolveCssTokenValue(activeTokens, tok.value);
+			const val = (resolved || tok.value).trim();
+			if (!val) continue;
+
+			if (isCssColor(tok.value) || isCssColor(val)) {
+				color.push({ name: tok.name, value: tok.value, resolvedValue: val, kind: "color" });
+			} else if (CSS_GRADIENT_RE.test(val)) {
+				gradient.push({ name: tok.name, value: tok.value, resolvedValue: val, kind: "other" });
+			} else if (
+				(SHADOW_NAME_RE.test(tok.name) && !CSS_DIMENSION_RE.test(val) && !CSS_NUMBER_RE.test(val) && val.toLowerCase() !== "none") ||
+				(CSS_SHADOW_RE.test(val) && CSS_SHADOW_COLOR_RE.test(val))
+			) {
+				shadow.push({ name: tok.name, value: tok.value, resolvedValue: val, kind: "shadow" });
+			} else if (CSS_DIMENSION_RE.test(val)) {
+				const item: BindableToken = { name: tok.name, value: tok.value, resolvedValue: val, kind: "dimension" };
+				dimension.push(item);
+				lineHeight.push(item);
+			} else if (CSS_NUMBER_RE.test(val)) {
+				lineHeight.push({ name: tok.name, value: tok.value, resolvedValue: val, kind: "dimension" });
+			} else if (
+				!FONT_KEYWORD_EXCLUDE_RE.test(val) &&
+				(FONT_GENERIC_RE.test(val) ||
+					(FONT_NAME_RE.test(tok.name) && !FONT_NON_FAMILY_RE.test(tok.name)) ||
+					(val.includes(",") && /^['"]?[A-Za-z]/.test(val)))
+			) {
+				font.push({ name: tok.name, value: tok.value, resolvedValue: val, kind: "font" });
+			}
+		}
+
+		return { color, font, dimension, lineHeight, shadow, gradient };
+	}, [activeTokens]);
+
+	const currentMode = activeModes?.find((m) => m.id === activeModeId) ?? activeModes?.[0];
+	const isNonDefaultMode = Boolean(currentMode && currentMode.id !== "default");
 
 	return (
 		<div data-slot="design-inspector" className="@container/inspector flex min-h-0 flex-1 flex-col bg-background text-sm">
-			<div className="flex flex-none items-center border-b border-line-soft px-2 pt-1.5 pb-1">
-				<Tabs value={inspectorTab} onValueChange={(v) => onTabChange(v as InspectorTab)} className="w-full">
-					<TabsList variant="line" className="w-full @sm/inspector:w-fit">
-						<TabsTrigger value="style" className="text-xs">
-							<SlidersHorizontalIcon className="hidden size-3.5 @3xs/inspector:block" />
-							Style
-						</TabsTrigger>
-						<TabsTrigger value="layers" className="text-xs">
-							<LayersIcon className="hidden size-3.5 @3xs/inspector:block" />
-							Layers
-						</TabsTrigger>
-						<TabsTrigger value="tokens" className="text-xs">
-							<PaletteIcon className="hidden size-3.5 @3xs/inspector:block" />
-							Tokens
-						</TabsTrigger>
-						<TabsTrigger value="notes" className="text-xs">
-							Notes
-							{workspacePins.length ? <Badge variant="secondary" className="ml-1 px-1 py-0 text-[10px]">{workspacePins.length}</Badge> : null}
-						</TabsTrigger>
-					</TabsList>
-				</Tabs>
+			<div className="flex-none border-b border-line-soft pt-1 @[256px]/inspector:px-2">
+				<ScrollArea className="flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+					<ScrollContent className="min-w-fit pb-1.5">
+						<Tabs value={inspectorTab} onValueChange={(v) => onTabChange(v as InspectorTab)} className="min-w-fit">
+							<TabsList ref={strip} variant="line" className="w-full justify-start @sm/inspector:w-fit @max-[256px]/inspector:*:px-1">
+								<TabsTrigger value="style" className="text-xs">
+									<SlidersHorizontalIcon className="hidden size-3.5 @xs/inspector:block" />
+									Style
+								</TabsTrigger>
+								<TabsTrigger value="layers" className="text-xs">
+									<LayersIcon className="hidden size-3.5 @xs/inspector:block" />
+									Layers
+								</TabsTrigger>
+								<TabsTrigger value="tokens" className="text-xs">
+									<PaletteIcon className="hidden size-3.5 @xs/inspector:block" />
+									Tokens
+								</TabsTrigger>
+								<TabsTrigger value="notes" className="gap-0.5 text-xs">
+									Notes
+									{workspacePins.length ? <Badge variant="secondary" className="h-4 px-1 text-[10px]">{workspacePins.length}</Badge> : null}
+								</TabsTrigger>
+							</TabsList>
+						</Tabs>
+					</ScrollContent>
+				</ScrollArea>
 			</div>
 
-			<ScrollArea className="flex min-h-0 flex-1 flex-col">
+			<ScrollArea key={inspectorTab} className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:relative">
 				<ScrollContent className="flex flex-col gap-2.5 p-2.5 @sm/inspector:p-3">
 					{inspectorTab === "style" ? (
 						<>
@@ -180,10 +293,9 @@ export const DesignInspector = memo(function DesignInspector({
 									className="border-b border-line-soft pb-2"
 								>
 									<div className="flex items-center justify-between gap-1.5">
-										<span className="truncate font-mono text-[11px] text-muted-foreground" title={activeFrame.file}>
-											{activeFrame.file}
-										</span>
+										<span className="min-w-0 flex-1 font-mono text-xs wrap-anywhere text-muted-foreground">{activeFrame.file}</span>
 										<Badge variant="outline" className="shrink-0 text-[10px] uppercase">{activeFrame.kind}</Badge>
+										{frameMenu}
 									</div>
 									<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @md/sec:grid-cols-4">
 										<PropInput
@@ -239,7 +351,7 @@ export const DesignInspector = memo(function DesignInspector({
 										</Button>
 									</div>
 									<QuickNoteBar
-										placeholder="Reference note about this image…"
+										placeholder="Note about this image…"
 										onAdd={onAddQuickNote}
 									/>
 								</div>
@@ -307,13 +419,13 @@ export const DesignInspector = memo(function DesignInspector({
 															</HoverTooltip>
 														</div>
 													</div>
-													<p className="truncate font-mono text-[11px] text-muted-foreground" title={selection.selector}>
+													<p className="select-text font-mono text-xs wrap-anywhere text-muted-foreground">
 														{selection.selector}
 													</p>
 												</div>
 
 												<QuickNoteBar
-													placeholder="Describe what to change on this element…"
+													placeholder="What should change?"
 													onAdd={onAddQuickNote}
 												/>
 											</div>
@@ -336,7 +448,7 @@ export const DesignInspector = memo(function DesignInspector({
 															/>
 														) : null}
 
-														<div className="grid grid-cols-2 gap-1.5">
+														<div className="grid grid-cols-2 gap-2">
 															<AffixInput
 																prefix="#"
 																label="ID"
@@ -437,7 +549,7 @@ export const DesignInspector = memo(function DesignInspector({
 														{isFlex ? (
 															<div className="flex flex-col gap-2 rounded-md border border-line-soft bg-muted/25 p-2">
 																<div className="flex flex-col gap-1">
-																	<Label className="text-[11px] leading-none font-normal text-muted-foreground">Direction</Label>
+																	<Label className="text-xs font-normal text-muted-foreground">Direction</Label>
 																	<ToggleGroup
 																		variant="outline"
 																		size="sm"
@@ -479,8 +591,9 @@ export const DesignInspector = memo(function DesignInspector({
 																	/>
 																	<PropInput
 																		label="Gap"
-																		value={st.gap === "normal" ? "" : (st.gap ?? "")}
+																		value={styleVal("gap", st.gap === "normal" ? "" : st.gap)}
 																		placeholder="12px"
+																		tokens={bindableTokens.dimension}
 																		onLive={(v) => onLiveStyle("gap", v)}
 																		onCommit={(v) => onCommitStyles({ gap: v || null })}
 																	/>
@@ -509,8 +622,9 @@ export const DesignInspector = memo(function DesignInspector({
 																<div className="grid grid-cols-2 items-end gap-2">
 																	<PropInput
 																		label="Gap"
-																		value={st.gap === "normal" ? "" : (st.gap ?? "")}
+																		value={styleVal("gap", st.gap === "normal" ? "" : st.gap)}
 																		placeholder="12px"
+																		tokens={bindableTokens.dimension}
 																		onLive={(v) => onLiveStyle("gap", v)}
 																		onCommit={(v) => onCommitStyles({ gap: v || null })}
 																	/>
@@ -540,13 +654,14 @@ export const DesignInspector = memo(function DesignInspector({
 														<div className="grid grid-cols-1 gap-2 @[240px]/sec:grid-cols-2">
 															<FourSideInput
 																label="Padding"
-																shorthand={st.padding ?? ""}
+																shorthand={styleVal("padding", st.padding)}
 																placeholder="0px"
+																tokens={bindableTokens.dimension}
 																sides={[
-																	{ key: "padding-top", prefix: "T", short: "Top", value: st.paddingTop ?? "" },
-																	{ key: "padding-right", prefix: "R", short: "Right", value: st.paddingRight ?? "" },
-																	{ key: "padding-bottom", prefix: "B", short: "Bottom", value: st.paddingBottom ?? "" },
-																	{ key: "padding-left", prefix: "L", short: "Left", value: st.paddingLeft ?? "" },
+																	{ key: "padding-top", prefix: "T", short: "Top", value: styleVal("padding-top", st.paddingTop) },
+																	{ key: "padding-right", prefix: "R", short: "Right", value: styleVal("padding-right", st.paddingRight) },
+																	{ key: "padding-bottom", prefix: "B", short: "Bottom", value: styleVal("padding-bottom", st.paddingBottom) },
+																	{ key: "padding-left", prefix: "L", short: "Left", value: styleVal("padding-left", st.paddingLeft) },
 																]}
 																onLive={onLiveStyle}
 																onCommit={onCommitStyles}
@@ -554,13 +669,14 @@ export const DesignInspector = memo(function DesignInspector({
 
 															<FourSideInput
 																label="Margin"
-																shorthand={st.margin ?? ""}
+																shorthand={styleVal("margin", st.margin)}
 																placeholder="0px"
+																tokens={bindableTokens.dimension}
 																sides={[
-																	{ key: "margin-top", prefix: "T", short: "Top", value: st.marginTop ?? "" },
-																	{ key: "margin-right", prefix: "R", short: "Right", value: st.marginRight ?? "" },
-																	{ key: "margin-bottom", prefix: "B", short: "Bottom", value: st.marginBottom ?? "" },
-																	{ key: "margin-left", prefix: "L", short: "Left", value: st.marginLeft ?? "" },
+																	{ key: "margin-top", prefix: "T", short: "Top", value: styleVal("margin-top", st.marginTop) },
+																	{ key: "margin-right", prefix: "R", short: "Right", value: styleVal("margin-right", st.marginRight) },
+																	{ key: "margin-bottom", prefix: "B", short: "Bottom", value: styleVal("margin-bottom", st.marginBottom) },
+																	{ key: "margin-left", prefix: "L", short: "Left", value: styleVal("margin-left", st.marginLeft) },
 																]}
 																onLive={onLiveStyle}
 																onCommit={onCommitStyles}
@@ -572,8 +688,9 @@ export const DesignInspector = memo(function DesignInspector({
 																<AffixInput
 																	prefix="Gap"
 																	label="Gap"
-																	value={st.gap === "normal" ? "" : (st.gap ?? "")}
+																	value={styleVal("gap", st.gap === "normal" ? "" : st.gap)}
 																	placeholder="0px"
+																	tokens={bindableTokens.dimension}
 																	onLive={(v) => onLiveStyle("gap", v)}
 																	onCommit={(v) => onCommitStyles({ gap: v || null })}
 																/>
@@ -588,14 +705,17 @@ export const DesignInspector = memo(function DesignInspector({
 														<div className="grid grid-cols-1 items-end gap-2 @xs/sec:grid-cols-2">
 															<PropInput
 																label="Font family"
-																value={st.fontFamily ?? ""}
+																value={styleVal("font-family", st.fontFamily)}
 																placeholder="Inter, system-ui, sans-serif"
+																tokens={bindableTokens.font}
 																onLive={(v) => onLiveStyle("font-family", v)}
 																onCommit={(v) => onCommitStyles({ "font-family": v || null })}
 															/>
 															<ColorInput
 																label="Text color"
-																value={st.color ?? ""}
+																value={styleVal("color", st.color)}
+																swatchValue={st.color || undefined}
+																tokens={bindableTokens.color}
 																onLive={(v) => onLiveStyle("color", v)}
 																onCommit={(v) => onCommitStyles({ color: v || null })}
 															/>
@@ -603,8 +723,9 @@ export const DesignInspector = memo(function DesignInspector({
 														<div className="grid grid-cols-2 items-end gap-2 @sm/sec:grid-cols-4">
 															<PropInput
 																label="Size"
-																value={st.fontSize ?? ""}
+																value={styleVal("font-size", st.fontSize)}
 																placeholder="16px"
+																tokens={bindableTokens.dimension}
 																onLive={(v) => onLiveStyle("font-size", v)}
 																onCommit={(v) => onCommitStyles({ "font-size": v || null })}
 															/>
@@ -616,22 +737,24 @@ export const DesignInspector = memo(function DesignInspector({
 															/>
 															<PropInput
 																label="Line"
-																value={st.lineHeight ?? ""}
+																value={styleVal("line-height", st.lineHeight)}
 																placeholder="1.4"
+																tokens={bindableTokens.lineHeight}
 																onLive={(v) => onLiveStyle("line-height", v)}
 																onCommit={(v) => onCommitStyles({ "line-height": v || null })}
 															/>
 															<PropInput
 																label="Tracking"
-																value={st.letterSpacing === "normal" ? "" : (st.letterSpacing ?? "")}
+																value={styleVal("letter-spacing", st.letterSpacing === "normal" ? "" : st.letterSpacing)}
 																placeholder="0px"
+																tokens={bindableTokens.dimension}
 																onLive={(v) => onLiveStyle("letter-spacing", v)}
 																onCommit={(v) => onCommitStyles({ "letter-spacing": v || null })}
 															/>
 														</div>
 														<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @sm/sec:grid-cols-4">
 															<div className="flex min-w-0 flex-col gap-1">
-																<Label className="text-[11px] leading-none font-normal text-muted-foreground">Align</Label>
+																<Label className="text-xs font-normal text-muted-foreground">Align</Label>
 																<ToggleGroup
 																	variant="outline"
 																	size="sm"
@@ -653,7 +776,7 @@ export const DesignInspector = memo(function DesignInspector({
 																</ToggleGroup>
 															</div>
 															<div className="flex min-w-0 flex-col gap-1">
-																<Label className="text-[11px] leading-none font-normal text-muted-foreground">Style</Label>
+																<Label className="text-xs font-normal text-muted-foreground">Style</Label>
 																<ToggleGroup
 																	multiple
 																	variant="outline"
@@ -705,11 +828,14 @@ export const DesignInspector = memo(function DesignInspector({
 													{/* Fill & Background */}
 													<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
 														<InspectorSection title="Fill & Background" defaultOpen className={SECTION_CARD_CLASS}>
-														<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @sm/sec:grid-cols-3">
+														<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @xl/sec:grid-cols-3">
 															<ColorInput
 																label="Background"
-																value={st.backgroundColor ?? ""}
+																value={styleVal("background-color", st.backgroundColor)}
+																swatchValue={st.backgroundColor || undefined}
 																clearable
+																tokens={bindableTokens.color}
+																className="@[240px]/sec:col-span-2 @xl/sec:col-span-1"
 																onLive={(v) => onLiveStyle("background-color", v)}
 																onCommit={(v) => onCommitStyles({ "background-color": v || null })}
 															/>
@@ -727,8 +853,9 @@ export const DesignInspector = memo(function DesignInspector({
 														</div>
 														<PropInput
 															label="Gradient / Image"
-															value={st.backgroundImage ?? ""}
+															value={styleVal("background-image", st.backgroundImage)}
 															placeholder="linear-gradient(135deg, #111, #333)"
+															tokens={bindableTokens.gradient}
 															onLive={(v) => onLiveStyle("background-image", v)}
 															onCommit={(v) => onCommitStyles({ "background-image": v || null })}
 														/>
@@ -738,11 +865,12 @@ export const DesignInspector = memo(function DesignInspector({
 													{/* Border & Radius */}
 													<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
 														<InspectorSection title="Border & Radius" defaultOpen className={SECTION_CARD_CLASS}>
-														<div className="grid grid-cols-2 items-end gap-2 @sm/sec:grid-cols-4">
+														<div className="grid grid-cols-2 items-end gap-2 @md/sec:grid-cols-4">
 															<PropInput
 																label="Width"
-																value={st.borderWidth ?? "0px"}
+																value={styleVal("border-width", st.borderWidth ?? "0px")}
 																placeholder="1px"
+																tokens={bindableTokens.dimension}
 																onLive={(v) => {
 																	onLiveStyle("border-width", v);
 																	if (v && v !== "0" && v !== "0px" && (!st.borderStyle || st.borderStyle === "none")) {
@@ -771,19 +899,24 @@ export const DesignInspector = memo(function DesignInspector({
 															/>
 															<ColorInput
 																label="Color"
-																value={st.borderColor ?? ""}
+																value={styleVal("border-color", st.borderColor)}
+																swatchValue={st.borderColor || undefined}
+																tokens={bindableTokens.color}
+																className="col-span-2 @md/sec:col-span-1"
 																onLive={(v) => onLiveStyle("border-color", v)}
 																onCommit={(v) => onCommitStyles({ "border-color": v || null })}
 															/>
 															<FourSideInput
 																label="Radius"
-																shorthand={st.borderRadius ?? ""}
+																shorthand={styleVal("border-radius", st.borderRadius)}
 																placeholder="8px"
+																tokens={bindableTokens.dimension}
+																className="col-span-2 @md/sec:col-span-1"
 																sides={[
-																	{ key: "border-top-left-radius", prefix: "TL", short: "Top-Left", value: st.borderTopLeftRadius ?? "" },
-																	{ key: "border-top-right-radius", prefix: "TR", short: "Top-Right", value: st.borderTopRightRadius ?? "" },
-																	{ key: "border-bottom-right-radius", prefix: "BR", short: "Bottom-Right", value: st.borderBottomRightRadius ?? "" },
-																	{ key: "border-bottom-left-radius", prefix: "BL", short: "Bottom-Left", value: st.borderBottomLeftRadius ?? "" },
+																	{ key: "border-top-left-radius", prefix: "TL", short: "Top-Left", value: styleVal("border-top-left-radius", st.borderTopLeftRadius) },
+																	{ key: "border-top-right-radius", prefix: "TR", short: "Top-Right", value: styleVal("border-top-right-radius", st.borderTopRightRadius) },
+																	{ key: "border-bottom-right-radius", prefix: "BR", short: "Bottom-Right", value: styleVal("border-bottom-right-radius", st.borderBottomRightRadius) },
+																	{ key: "border-bottom-left-radius", prefix: "BL", short: "Bottom-Left", value: styleVal("border-bottom-left-radius", st.borderBottomLeftRadius) },
 																]}
 																onLive={onLiveStyle}
 																onCommit={onCommitStyles}
@@ -802,7 +935,7 @@ export const DesignInspector = memo(function DesignInspector({
 															className={SECTION_CARD_CLASS}
 														>
 														<div className="flex flex-col gap-1">
-															<Label className="text-[11px] leading-none font-normal text-muted-foreground">Shadow presets</Label>
+															<Label className="text-xs font-normal text-muted-foreground">Shadow presets</Label>
 															<ToggleGroup
 																variant="outline"
 																size="sm"
@@ -831,8 +964,9 @@ export const DesignInspector = memo(function DesignInspector({
 														<div className="grid grid-cols-1 gap-2 @xs/sec:grid-cols-2">
 															<PropInput
 																label="Box shadow"
-																value={st.boxShadow ?? ""}
+																value={styleVal("box-shadow", st.boxShadow)}
 																placeholder="0 8px 24px rgba(0,0,0,0.12)"
+																tokens={bindableTokens.shadow}
 																onLive={(v) => onLiveStyle("box-shadow", v)}
 																onCommit={(v) => onCommitStyles({ "box-shadow": v || null })}
 															/>
@@ -895,7 +1029,7 @@ export const DesignInspector = memo(function DesignInspector({
 																onCommit={(v) => onCommitStyles({ "z-index": v || null })}
 															/>
 														</div>
-														<div className="grid grid-cols-2 gap-1.5 @xs/sec:grid-cols-4">
+														<div className="grid grid-cols-2 gap-2 @xs/sec:grid-cols-4">
 															<AffixInput
 																prefix="T"
 																label="Top"
@@ -973,7 +1107,7 @@ export const DesignInspector = memo(function DesignInspector({
 					) : inspectorTab === "layers" ? (
 						activeParsed?.roots.length ? (
 							<div className="flex max-w-xl flex-col gap-0.5">
-								<span className="mb-1 truncate font-mono text-[11px] text-muted-foreground">{activeFile}</span>
+								<span className="font-mono text-xs wrap-anywhere text-muted-foreground">{activeFile}</span>
 								<LayerRows
 									nodes={activeParsed.roots}
 									depth={0}
@@ -991,62 +1125,326 @@ export const DesignInspector = memo(function DesignInspector({
 							</Empty>
 						)
 					) : inspectorTab === "tokens" ? (
-						activeTokens.length && activeFile ? (
-							(() => {
-								const colorTokens = activeTokens.filter((t) => isHexColor(t.value));
-								const otherTokens = activeTokens.filter((t) => !isHexColor(t.value));
-								const showGroupLabels = colorTokens.length > 0 && otherTokens.length > 0;
-								return (
-									<div className="flex flex-col gap-3">
-										<p className="text-xs text-muted-foreground">
-											Theme variables in <code className="font-mono">:root</code> of <code className="font-mono">{activeFile}</code>.
-										</p>
-										{colorTokens.length ? (
-											<div className="flex flex-col gap-1.5">
-												{showGroupLabels ? (
-													<span className="text-[11px] font-medium text-muted-foreground">Colors</span>
-												) : null}
-												<div className="grid grid-cols-1 gap-2 @[250px]/inspector:grid-cols-2 @md/inspector:grid-cols-3 @2xl/inspector:grid-cols-4">
-													{colorTokens.map((tok) => (
-														<ColorInput
-															key={tok.name}
-															label={tok.name}
-															value={tok.value}
-															onCommit={(v) => v && onApplyPatch(activeFile, { op: "setToken", name: tok.name, value: v })}
+						<div className="flex flex-col gap-3">
+							<input
+								ref={tokenInputRef}
+								type="file"
+								accept=".tokens.json,.resolver.json,.json,application/json"
+								className="hidden"
+								onChange={(e) => {
+									const picked = e.currentTarget.files?.[0];
+									e.currentTarget.value = "";
+									if (!picked || !activeFile) return;
+									void picked
+										.text()
+										.then((raw) => {
+											const res = onImportTokens(activeFile, raw, picked.name);
+											setTokenImportError(res.ok ? undefined : (res.error ?? "Could not import tokens."));
+										})
+										.catch((err) => {
+											setTokenImportError(err instanceof Error ? err.message : "Could not read tokens file.");
+										});
+								}}
+							/>
+							{tokenImportError ? (
+								<Alert variant="destructive">
+									<AlertCircleIcon />
+									<AlertDescription className="text-xs wrap-anywhere">{tokenImportError}</AlertDescription>
+									<AlertAction>
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											aria-label="Dismiss token import error"
+											onClick={() => setTokenImportError(undefined)}
+										>
+											<XIcon />
+										</Button>
+									</AlertAction>
+								</Alert>
+							) : null}
+							{activeTokens.length && activeFile ? (
+								(() => {
+									const resolvedTokens = activeTokens.map((tok) => ({
+										tok,
+										resolved: resolveCssTokenValue(activeTokens, tok.value),
+									}));
+									const colorTokens = resolvedTokens.filter(
+										({ tok, resolved }) => isCssColor(tok.value) || isCssColor(resolved.value),
+									);
+									const otherTokens = resolvedTokens.filter(
+										({ tok, resolved }) => !isCssColor(tok.value) && !isCssColor(resolved.value),
+									);
+									const sourceFiles = [...new Set(activeTokens.map((t) => t.file ?? activeFile))];
+									const sourceLabel = sourceFiles.join(", ");
+									const modePatchFields = isNonDefaultMode && currentMode
+										? { mode: currentMode.id, modeSelector: currentMode.selector }
+										: {};
+									const renderOverrideMark = (isOverridden: boolean) =>
+										isOverridden && currentMode ? (
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<span
+															data-slot="token-override-mark"
+															className="inline-flex size-4 shrink-0 items-center justify-center"
 														/>
-													))}
-												</div>
+													}
+												>
+													<span className="size-1.5 rounded-full bg-selection-mark" aria-hidden />
+													<span className="sr-only">Overridden in {currentMode.label}</span>
+												</TooltipTrigger>
+												<TooltipContent>Overridden in {currentMode.label}</TooltipContent>
+											</HoverTooltip>
+										) : null;
+									const exportMenu = (
+										<DropdownMenu>
+											<DropdownMenuTrigger
+												render={
+													<Button
+														size="xs"
+														variant="outline"
+														data-action="tokens-export"
+														title="Export W3C DTCG tokens or multi-mode resolver"
+													/>
+												}
+											>
+												<DownloadIcon data-icon="inline-start" />
+												Export
+												<ChevronDownIcon data-icon="inline-end" />
+											</DropdownMenuTrigger>
+											<DropdownMenuContent align="end" className="w-fit min-w-56">
+												<DropdownMenuGroup>
+													<DropdownMenuItem
+														data-action="tokens-export-tokens"
+														className="whitespace-nowrap"
+														onClick={() => onExportTokens(activeFile, "tokens")}
+													>
+														<DownloadIcon />
+														<span className="flex flex-1 items-center justify-between gap-3">
+															<code className="font-mono text-xs">.tokens.json</code>
+															<span className="text-xs text-muted-foreground">
+																{isNonDefaultMode && currentMode ? currentMode.label : "Active mode"}
+															</span>
+														</span>
+													</DropdownMenuItem>
+													<DropdownMenuItem
+														data-action="tokens-export-resolver"
+														className="whitespace-nowrap"
+														onClick={() => onExportTokens(activeFile, "resolver")}
+													>
+														<DownloadIcon />
+														<span className="flex flex-1 items-center justify-between gap-3">
+															<code className="font-mono text-xs">.resolver.json</code>
+															<span className="text-xs text-muted-foreground">
+																{activeModes && activeModes.length > 1 ? `${activeModes.length} modes` : "All modes"}
+															</span>
+														</span>
+													</DropdownMenuItem>
+												</DropdownMenuGroup>
+											</DropdownMenuContent>
+										</DropdownMenu>
+									);
+									return (
+										<>
+											<div
+												data-slot="design-tokens-header"
+												className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-line-soft pb-2.5"
+											>
+												<span
+													className="min-w-20 flex-1 truncate font-mono text-xs text-muted-foreground"
+													title={sourceLabel}
+												>
+													{sourceLabel}
+												</span>
+												{canEditTokens ? (
+													<ButtonGroup className="shrink-0">
+														<Button
+															size="xs"
+															variant="outline"
+															data-action="tokens-import"
+															title="Import W3C DTCG .tokens.json or .resolver.json"
+															onClick={openTokenPicker}
+														>
+															<UploadIcon data-icon="inline-start" />
+															Import
+														</Button>
+														{exportMenu}
+													</ButtonGroup>
+												) : (
+													<div className="shrink-0">{exportMenu}</div>
+												)}
 											</div>
-										) : null}
-										{otherTokens.length ? (
-											<div className="flex flex-col gap-1.5">
-												{showGroupLabels ? (
-													<span className="text-[11px] font-medium text-muted-foreground">Values</span>
-												) : null}
-												<div className="grid grid-cols-1 gap-2 @sm/inspector:grid-cols-2 @xl/inspector:grid-cols-3">
-													{otherTokens.map((tok) => (
-														<PropInput
-															key={tok.name}
-															label={tok.name}
-															value={tok.value}
-															onCommit={(v) => v && onApplyPatch(activeFile, { op: "setToken", name: tok.name, value: v })}
-														/>
-													))}
+											{activeModes && activeModes.length > 1 ? (
+												<div
+													data-slot="design-token-modes"
+													className="flex flex-col gap-1.5 border-b border-line-soft pb-2.5"
+												>
+													<div className="flex items-center justify-between gap-2">
+														<span className="shrink-0 text-xs font-medium text-muted-foreground">Mode</span>
+														{currentMode ? (
+															<code
+																className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+																title={currentMode.selector}
+															>
+																{currentMode.selector}
+															</code>
+														) : null}
+													</div>
+													{activeModes.length <= 4 ? (
+														<ToggleGroup
+															variant="outline"
+															size="sm"
+															spacing={0}
+															aria-label="Theme mode"
+															className="w-full"
+															value={currentMode ? [currentMode.id] : []}
+															onValueChange={(v) => {
+																const next = v[0];
+																if (next && onModeChange) onModeChange(activeFile, next);
+															}}
+														>
+															{activeModes.map((m) => (
+																<ToggleGroupItem
+																	key={m.id}
+																	value={m.id}
+																	data-mode-id={m.id}
+																	title={`${m.label} (${m.selector})`}
+																	className="min-w-0 flex-1 truncate text-xs"
+																>
+																	{m.label}
+																</ToggleGroupItem>
+															))}
+														</ToggleGroup>
+													) : (
+														<Select
+															items={activeModes.map((m) => ({ label: m.label, value: m.id }))}
+															value={currentMode?.id ?? "default"}
+															onValueChange={(v) => {
+																if (v && onModeChange) onModeChange(activeFile, String(v));
+															}}
+														>
+															<SelectTrigger size="sm" aria-label="Theme mode" className="w-full text-xs">
+																<SelectValue className="block min-w-0 truncate" />
+															</SelectTrigger>
+															<SelectContent alignItemWithTrigger={false} align="start" className="w-fit min-w-44">
+																<SelectGroup>
+																	{activeModes.map((m) => (
+																		<SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>
+																	))}
+																</SelectGroup>
+															</SelectContent>
+														</Select>
+													)}
 												</div>
-											</div>
-										) : null}
-									</div>
-								);
-							})()
-						) : (
-							<Empty className="py-10">
-								<EmptyHeader>
-									<EmptyMedia variant="icon"><PaletteIcon /></EmptyMedia>
-									<EmptyTitle>No CSS tokens</EmptyTitle>
-									<EmptyDescription>Define custom properties inside <code className="font-mono">:root {"{ --accent: ... }"}</code> to edit colors and fonts globally here.</EmptyDescription>
-								</EmptyHeader>
-							</Empty>
-						)
+											) : null}
+											{colorTokens.length ? (
+												<InspectorSection
+													title="Colors"
+													badge={colorTokens.length}
+													defaultOpen
+													className={otherTokens.length ? "border-b border-line-soft pb-2.5" : undefined}
+												>
+													<div className="grid grid-cols-1 gap-2 @sm/inspector:grid-cols-2 @xl/inspector:grid-cols-3">
+														{colorTokens.map(({ tok, resolved }) => {
+															const isOverridden = Boolean(isNonDefaultMode && overriddenTokenNames?.has(tok.name));
+															return (
+																<div
+																	key={`${tok.file ?? ""}:${tok.name}`}
+																	data-token-overridden={isOverridden ? "" : undefined}
+																	className="min-w-0"
+																>
+																	<ColorInput
+																		label={tok.name}
+																		labelActive={isOverridden}
+																		labelEnd={renderOverrideMark(isOverridden)}
+																		value={tok.value}
+																		swatchValue={
+																			resolved.resolvedFrom || resolved.value !== tok.value.trim()
+																				? resolved.value
+																				: undefined
+																		}
+																		onCommit={(v) =>
+																			v &&
+																			onApplyPatch(activeFile, {
+																				op: "setToken",
+																				name: tok.name,
+																				value: v,
+																				...(tok.file ? { file: tok.file } : {}),
+																				...modePatchFields,
+																			})
+																		}
+																	/>
+																</div>
+															);
+														})}
+													</div>
+												</InspectorSection>
+											) : null}
+											{otherTokens.length ? (
+												<InspectorSection
+													title="Values"
+													badge={otherTokens.length}
+													defaultOpen
+												>
+													<div className="grid grid-cols-1 gap-2 @sm/inspector:grid-cols-2 @xl/inspector:grid-cols-3">
+														{otherTokens.map(({ tok }) => {
+															const isOverridden = Boolean(isNonDefaultMode && overriddenTokenNames?.has(tok.name));
+															return (
+																<div
+																	key={`${tok.file ?? ""}:${tok.name}`}
+																	data-token-overridden={isOverridden ? "" : undefined}
+																	className="min-w-0"
+																>
+																	<PropInput
+																		label={tok.name}
+																		labelActive={isOverridden}
+																		labelEnd={renderOverrideMark(isOverridden)}
+																		value={tok.value}
+																		onCommit={(v) =>
+																			v &&
+																			onApplyPatch(activeFile, {
+																				op: "setToken",
+																				name: tok.name,
+																				value: v,
+																				...(tok.file ? { file: tok.file } : {}),
+																				...modePatchFields,
+																			})
+																		}
+																	/>
+																</div>
+															);
+														})}
+													</div>
+												</InspectorSection>
+											) : null}
+										</>
+									);
+								})()
+							) : (
+								<Empty className="py-10">
+									<EmptyHeader>
+										<EmptyMedia variant="icon"><PaletteIcon /></EmptyMedia>
+										<EmptyTitle>No CSS tokens</EmptyTitle>
+										<EmptyDescription>
+											Define custom properties inside <code className="font-mono">:root {"{ --accent: ... }"}</code> or import a W3C DTCG <code className="font-mono">.tokens.json</code> / <code className="font-mono">.resolver.json</code> file.
+										</EmptyDescription>
+									</EmptyHeader>
+									{canEditTokens ? (
+										<EmptyContent>
+											<Button
+												size="sm"
+												variant="outline"
+												data-action="tokens-import"
+												onClick={openTokenPicker}
+											>
+												<UploadIcon data-icon="inline-start" />
+												Import tokens
+											</Button>
+										</EmptyContent>
+									) : null}
+								</Empty>
+							)}
+						</div>
 					) : workspacePins.length ? (
 						<div className="flex flex-col gap-2.5">
 							<div className="flex flex-wrap items-center justify-between gap-2">
@@ -1059,6 +1457,7 @@ export const DesignInspector = memo(function DesignInspector({
 									</Button>
 									<Button
 										size="xs"
+										data-action="send"
 										onClick={() => onSendAllPins()}
 									>
 										<SendIcon data-icon="inline-start" />
@@ -1073,7 +1472,8 @@ export const DesignInspector = memo(function DesignInspector({
 											<div className="flex items-center justify-between gap-1.5">
 												<button
 													type="button"
-													className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+													data-action-row=""
+													className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left"
 													onClick={() => onFocusPin(pin.file, pin.nodeId)}
 												>
 													<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
@@ -1088,8 +1488,8 @@ export const DesignInspector = memo(function DesignInspector({
 													<XIcon />
 												</Button>
 											</div>
-											<p className="text-xs text-foreground">{pin.note}</p>
-											<span className="truncate font-mono text-[10px] text-muted-foreground">
+											<p className="select-text text-xs wrap-anywhere">{pin.note}</p>
+											<span className="font-mono text-[11px] wrap-anywhere text-muted-foreground">
 												{pin.file}{pin.lines ? ` · L${pin.lines.start}–${pin.lines.end}` : ""}
 											</span>
 										</div>

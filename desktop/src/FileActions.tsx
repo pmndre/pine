@@ -7,9 +7,10 @@ import { useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } fr
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { suggestedDownloadName } from "../electron/daemon.ts";
-import { api, type FileChange } from "./api.ts";
+import { agentBasePath, api, type FileChange } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { store, type Tab } from "./model.ts";
+import { canShareFiles, shareWorkspacePaths } from "./share.ts";
 import { errText, macKeys, plural } from "./text.ts";
 
 /** What "Show in …" is called on each system. */
@@ -98,7 +99,9 @@ export interface FileHost {
 export function useFileActions(host: FileHost) {
 	const { tab, root, isDir, open, selected, select, changed } = host;
 	const [deleting, setDeleting] = useState<string[]>();
-	const local = store.local && !store.remote;
+	const isPeer = tab.kind === "peer-chat";
+	const session = tab.viewSession;
+	const local = store.local && !store.remote && !isPeer;
 	const canDownload = !local && typeof bridge.download === "function";
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const abs = (p: string) => (p ? `${root}/${p}` : root!);
@@ -108,9 +111,10 @@ export function useFileActions(host: FileHost) {
 	const keptSaid = (kept: string[], what: string) => kept.length && store.flash(`${kept.join(", ")} ${kept.length === 1 ? "stays" : "stay"} where ${kept.length === 1 ? "it is" : "they are"}. The agent's own files can be edited but not ${what}.`, "warn", 6000);
 	/** Where a new name or a paste goes: into a folder, or beside a file; the top for nothing. */
 	const dirFor = (paths: string[]) => (paths.length === 1 ? (isDir(paths[0]) ? paths[0] : parentOf(paths[0])) : "");
-	const canPaste = (paths: string[]) => Boolean(clip && root && clip.root === root && paths.length <= 1);
+	const clipRoot = root && `${store.service.host ?? ""}\0${tab.peerName ?? ""}\0${store.home ?? ""}\0${root}`;
+	const canPaste = (paths: string[]) => Boolean(clip && clip.root === clipRoot && paths.length <= 1);
 	const change = async (c: FileChange) => {
-		const done = await store.attempt(() => api.changeFiles(tab.agent, tab.session, c));
+		const done = await store.attempt(() => api.changeFiles(tab.agent, session, c));
 		tab.codeTick++;
 		tab.touch();
 		return done;
@@ -127,6 +131,7 @@ export function useFileActions(host: FileHost) {
 			// The system's file manager can only show what lies on this computer; elsewhere the owner downloads copies.
 			...(local && root ? [entry("reveal", showIn, !some || one)] : []),
 			...(canDownload && some ? [entry("download", paths.length > 1 ? `Download ${paths.length} Items…` : "Download…", true, { keys: undefined })] : []),
+			...(canShareFiles() && some ? [entry("share", paths.length > 1 ? `Share ${paths.length} Items…` : "Share…", true, { keys: undefined })] : []),
 			sep("s1"),
 			entry("new-file", "New File…", paths.length <= 1, { keys: undefined }),
 			entry("new-folder", "New Folder…", paths.length <= 1, { keys: undefined }),
@@ -160,7 +165,12 @@ export function useFileActions(host: FileHost) {
 				return;
 			case "download":
 				if (canDownload && paths.length) {
-					void downloadFromView(`/agents/${encodeURIComponent(tab.agent)}/view/download`, { session: tab.session, paths }, suggestedDownloadName(paths, isDir, root));
+					void downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, paths }, suggestedDownloadName(paths, isDir, root));
+				}
+				return;
+			case "share":
+				if (canShareFiles() && paths.length) {
+					void shareWorkspacePaths(tab, paths, isDir, root);
 				}
 				return;
 			case "new-file":
@@ -181,8 +191,8 @@ export function useFileActions(host: FileHost) {
 				// What is cut is moved, and an agent's own files are not: they are left out, with a word why.
 				const kept = id === "cut" ? paths.filter(own) : [];
 				const taken = paths.filter((p) => !kept.includes(p));
-				if (!root || !taken.length) return void keptSaid(kept, "moved");
-				clip = { root, op: id === "cut" ? "move" : "copy", paths: taken };
+				if (!clipRoot || !taken.length) return void keptSaid(kept, "moved");
+				clip = { root: clipRoot, op: id === "cut" ? "move" : "copy", paths: taken };
 				store.flash(`${id === "cut" ? "Cut" : "Copied"} ${taken.length === 1 ? nameOf(taken[0]) : plural(taken.length, "item")}. Paste ${taken.length === 1 ? "it" : "them"} into a folder.`);
 				keptSaid(kept, "moved");
 				tab.touch();
@@ -190,13 +200,16 @@ export function useFileActions(host: FileHost) {
 			}
 			case "paste": {
 				if (!clip || !canPaste(paths)) return;
-				const { op, paths: from } = clip;
+				const pasted = clip;
+				const { op, paths: from } = pasted;
 				const done = await change({ op, paths: from, into: dir });
 				if (!done) return;
 				keptSaid(done.kept ?? [], "moved");
 				// What was cut is pasted once; what was copied can be pasted again.
-				if (op === "move") clip = undefined;
-				changed(op === "move" ? from.map((p, i) => [p, done.paths[i]] as [string, string]) : [], [], dir);
+				if (op === "move" && clip === pasted) clip = undefined;
+				// The daemon omits protected files from the list of destinations.
+				const moved = op === "move" ? from.filter((p) => !done.kept?.includes(p)) : [];
+				changed(moved.map((p, i) => [p, done.paths[i]]), [], dir);
 				select(done.paths);
 				return;
 			}
@@ -233,8 +246,12 @@ export function useFileActions(host: FileHost) {
 		const done = await change({ op: "delete", paths });
 		if (!done) return;
 		keptSaid([...skipped, ...(done.kept ?? [])], "deleted");
-		if (clip) clip.paths = clip.paths.filter((p) => !paths.some((g) => p === g || p.startsWith(`${g}/`)));
-		changed([], paths, undefined);
+		const gone = paths.filter((p) => !done.kept?.includes(p));
+		if (clip && clip.root === clipRoot) {
+			clip.paths = clip.paths.filter((p) => !gone.some((g) => p === g || p.startsWith(`${g}/`)));
+			if (!clip.paths.length) clip = undefined;
+		}
+		changed([], gone, undefined);
 		select([]);
 	};
 
@@ -299,6 +316,6 @@ export function useFileActions(host: FileHost) {
 	);
 
 	/** Whether a row is cut and waits to be pasted: drawn faded, as editors draw it. */
-	const isCut = (p: string) => Boolean(clip && clip.op === "move" && clip.root === root && clip.paths.includes(p));
+	const isCut = (p: string) => Boolean(clip && clip.op === "move" && clip.root === clipRoot && clip.paths.includes(p));
 	return { menu, keys, onCopy, onCut, onPaste, dialog, isCut, own };
 }

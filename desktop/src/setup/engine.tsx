@@ -10,10 +10,9 @@
 // (`Setup.type`), and nothing is sent: there is nobody to send it to.
 import { CpuIcon } from "lucide-react";
 import { Fragment, useEffect } from "react";
-import { COMPOSER_QUESTION, type HostedCard, QuestionCard, QuestionCardHost, type QuestionCardHostValue, QuestionTrace, useHostedCard } from "@/components/question-card";
+import { COMPOSER_QUESTION_CARD_SCROLL, DockedCardScroll, type HostedCard, QuestionCard, QuestionCardHost, type QuestionCardHostValue, QuestionTrace, useHostedCard } from "@/components/question-card";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { ScrollContent } from "@/components/scroll-content";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { Card } from "@/components/ui/card";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
 import type { AcpPrograms, ModelServer, Provider } from "../api.ts";
@@ -27,7 +26,7 @@ const DEFAULT = "Which default model should your agents run on?";
 /** How many models of the provider pine chose from the card offers besides pine's choice: with "Another…", six options at most. */
 const OTHERS = 4;
 /** The owner's message once the default model is chosen, as theirs: the main agent takes over from it. */
-export const GO_ON = "My agents have a model now. I am new to pine, so do not give me too much at once. Look at what is already set up, then ask me, with one question where I can tick several, about the few things most worth setting up first, and give me a way to leave it for later.";
+export const GO_ON = "I've picked a default model. I'm new to pine, so keep things simple. Check what's already configured, then ask me one multi-select question with a few useful things to set up first, plus an option to skip for now.";
 /** pine's one line for what the owner typed that names no option, while no model can answer it. */
 export const NO_MODEL_LINE = "There is no model yet to answer that. Pick one of the options, or type an option's name. Each description explains what the option means.";
 
@@ -110,13 +109,17 @@ class Setup extends Model {
 		return true;
 	}
 
+	private refreshId = 0;
+
 	async refresh(): Promise<void> {
+		const id = ++this.refreshId;
 		const [providers, servers, models, acp] = await Promise.all([
 			api.providers().catch(() => undefined),
 			api.modelServers().catch(() => undefined),
 			api.models().catch(() => undefined),
 			api.acp().catch(() => undefined),
 		]);
+		if (id !== this.refreshId) return;
 		if (providers) this.providers = providers;
 		if (servers) this.servers = servers;
 		if (models) this.models = models;
@@ -200,7 +203,7 @@ function Typed({ after }: { after: number }) {
 						</Bubble>
 					</MessageContent>
 				</Message>
-				<Message data-slot="setup-no-model">
+				<Message data-item="setup-no-model">
 					<MessageContent className="select-text">
 						<p>{NO_MODEL_LINE}</p>
 					</MessageContent>
@@ -220,7 +223,7 @@ export function SetupScript({ tab }: { tab: Tab }) {
 	if (!facts) return null;
 	return (
 		<div className="flex flex-col gap-4">
-			<Message data-slot="setup-welcome">
+			<Message data-item="setup-welcome">
 				<MessageContent className="select-text">
 					<p>
 						This conversation sets pine up. Your agents need a model to think with, and that is the one thing pine needs before they can answer you. Choose below how they should run. Once a model answers, {facts.main.id} takes over here and helps with the rest, as far as you want to go today.
@@ -249,6 +252,23 @@ export function SetupScript({ tab }: { tab: Tab }) {
 			{!problem && chosenNow(tab) ? <QuestionTrace data-item="setup-answer" question={DEFAULT} answer={setup.chose ?? facts.main.model} answered by="you" /> : null}
 		</div>
 	);
+}
+
+// A branch can replace its card without redrawing SetupCard. Only a new card resets the
+// viewport, never a keystroke, a refreshed list of options or an installation progress update.
+function watchStep(content: HTMLDivElement | null) {
+	if (!content) return;
+	const reveal = () => {
+		const viewport = content.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]") ?? content.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
+		if (!viewport) return;
+		viewport.scrollTop = 0;
+		viewport.scrollIntoView({ block: "nearest" });
+		content.querySelector<HTMLElement>("[data-slot=questionnaire-input]:focus")?.scrollIntoView({ block: "nearest" });
+	};
+	reveal();
+	const observer = new MutationObserver(reveal);
+	observer.observe(content, { childList: true });
+	return () => observer.disconnect();
 }
 
 /** The step that is open, as a card above the composer of "Onboarding": nothing once every step is done. */
@@ -329,11 +349,11 @@ export function SetupCard({ tab }: { tab: Tab }) {
 		);
 	} else return null;
 	return (
-		<ScrollArea data-slot="composer-question" className={COMPOSER_QUESTION}>
-			<ScrollContent>
+		<Card ref={watchStep} size="sm" data-slot="composer-question" className="min-h-0 shrink gap-0 py-0">
+			<DockedCardScroll.Provider value={COMPOSER_QUESTION_CARD_SCROLL}>
 				{/* Whichever step drew the card, what the owner types is matched against it (`setup.type`) while no model answers. */}
 				<QuestionCardHost.Provider value={setup.host}>{card}</QuestionCardHost.Provider>
-			</ScrollContent>
-		</ScrollArea>
+			</DockedCardScroll.Provider>
+		</Card>
 	);
 }

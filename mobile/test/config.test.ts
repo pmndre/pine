@@ -44,9 +44,12 @@ test("the iOS app: iOS 17 and later, and a sentence for the local network prompt
 	assert.match(project, /PRODUCT_BUNDLE_IDENTIFIER = "\$\(PINE_BUNDLE_ID\)";/);
 });
 
-test("the iOS app asks for nothing but the local network (no camera: a pairing link comes by its pine: address), and takes that scheme", () => {
+test("the iOS app asks for nothing beyond local network and on-device dictation (no camera: a pairing link comes by its pine: address), and takes that scheme", () => {
 	const plist = fs.readFileSync(path.join(import.meta.dirname, "../ios/App/App/Info.plist"), "utf8");
-	assert.deepEqual([...plist.matchAll(/<key>(NS\w*UsageDescription)<\/key>/g)].map((m) => m[1]), ["NSLocalNetworkUsageDescription"]);
+	assert.deepEqual(
+		[...plist.matchAll(/<key>(NS\w*UsageDescription)<\/key>/g)].map((m) => m[1]),
+		["NSLocalNetworkUsageDescription", "NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"],
+	);
 	assert.match(plist, /<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>pine<\/string>\s*<\/array>/);
 });
 
@@ -97,9 +100,47 @@ test("the privacy manifest is a resource of the App target, so it lands in App.a
 
 const manifest = fs.readFileSync(path.join(import.meta.dirname, "../android/app/src/main/AndroidManifest.xml"), "utf8");
 
-test("the Android app asks for the network and the network's state (libwebrtc's, given at install) and nothing else: no camera, a pairing link comes as an App Link", () => {
-	assert.deepEqual([...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"/g)].map((m) => m[1]).sort(), ["android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET"]);
+test("the Android app asks for network, network state, notifications, microphone, and media playback foreground service and nothing else: no camera, a pairing link comes as an App Link", () => {
+	assert.deepEqual([...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"/g)].map((m) => m[1]).sort(), [
+		"android.permission.ACCESS_NETWORK_STATE",
+		"android.permission.FOREGROUND_SERVICE",
+		"android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+		"android.permission.INTERNET",
+		"android.permission.POST_NOTIFICATIONS",
+		"android.permission.POST_PROMOTED_NOTIFICATIONS",
+		"android.permission.RECORD_AUDIO",
+	]);
 	assert.doesNotMatch(manifest, /<uses-feature|<permission\b|uses-permission-sdk/);
+});
+
+test("release.yml and smoke.mjs APK permission allowlists stay in sync with AndroidManifest.xml", () => {
+	const manifestPerms = [...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"/g)].map((m) => m[1]);
+	// Merged by Firebase Messaging at build time, not declared in our AndroidManifest.xml.
+	const mergedPerms = [
+		"android.permission.WAKE_LOCK",
+		"com.google.android.c2dm.permission.RECEIVE",
+	];
+	const expected = [...new Set([...manifestPerms, ...mergedPerms])].sort();
+
+	const releaseWorkflow = fs.readFileSync(path.join(import.meta.dirname, "../../.github/workflows/release.yml"), "utf8");
+	const releaseBlock = releaseWorkflow.match(/name: What the APK asks of a phone[\s\S]*?diff -u/)?.[0];
+	assert.ok(releaseBlock, "could not find APK permission check step in .github/workflows/release.yml");
+	assert.match(releaseBlock, /uses-permission: name='\$app\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'/);
+	const releasePerms = [...releaseBlock.matchAll(/uses-permission: name='([^']+)'/g)]
+		.map((m) => m[1])
+		.filter((name) => name !== "$app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+		.sort();
+	assert.deepEqual(releasePerms, expected, ".github/workflows/release.yml APK permission allowlist drifted from AndroidManifest.xml");
+
+	const smoke = fs.readFileSync(path.join(import.meta.dirname, "../scripts/smoke.mjs"), "utf8");
+	const smokeBlock = smoke.match(/const wanted = \[[\s\S]*?\];/)?.[0];
+	assert.ok(smokeBlock, "could not find APK permission allowlist in mobile/scripts/smoke.mjs");
+	assert.match(smokeBlock, /uses-permission: name='\$\{own\}'/);
+	const smokePerms = [...smokeBlock.matchAll(/uses-permission: name='([^']+)'/g)]
+		.map((m) => m[1])
+		.filter((name) => name !== "${own}")
+		.sort();
+	assert.deepEqual(smokePerms, expected, "mobile/scripts/smoke.mjs APK permission allowlist drifted from AndroidManifest.xml");
 });
 
 test("only a debug build trusts an authority besides the system's (the smoke run's), and only as Android's debug-overrides, which a debuggable app alone applies", () => {
@@ -121,4 +162,15 @@ test("the Android app opens the official service's address, https only, verified
 	assert.match(body, /android\.intent\.category\.DEFAULT/);
 	const data = [...body.matchAll(/<data\s([^>]*?)\/>/g)].map((m) => Object.fromEntries([...m[1].matchAll(/android:(\w+)="([^"]*)"/g)].map(([, k, v]) => [k, v])));
 	assert.deepEqual(data, [{ scheme: "https", host: new URL(OFFICIAL_SERVICE).host, path: "/" }]);
+});
+
+test("the Android app registers as an Android digital assistant app (ACTION_ASSIST + CATEGORY_DEFAULT on MainActivity)", () => {
+	const mainActivity = manifest.match(/<activity\b[^>]*android:name="\.MainActivity"[^>]*>([\s\S]*?)<\/activity>/)?.[0];
+	assert.ok(mainActivity, "MainActivity block missing from AndroidManifest.xml");
+	assert.match(mainActivity, /android:exported="true"/);
+	const filters = [...mainActivity.matchAll(/<intent-filter\b[^>]*>([\s\S]*?)<\/intent-filter>/g)].filter((m) =>
+		m[1].includes("android.intent.action.ASSIST"),
+	);
+	assert.equal(filters.length, 1);
+	assert.match(filters[0][1], /android\.intent\.category\.DEFAULT/);
 });

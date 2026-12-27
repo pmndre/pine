@@ -81,10 +81,10 @@ export const harnessHome = (home: string, id: string) => path.join(acpDir(home),
 /** What is installed. A file that does not load counts as nothing installed, and says why. */
 export function readAcp(home: string, warn: (problem: string) => void = () => {}): AcpFile {
 	const file = acpFile(home);
-	if (!fs.existsSync(file)) return { harnesses: {} };
+	if (!fs.existsSync(file)) return { harnesses: Object.create(null) };
 	try {
 		const json = JSON.parse(fs.readFileSync(file, "utf8"));
-		const harnesses: Record<string, AcpEntry> = {};
+		const harnesses: Record<string, AcpEntry> = Object.create(null);
 		for (const [id, e] of Object.entries<any>(json?.harnesses ?? {})) {
 			const problem = entryProblem(id, e);
 			if (problem) warn(`${file}: ${problem}`);
@@ -93,7 +93,7 @@ export function readAcp(home: string, warn: (problem: string) => void = () => {}
 		return { harnesses, idleMinutes: typeof json.idleMinutes === "number" ? json.idleMinutes : undefined };
 	} catch (e) {
 		warn(`${file} does not load: ${errText(e)}`);
-		return { harnesses: {} };
+		return { harnesses: Object.create(null) };
 	}
 }
 
@@ -136,6 +136,7 @@ export class Rpc {
 	private buf = "";
 	closed?: Error;
 	private out: NodeJS.WritableStream;
+	private detach: () => void;
 	private handle: (method: string, params: any) => Promise<unknown> | unknown;
 	private log?: Logger;
 	constructor(out: NodeJS.WritableStream, input: NodeJS.ReadableStream, handle: (method: string, params: any) => Promise<unknown> | unknown, log?: Logger) {
@@ -143,7 +144,7 @@ export class Rpc {
 		this.handle = handle;
 		this.log = log;
 		input.setEncoding?.("utf8");
-		input.on("data", (chunk: string) => {
+		const onData = (chunk: string) => {
 			this.buf += chunk;
 			for (let i = this.buf.indexOf("\n"); i >= 0; i = this.buf.indexOf("\n")) {
 				const line = this.buf.slice(0, i).trim();
@@ -152,7 +153,9 @@ export class Rpc {
 			}
 			// A line without an end that grows without bound is no message of ACP's.
 			if (this.buf.length > 64 * 1024 * 1024) this.buf = "";
-		});
+		};
+		this.detach = () => input.off("data", onData);
+		input.on("data", onData);
 	}
 
 	private take(line: string): void {
@@ -188,13 +191,21 @@ export class Rpc {
 		this.out.write(`${JSON.stringify(msg)}\n`);
 	}
 
-	request<T = any>(method: string, params: unknown): Promise<T> {
-		if (this.closed) return Promise.reject(this.closed);
+	async request<T = any>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
+		if (this.closed) throw this.closed;
+		signal?.throwIfAborted();
 		const id = this.next++;
-		return new Promise<T>((resolve, reject) => {
-			this.waiting.set(id, { resolve, reject });
+		const { promise, resolve, reject } = Promise.withResolvers<T>();
+		const abort = () => reject(signal?.reason);
+		this.waiting.set(id, { resolve, reject });
+		signal?.addEventListener("abort", abort, { once: true });
+		try {
 			this.write({ jsonrpc: "2.0", id, method, params });
-		});
+			return await promise;
+		} finally {
+			this.waiting.delete(id);
+			signal?.removeEventListener("abort", abort);
+		}
 	}
 
 	notify(method: string, params: unknown): void {
@@ -202,7 +213,10 @@ export class Rpc {
 	}
 
 	close(why: Error): void {
-		this.closed ??= why;
+		if (this.closed) return;
+		this.closed = why;
+		this.detach();
+		this.buf = "";
 		for (const w of this.waiting.values()) w.reject(why);
 		this.waiting.clear();
 	}
@@ -244,6 +258,12 @@ export function harnessRoots(cfg: PineConfig, id: string, entry: AcpEntry, opts?
 		others: Object.values(cfg.agents).map((a) => realish(a.workspace)),
 		sources: [],
 	};
+}
+
+/** A link inside the program's home could point to a different session or to its sign-in files. */
+export function acpSessionDir(own: string, parts: string[], resolve = realish): string | undefined {
+	const dir = path.join(own, ...parts);
+	return dir !== own && isInside(own, dir) && resolve(dir) === dir ? dir : undefined;
 }
 
 /** What a program's refusal says, and where it wants a sign-in (ACP's auth_required, -32000), the command that does it. */
@@ -449,6 +469,10 @@ interface Sess {
 	/** The number of the last prompt sent, and whether it still runs. */
 	seq: number;
 	prompting: boolean;
+	/** Keep watching pi's run between steps while it executes our tools. */
+	unwatch?: () => void;
+	/** Stop waiting for replies if the program ignores session/cancel or the session closes. */
+	prompts?: AbortController;
 	/** Completion promise of the active `session/prompt` RPC, used to await steering handoffs. */
 	promptDone?: Promise<void>;
 	/** Earlier prompt sequences superseded by a concurrent steering prompt (so their usage is still counted). */
@@ -458,7 +482,7 @@ interface Sess {
 	/** Bounded wait for a cancelled `session/prompt` RPC to settle so a hung harness cannot deadlock the next turn. */
 	cancelTimer?: NodeJS.Timeout;
 	/** Tool calls of the program's own it announced, with how many of pine's had been made by then. */
-	own: Map<string, { title: string; kind?: string; bridged: number; refused?: boolean }>;
+	own: Map<string, { title: string; kind?: string; name?: string; bridged: number; refused?: boolean; progressedAfterRefusal?: boolean; rawInput?: unknown }>;
 	bridged: number;
 	model?: string;
 	effort?: string;
@@ -468,6 +492,8 @@ interface Sess {
 	context?: { tokens: number; window: number };
 	/** Cumulative session cost as the program last reported it (`usage_update.cost`), for step deltas. */
 	cost?: AcpCost;
+	/** Consecutive pre-stream NOT_FOUND errors on this session; a repeat closes the session so the next retry opens fresh. */
+	notFoundRetries?: number;
 	/** What the conversation is, for notes and marks. */
 	conv: Conversation;
 }
@@ -490,7 +516,6 @@ interface Proc {
 	id: string;
 	child: ChildProcess;
 	rpc: Rpc;
-	ready: Promise<any>;
 	caps: any;
 	sessions: Map<string, Sess>;
 	idle?: NodeJS.Timeout;
@@ -586,8 +611,8 @@ export class AcpHost {
 	private spawning = new Map<string, ChildProcess>();
 	private bySess = new Map<string, Sess>();
 	private byWord = new Map<string, Sess>();
-	/** The tools of a session that is being opened, by its word: what the bridge lists before the session is there. */
-	private early = new Map<string, Sess["tools"]>();
+	/** The tools (and harness id) of a session that is being opened, by its word: what the bridge lists before the session is there. */
+	private early = new Map<string, { harness: string; tools: Sess["tools"] }>();
 	/** The last usage limit each program reported, by its id. */
 	private limits = new Map<string, AcpLimit>();
 	/** Learned context windows by `harness:model` (`null` caches a miss), from `usage_update.size` and persisted session notes. */
@@ -598,8 +623,7 @@ export class AcpHost {
 	private closing = new Map<string, Promise<void>>();
 	private door?: http.Server;
 	private doorPort = 0;
-	private file: AcpFile = { harnesses: {} };
-	private watched = new WeakSet<AbortSignal>();
+	private file: AcpFile = { harnesses: Object.create(null) };
 	/** How long to wait for a cancelled `session/prompt` RPC to settle before releasing the session for the next prompt. */
 	private cancelSettleMs = 2_000;
 
@@ -654,6 +678,7 @@ export class AcpHost {
 		for (const p of this.procs.values()) p.then((proc) => this.kill(proc, "pine stopped")).catch(() => {});
 		this.procs.clear();
 		this.door?.close();
+		this.door?.closeAllConnections();
 		this.door = undefined;
 		this.doorReady = undefined;
 		this.doorPort = 0;
@@ -662,13 +687,13 @@ export class AcpHost {
 
 	/**
 	 * Forget a conversation's session: a program that can close it closes it now, keeping its resume note unless a one-off.
-	 * One that cannot close it, or cannot resume a conversation that goes on, keeps it open: a new session would lose its context.
+	 * Keep a continuing session open if the program cannot close and resume it. One-offs never need the bridge again.
 	 */
 	forget(piSession: string, keepNote = true): void {
 		this.noticeOnly.delete(piSession);
 		const s = this.bySess.get(piSession);
 		const can = s?.proc.caps?.agentCapabilities?.sessionCapabilities;
-		if (!s || !can?.close || (keepNote && !can.resume)) return;
+		if (!s || (keepNote && (!can?.close || !can.resume))) return;
 		if (keepNote) this.note(s);
 		else this.unnote(s);
 		const closed = this.close(s);
@@ -690,9 +715,11 @@ export class AcpHost {
 			const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...PLAIN });
 			const option = (Array.isArray(created?.configOptions) ? created.configOptions : []).find((o: any) => o?.category === "model");
 			models = (Array.isArray(option?.options) ? option.options : []).flatMap((v: any) => (Array.isArray(v?.options) ? v.options : [v])).filter((v: any) => typeof v?.value === "string").map((v: any) => ({ id: String(v.value), ...(typeof v.name === "string" ? { name: v.name.slice(0, 80) } : {}) }));
-			if (typeof created?.sessionId === "string" && proc.caps?.agentCapabilities?.sessionCapabilities?.close) await proc.rpc.request("session/close", { sessionId: created.sessionId }).catch(() => {});
+			if (typeof created?.sessionId === "string") await this.closeRemote(proc, created.sessionId);
 		} catch (e) {
 			signIn = errText(e);
+		} finally {
+			this.idleLater(proc);
 		}
 		const file = readAcp(this.cfg.home);
 		const entry = file.harnesses[id];
@@ -740,19 +767,20 @@ export class AcpHost {
 		return [...this.procs.keys()];
 	}
 
-	/** Read-only folders inside an ACP program's home that this conversation may read (e.g. Antigravity's spilled large tool outputs). */
+	/** Read-only folders inside an ACP program's home that this conversation may read (e.g. Antigravity's spilled large tool outputs and lazy pine MCP schemas). */
 	readableDirs(piSessionId: string): string[] {
 		const sess = this.bySess.get(piSessionId);
 		if (!sess) return [];
 		if (!/^[A-Za-z0-9._-]+$/.test(sess.id) || sess.id === "." || sess.id === "..") return [];
 		if (sess.harness.startsWith("antigravity")) {
 			const own = realish(harnessHome(this.cfg.home, sess.harness));
-			const gemini = path.join(own, ".gemini");
 			// Native Antigravity CLI defaults its app-data dir to `.gemini/antigravity-cli/` when `--app-data-dir` is omitted.
-			// Keep every resolved path strictly inside the harness home so a symlink cannot escape the sandbox.
 			return [...new Set([sess.harness, "antigravity-cli"])]
-				.map((dir) => realish(path.join(gemini, dir, "brain", sess.id, ".system_generated")))
-				.filter((dir) => dir !== own && isInside(own, dir));
+				.flatMap((dir) => [
+					acpSessionDir(own, [".gemini", dir, "brain", sess.id, ".system_generated"]),
+					acpSessionDir(own, [".gemini", dir, "mcp", "pine"]),
+				])
+				.filter((dir) => dir !== undefined);
 		}
 		return [];
 	}
@@ -779,12 +807,18 @@ export class AcpHost {
 			out.end({ ...msg });
 		};
 		(async () => {
+			options?.signal?.throwIfAborted();
 			const why = cannotRun();
 			if (why) return fail("error", `${this.nameOf(id)} cannot run: ${why}.`);
 			const conv = options?.sessionId ? this.find(options.sessionId) : undefined;
 			if (!conv || !options?.sessionId) return await this.once(id, model, context, options, msg, out);
-			const sess = await this.sessionFor(id, conv, options.sessionId, model, context, options);
-			await this.step(sess, context, options, msg, out);
+			const msgs = nonSystem(context.messages);
+			const sess = await this.sessionFor(id, conv, options.sessionId, model, context, msgs, options);
+			try {
+				await this.step(sess, context, msgs, options, msg, out);
+			} finally {
+				if (msg.stopReason !== "toolUse") sess.unwatch?.();
+			}
 		})().catch((e) => fail(options?.signal?.aborted ? "aborted" : "error", `${this.nameOf(id)}: ${signInHint(id, e)}`));
 		return out;
 	}
@@ -796,12 +830,13 @@ export class AcpHost {
 	/** A request without a conversation (a summary, the judge of a goal): a session of its own, no tools, one prompt, closed after. */
 	private async once(id: string, model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
 		const proc = await this.proc(id);
-		const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.openParams(proc, context) });
+		const created = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.openParams(proc, context, false) }, options?.signal);
 		const sess = this.newSess(id, proc, created, "", { agent: "", key: "", cwd: "", taint: () => {} });
-		await this.choose(sess, model, options);
-		const blocks = this.blocks(proc, [...this.systemFallback(proc, context, true), { type: "text", text: transcript(nonSystem(context.messages)) }]);
-		this.prompt(sess, blocks);
 		try {
+			await this.choose(sess, model, options);
+			options?.signal?.throwIfAborted();
+			const blocks = this.blocks(proc, [...this.systemFallback(proc, context, true, false), { type: "text", text: transcript(nonSystem(context.messages)) }]);
+			this.prompt(sess, blocks);
 			await this.consume(sess, options, msg, out);
 		} finally {
 			this.close(sess);
@@ -809,8 +844,7 @@ export class AcpHost {
 	}
 
 	/** The conversation's session: the one it has, or a new one that is handed the conversation so far. */
-	private async sessionFor(id: string, conv: Conversation, pi: string, model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions): Promise<Sess> {
-		const msgs = nonSystem(context.messages);
+	private async sessionFor(id: string, conv: Conversation, pi: string, model: Model<any>, context: TranscriptContext, msgs: Message[], options?: SimpleStreamOptions): Promise<Sess> {
 		const tools = await resolveToolDeclarations(getCurrentTools(context.messages), options?.onPayload, model, (err) =>
 			this.log.warn(`ACP ${id}: onPayload failed while resolving tool schemas for ${conv.key}: ${err instanceof Error ? err.message : String(err)}`),
 		);
@@ -852,11 +886,13 @@ export class AcpHost {
 		if (!sess) {
 			// A program may answer a resume before an earlier close of the same session (it handles requests side by side).
 			await this.closing.get(pi);
+			options?.signal?.throwIfAborted();
 			const proc = await this.proc(id);
+			options?.signal?.throwIfAborted();
 			const word = crypto.randomBytes(18).toString("base64url");
 			// A program may connect to the bridge while it opens the session (Claude Code does, and lists the tools then):
 			// the door knows the word and the tools before session/new returns.
-			this.early.set(word, tools);
+			this.early.set(word, { harness: id, tools });
 			// Its own home, not the conversation's folder: its sandbox closes that, and a program that checks its folder (Claude Code)
 			// refuses one it cannot read. pine's tools work in the conversation's folder, and the note before each message names it.
 			let created: any;
@@ -867,13 +903,14 @@ export class AcpHost {
 				const note = resumeNote ?? readNotes(this.cfg.home, id)[pi];
 				if (note && proc.caps?.agentCapabilities?.sessionCapabilities?.resume && note.seen <= msgs.length && printOf(msgs.slice(0, note.seen)) === note.print) {
 					try {
-						created = { ...(await proc.rpc.request("session/resume", { sessionId: note.session, ...open })), sessionId: note.session };
+						created = { ...(await proc.rpc.request("session/resume", { sessionId: note.session, ...open }, options?.signal)), sessionId: note.session };
 						resumed = note;
 					} catch (e) {
+						options?.signal?.throwIfAborted();
 						this.log.info(`ACP ${id}: could not take up the session of ${conv.key} again (${errText(e)}); it is told the conversation anew`);
 					}
 				}
-				created ??= await proc.rpc.request("session/new", open);
+				created ??= await proc.rpc.request("session/new", open, options?.signal);
 			} finally {
 				this.early.delete(word);
 			}
@@ -908,13 +945,6 @@ export class AcpHost {
 		}
 		sess.conv = conv;
 		sess.tools = tools;
-		// pi's stop holds for the whole run, also while it runs a tool between two steps: the program's turn is cancelled then too.
-		const signal = options?.signal;
-		if (signal && !this.watched.has(signal)) {
-			this.watched.add(signal);
-			const s = sess;
-			signal.addEventListener("abort", () => this.cancel(s), { once: true });
-		}
 		await this.choose(sess, model, options);
 		// Only restore a resumed session's context window when it belongs to the active target model.
 		if (resumed?.context && (model.id === DEFAULT_MODEL || resumed.model === model.id)) sess.context = resumed.context;
@@ -948,12 +978,14 @@ export class AcpHost {
 		const set = async (category: string, value: string) => {
 			const o = sess.options[category];
 			if (!o || !o.values.includes(value)) return false;
-			const r: any = await sess.proc.rpc.request("session/set_config_option", { sessionId: sess.id, configId: o.id, value }).catch((e) => {
-				this.log.warn(`ACP ${sess.harness}: could not set ${category} to ${value}`, errText(e));
-				return undefined;
-			});
-			this.takeOptions(sess, r?.configOptions);
-			return true;
+			try {
+				const r = await sess.proc.rpc.request("session/set_config_option", { sessionId: sess.id, configId: o.id, value }, options?.signal);
+				this.takeOptions(sess, r?.configOptions);
+				return true;
+			} catch (e) {
+				if (!options?.signal?.aborted) this.log.warn(`ACP ${sess.harness}: could not set ${category} to ${value}`, errText(e));
+				return false;
+			}
 		};
 		const prev = this.modelOf(sess);
 		if (model.id !== DEFAULT_MODEL && sess.model !== model.id && (await set("model", model.id))) {
@@ -971,20 +1003,26 @@ export class AcpHost {
 	}
 
 	/** What opens a session: `PLAIN`, and pine's prompt where the program takes one (ACP's `systemPrompt` first, else Antigravity's `_meta`). */
-	private openParams(proc: Proc, context: TranscriptContext): { systemPrompt?: { mode: string; content: Array<{ type: "text"; text: string }> }; _meta: Record<string, unknown> } {
+	private openParams(proc: Proc, context: TranscriptContext, hasTools = true): { systemPrompt?: { mode: string; content: Array<{ type: "text"; text: string }> }; _meta: Record<string, unknown> } {
 		const text = systemText(context.messages);
 		const mode = promptMode(proc);
 		if (!text || !mode) return { ...PLAIN };
 		if (acpPromptMode(proc)) return { systemPrompt: { mode, content: [{ type: "text", text }] }, ...PLAIN };
+		// Native Antigravity CLI ignores `_meta.antigravity.enabledTools: []` and keeps its own built-in tools
+		// declared alongside `mcp_pine_*`. Tell the model directly to use only pine's tools (or none in toolless
+		// helper runs) so it does not waste turns calling built-ins blocked by our PreToolUse hook.
+		const suffix = hasTools ? ANTIGRAVITY_TOOLS_ONLY : ANTIGRAVITY_NO_TOOLS;
 		// A deep merge: a plain spread would drop PLAIN's own-tools lockdown beside the prompt.
-		return { _meta: { ...PLAIN._meta, antigravity: { ...PLAIN._meta.antigravity, systemPrompt: { append: text } } } };
+		return { _meta: { ...PLAIN._meta, antigravity: { ...PLAIN._meta.antigravity, systemPrompt: { append: `${text}\n\n${suffix}` } } } };
 	}
 
 	/** pine's prompt as the first words of the first prompt, where the program takes none for a session. */
-	private systemFallback(proc: Proc, context: TranscriptContext, first: boolean): AcpBlock[] {
+	private systemFallback(proc: Proc, context: TranscriptContext, first: boolean, hasTools = true): AcpBlock[] {
 		if (!first || promptMode(proc)) return [];
 		const text = systemText(context.messages);
-		return text ? [{ type: "text", text: `<instructions from the owner of this session>\n${text}\n</instructions from the owner of this session>` }] : [];
+		if (!text) return [];
+		const extra = isNativeAntigravityCli(proc.id, this.file.harnesses[proc.id]) ? `\n\n${hasTools ? ANTIGRAVITY_TOOLS_ONLY : ANTIGRAVITY_NO_TOOLS}` : "";
+		return [{ type: "text", text: `<instructions from the owner of this session>\n${text}${extra}\n</instructions from the owner of this session>` }];
 	}
 
 	/** Consume whether the last completed step of a pi session contained only pine's own-tool notice(s) and no model text. */
@@ -996,12 +1034,29 @@ export class AcpHost {
 	}
 
 	/** One step: hand the program what is new since the last one, and pass on what it says until it calls a tool or ends its turn. */
-	private async step(sess: Sess, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
+	private async step(sess: Sess, context: TranscriptContext, msgs: Message[], options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
 		if (sess.pi) this.noticeOnly.delete(sess.pi);
-		const msgs = nonSystem(context.messages);
-		const lastAnswer = msgs.findLastIndex((m) => m.role === "assistant");
-		const fresh = msgs.slice(Math.max(sess.seen, lastAnswer + 1));
+		const signal = options?.signal;
+		if (signal?.aborted) {
+			this.cancel(sess);
+			msg.stopReason = "aborted";
+			msg.errorMessage = "Request was aborted";
+			out.push({ type: "error", reason: "aborted", error: { ...msg } });
+			out.end({ ...msg });
+			return;
+		}
+		// pi's stop also holds between steps while it runs a tool. Never let an old run cancel a later one.
+		sess.unwatch?.();
+		if (signal) {
+			const stop = () => this.cancel(sess);
+			signal.addEventListener("abort", stop, { once: true });
+			sess.unwatch = () => {
+				signal.removeEventListener("abort", stop);
+				sess.unwatch = undefined;
+			};
+		}
 		const first = sess.seen === 0;
+		const fresh = freshSlice(msgs, sess.seen);
 		const results = new Map<string, McpResult>();
 		const words: AcpBlock[] = [];
 		for (const m of fresh) {
@@ -1097,7 +1152,7 @@ export class AcpHost {
 				sess.undo = undo;
 			}
 		}
-		await this.consume(sess, options, msg, out);
+		await this.consume(sess, options, msg, out, hadHeld);
 	}
 
 	/** Start the next prompt from queued pending blocks / late tool results, if any. */
@@ -1121,17 +1176,19 @@ export class AcpHost {
 
 	/**
 	 * Whether MCP tool-result and mid-tool steered images should be delivered via a concurrent `session/prompt`
-	 * instead of inside the MCP `tools/call` response (Antigravity offloads external MCP images to disk).
+	 * instead of inside the MCP `tools/call` response (Antigravity's native Go CLI offloads external MCP images
+	 * to disk and supports concurrent prompt takeover; legacy `agy_acp_server` rejects concurrent prompts).
 	 */
 	private shouldSteerMcpImages(sess: Sess): boolean {
-		return sess.harness.startsWith("antigravity") && sess.proc.caps?.agentCapabilities?.promptCapabilities?.image === true && sess.prompting && sess.cancelled !== sess.seq;
+		return canSteerMcpImages(sess.harness, this.file.harnesses[sess.harness]) && sess.proc.caps?.agentCapabilities?.promptCapabilities?.image === true && sess.prompting && sess.cancelled !== sess.seq;
 	}
 
 	private prompt(sess: Sess, prompt: any[]): void {
 		const seq = ++sess.seq;
 		sess.prompting = true;
+		if (!sess.prompts || sess.prompts.signal.aborted) sess.prompts = new AbortController();
 		sess.promptDone = sess.proc.rpc
-			.request("session/prompt", { sessionId: sess.id, prompt })
+			.request("session/prompt", { sessionId: sess.id, prompt }, sess.prompts.signal)
 			.then(
 				(r: any) => this.push(sess, { t: "end", seq, reason: String(r?.stopReason ?? "end_turn"), usage: promptUsageOf(r?.usage) }),
 				(e) => {
@@ -1159,24 +1216,23 @@ export class AcpHost {
 		sess.wake?.();
 	}
 
-	private async next(sess: Sess, signal?: AbortSignal): Promise<Ev | undefined> {
-		while (!sess.queue.length) {
-			if (signal?.aborted) return undefined;
-			await new Promise<void>((resolve) => {
-				const done = () => {
-					sess.wake = undefined;
-					signal?.removeEventListener("abort", done);
-					resolve();
-				};
-				sess.wake = done;
-				signal?.addEventListener("abort", done, { once: true });
-			});
-		}
-		return sess.queue.shift();
+	/** After a tool call, give other calls from the same turn a moment to join the step. */
+	private waitForEvent(sess: Sess, signal: AbortSignal | undefined, settling: boolean): Promise<void> {
+		return new Promise((resolve) => {
+			const done = () => {
+				clearTimeout(timer);
+				sess.wake = undefined;
+				signal?.removeEventListener("abort", done);
+				resolve();
+			};
+			const timer = settling ? setTimeout(done, 40) : undefined;
+			sess.wake = done;
+			signal?.addEventListener("abort", done, { once: true });
+		});
 	}
 
 	/** Pass on what the program says until the step ends: at a call of pine's tools (`toolUse`), or with its turn. */
-	private async consume(sess: Sess, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
+	private async consume(sess: Sess, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream, hadHeld = false): Promise<void> {
 		const signal = options?.signal;
 		const content = msg.content as any[];
 		out.push({ type: "start", partial: { ...msg } });
@@ -1204,6 +1260,7 @@ export class AcpHost {
 		let hadOwnNotice = false;
 		let afterRefusal = false;
 		const finish = (reason: "stop" | "length" | "toolUse") => {
+			sess.notFoundRetries = 0;
 			close();
 			msg.stopReason = reason;
 			out.push({ type: "done", reason, message: { ...msg } });
@@ -1213,7 +1270,15 @@ export class AcpHost {
 			close();
 			const stopped = { content: [{ type: "text" as const, text: "Stopped by the owner." }], isError: true };
 			for (const h of calls) this.release(sess, h, stopped);
+			// If this prompt was aborted before the harness produced any output or tool calls (for example,
+			// `sendNow` interrupting right as a steered user message entered the session), roll `sess.seen`
+			// back so the follow-up turn still delivers the interrupted user message instead of dropping it.
+			const restore = !hadModelText && !calls.length && !hadHeld ? (sess.pendingUndo ?? sess.undo) : undefined;
 			this.cancel(sess);
+			if (restore) {
+				Object.assign(sess, restore);
+				this.note(sess);
+			}
 			msg.stopReason = "aborted";
 			msg.errorMessage = "Request was aborted";
 			out.push({ type: "error", reason: "aborted", error: { ...msg } });
@@ -1247,8 +1312,9 @@ export class AcpHost {
 			}
 		};
 		for (;;) {
-			const ev = calls.length ? (sess.queue.length ? sess.queue.shift() : await this.settle(sess, signal)) : await this.next(sess, signal);
+			if (!sess.queue.length && !signal?.aborted) await this.waitForEvent(sess, signal, calls.length > 0);
 			if (signal?.aborted) return abort();
+			const ev = sess.queue.shift();
 			if (!ev) {
 				if (calls.length) break;
 				continue;
@@ -1325,14 +1391,18 @@ export class AcpHost {
 				sess.pending = [];
 				sess.late = [];
 				sess.pendingUndo = undefined;
+				const execInfo = execError ? normalizeHarnessError(execError) : undefined;
 				msg.stopReason = "error";
-				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), execError ? "error" : ev.reason, execError ?? ev.error);
-				const retryable = Boolean(execError && isRetryableAssistantError(msg));
-				if (execError && !retryable) {
-					// A fatal executor error leaves the harness session broken: close it and drop its resume pointer so the next turn opens fresh.
+				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), execInfo ? "error" : ev.reason, execInfo ? execInfo.text : ev.error);
+				const retryable = Boolean(execInfo && isRetryableAssistantError(msg));
+				const repeatNotFound = Boolean(execInfo?.notFound && (sess.notFoundRetries = (sess.notFoundRetries ?? 0) + 1) >= 2);
+				if (execInfo && (repeatNotFound || (!retryable && !execInfo.keepSession))) {
+					// A fatal executor error (or a repeat NOT_FOUND after retrying the same session) leaves the harness session broken:
+					// close it and drop its resume pointer so the next turn/retry opens fresh.
+					if (repeatNotFound) this.log.info(`ACP ${sess.harness}: closing ${sess.conv.key} after repeated NOT_FOUND so the next retry opens fresh`);
 					this.unnote(sess);
 					await this.close(sess);
-				} else if ((ev.reason === "error" || retryable) && restore) {
+				} else if ((ev.reason === "error" || retryable || execInfo?.keepSession) && restore) {
 					Object.assign(sess, restore);
 					this.note(sess);
 				}
@@ -1354,22 +1424,6 @@ export class AcpHost {
 		finish("toolUse");
 	}
 
-	/** Wait a moment for more calls that belong to the same turn of the program's: several at once end one step. */
-	private async settle(sess: Sess, signal?: AbortSignal): Promise<Ev | undefined> {
-		if (sess.queue.length) return sess.queue.shift();
-		await new Promise<void>((resolve) => {
-			const t = setTimeout(resolve, 40);
-			sess.wake = () => {
-				clearTimeout(t);
-				sess.wake = undefined;
-				resolve();
-			};
-			signal?.addEventListener("abort", () => sess.wake?.(), { once: true });
-		});
-		sess.wake = undefined;
-		return sess.queue.shift();
-	}
-
 	private answer(sess: Sess, h: Held, r: McpResult): void {
 		sess.held.delete(h.id);
 		this.release(sess, h, r);
@@ -1384,6 +1438,7 @@ export class AcpHost {
 	}
 
 	private cancel(sess: Sess): void {
+		sess.unwatch?.();
 		const stopped = { content: [{ type: "text" as const, text: "Stopped by the owner." }], isError: true };
 		for (const h of [...sess.held.values()]) this.answer(sess, h, stopped);
 		for (const e of sess.queue) if (e.t === "call") this.release(sess, e.held, stopped);
@@ -1400,10 +1455,8 @@ export class AcpHost {
 			clearTimeout(sess.cancelTimer);
 			sess.cancelTimer = setTimeout(() => {
 				sess.cancelTimer = undefined;
-				if (sess.seq !== cancelledSeq || !sess.prompting) return;
-				sess.prompting = false;
-				this.idleLater(sess.proc);
-				if (sess.pending.length || sess.late.length || sess.wake) this.push(sess, { t: "end", seq: cancelledSeq, reason: "cancelled" });
+				// End the actual RPC wait, not just the step: the program may never reply.
+				if (sess.seq === cancelledSeq && sess.prompting) sess.prompts?.abort();
 			}, this.cancelSettleMs);
 			sess.cancelTimer.unref();
 		} else if (!sess.prompting) {
@@ -1467,20 +1520,21 @@ export class AcpHost {
 	 * each other's bridge. Deterministic from `pi` so `session/resume` passes the same folder.
 	 */
 	private sessionCwd(id: string, pi: string): string {
-		const own = harnessHome(this.cfg.home, id);
-		if (!PER_SESSION_CWD.has(id)) return realish(own);
-		const dir = path.join(own, "cwds", cwdKey(pi));
+		const own = realish(harnessHome(this.cfg.home, id));
+		if (!PER_SESSION_CWD.has(id)) return own;
+		const dir = acpSessionDir(own, ["cwds", cwdKey(pi)]);
+		if (!dir) throw new Error(`Remove the link from the program's session folder under ${own} and try again.`);
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-		return realish(dir);
+		return dir;
 	}
 
 	/** Remove empty per-session folders that no kept note and no live session names any more. */
 	private pruneCwds(id: string, keptPi: string[], proc: Proc): void {
-		const root = path.join(harnessHome(this.cfg.home, id), "cwds");
-		if (!fs.existsSync(root)) return;
+		const root = acpSessionDir(realish(harnessHome(this.cfg.home, id)), ["cwds"]);
+		if (!root || !fs.existsSync(root)) return;
 		const keep = new Set([...keptPi.map(cwdKey), ...[...proc.sessions.values()].map((s) => cwdKey(s.pi))]);
 		for (const d of fs.readdirSync(root, { withFileTypes: true })) {
-			if (keep.has(d.name) || d.isSymbolicLink() || !d.isDirectory()) continue;
+			if (keep.has(d.name) || !/^[a-f0-9]{24}$/.test(d.name) || !d.isDirectory()) continue;
 			try {
 				fs.rmdirSync(path.join(root, d.name));
 			} catch {
@@ -1493,25 +1547,18 @@ export class AcpHost {
 		this.cancel(sess);
 		clearTimeout(sess.cancelTimer);
 		sess.cancelTimer = undefined;
+		sess.prompts?.abort();
 		sess.proc.sessions.delete(sess.id);
 		if (this.bySess.get(sess.pi) === sess) this.bySess.delete(sess.pi);
 		if (sess.word) this.byWord.delete(sess.word);
-		let closing: Promise<void> = Promise.resolve();
-		if (sess.proc.caps?.agentCapabilities?.sessionCapabilities?.close) {
-			let timer: NodeJS.Timeout | undefined;
-			closing = Promise.race([
-				sess.proc.rpc.request("session/close", { sessionId: sess.id }).then(
-					() => {},
-					() => {},
-				),
-				new Promise<void>((r) => {
-					timer = setTimeout(r, 5_000);
-					timer.unref();
-				}),
-			]).finally(() => clearTimeout(timer));
-		}
 		this.idleLater(sess.proc);
-		return closing;
+		return this.closeRemote(sess.proc, sess.id);
+	}
+
+	private async closeRemote(proc: Proc, sessionId: string): Promise<void> {
+		if (proc.caps?.agentCapabilities?.sessionCapabilities?.close) {
+			await proc.rpc.request("session/close", { sessionId }, AbortSignal.timeout(5_000)).catch(() => {});
+		}
 	}
 
 	// --- Processes ---
@@ -1521,7 +1568,9 @@ export class AcpHost {
 		if (!p) {
 			p = this.start(id);
 			this.procs.set(id, p);
-			p.catch(() => this.procs.delete(id));
+			p.catch(() => {
+				if (this.procs.get(id) === p) this.procs.delete(id);
+			});
 		}
 		return p.then((proc) => {
 			if (!proc.gone) return proc;
@@ -1535,10 +1584,11 @@ export class AcpHost {
 		if (!entry) throw new Error(`no ACP program "${id}" is installed`);
 		const own = harnessHome(this.cfg.home, id);
 		fs.mkdirSync(path.join(own, "tmp"), { recursive: true, mode: 0o700 });
+		const log = this.log.child(`acp:${id}`);
+		if (isNativeAntigravityCli(id, entry)) ensureAntigravityHooks(own, log);
 		const argv = [...harnessArgv(this.cfg, id, entry), entry.command, ...(entry.args ?? [])];
 		const child = spawn(argv[0], argv.slice(1), { cwd: own, env: { ...harnessEnv(own, entry), ...plainEnv(id) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
 		this.spawning.set(id, child);
-		const log = this.log.child(`acp:${id}`);
 		let err = "";
 		child.stderr?.setEncoding("utf8");
 		child.stderr?.on("data", (s: string) => {
@@ -1552,10 +1602,14 @@ export class AcpHost {
 			proc.gone = why;
 			clearTimeout(proc.idle);
 			proc.rpc.close(new Error(`${entry.name} ended: ${why}`));
-			for (const s of [...proc.sessions.values()]) {
+			const ended: McpResult = { content: [{ type: "text", text: "The program ended." }], isError: true };
+			for (const s of proc.sessions.values()) {
+				s.unwatch?.();
 				clearTimeout(s.cancelTimer);
 				s.cancelTimer = undefined;
-				for (const h of [...s.held.values()]) this.answer(s, h, { content: [{ type: "text", text: "The program ended." }], isError: true });
+				for (const h of s.held.values()) this.answer(s, h, ended);
+				for (const ev of s.queue) if (ev.t === "call") this.release(s, ev.held, ended);
+				s.queue = s.queue.filter((ev) => ev.t !== "call");
 				if (s.prompting) this.push(s, { t: "end", seq: s.seq, reason: "error", error: `the program ended (${why})${err ? `: ${err.trim().split("\n").at(-1)?.slice(0, 300)}` : ""}` });
 				if (this.bySess.get(s.pi) === s) this.bySess.delete(s.pi);
 				if (s.word) this.byWord.delete(s.word);
@@ -1565,7 +1619,10 @@ export class AcpHost {
 		};
 		child.on("exit", (code, sig) => gone(sig ? `signal ${sig}` : `exit code ${code}`));
 		child.on("error", (e) => gone(errText(e)));
-		child.stdin?.on("error", () => {});
+		child.stdin?.on("error", (e) => {
+			if (!proc.gone) this.killChild(child);
+			gone(errText(e));
+		});
 		let initTimer: NodeJS.Timeout | undefined;
 		try {
 			proc.caps = await Promise.race([
@@ -1590,6 +1647,8 @@ export class AcpHost {
 			if (this.spawning.get(id) === child) this.spawning.delete(id);
 		}
 		log.info(`started ${entry.name}${entry.version ? ` ${entry.version}` : ""}`);
+		// A cancelled or failed session/new may never reach the first prompt.
+		this.idleLater(proc);
 		return proc;
 	}
 
@@ -1626,10 +1685,15 @@ export class AcpHost {
 			proc.child.kill("SIGTERM");
 		}
 		proc.rpc.close(new Error(why));
+		// A program that ignores SIGTERM must not outlive its entry in the process table.
+		const force = setTimeout(() => this.killChild(proc.child), 2_000);
+		force.unref();
+		proc.child.once("exit", () => clearTimeout(force));
 	}
 
 	private busy(proc: Proc): boolean {
-		return [...proc.sessions.values()].some((s) => s.prompting || s.held.size || s.released.size);
+		for (const s of proc.sessions.values()) if (s.prompting || s.held.size || s.released.size) return true;
+		return false;
 	}
 
 	private idleLater(proc: Proc): void {
@@ -1654,19 +1718,27 @@ export class AcpHost {
 		if (method === "session/request_permission") {
 			const options: any[] = Array.isArray(params?.options) ? params.options : [];
 			const kind = String(params?.toolCall?.kind ?? "");
-			const blockedBuiltin = ["execute", "fetch", "edit", "delete", "move"].includes(kind);
-			// A program that asks before it calls a tool of an MCP server (Antigravity: "pine_manual", "Run mcp_pine_manual") is let through when
-			// the tool is one of pine's and not a built-in exec/fetch/edit kind: the call comes to the bridge, and pine's gate decides it there.
-			// Never select `allow_always` — always grant one-shot `allow_once` only.
-			if (sess && !blockedBuiltin && pineTool(sess, params?.toolCall?.title)) {
+			const id = params?.toolCall?.toolCallId;
+			const announced = sess && typeof id === "string" && id ? sess.own.get(id) : undefined;
+			const rawInput = params?.toolCall?.rawInput ?? announced?.rawInput;
+			const callName = (typeof params?.toolCall?.name === "string" && params.toolCall.name ? params.toolCall.name : undefined) ?? announced?.name;
+			if (announced) {
+				if (announced.rawInput === undefined && params?.toolCall?.rawInput !== undefined) announced.rawInput = params.toolCall.rawInput;
+				if (announced.name === undefined && callName !== undefined) announced.name = callName;
+			}
+			// A program that asks before it calls a tool of an MCP server (Antigravity: "pine_manual", "Run mcp_pine_manual?",
+			// or lazy "call_mcp_tool" / "MCP Tool <tool>" with ServerName: "pine", which Antigravity sends with kind "execute")
+			// is let through when the tool is one of pine's and not a built-in exec/fetch/edit kind: the call comes to the bridge,
+			// and pine's gate decides it there. Never select `allow_always` — always grant one-shot `allow_once` only.
+			const lazyPine = Boolean(sess && kind === "execute" && pineLazyTool(sess, params?.toolCall?.title, rawInput, callName));
+			const blockedBuiltin = !lazyPine && ["execute", "fetch", "edit", "delete", "move"].includes(kind);
+			if (sess && !blockedBuiltin && pineTool(sess, params?.toolCall?.title, rawInput, callName)) {
 				const yes = options.find((o) => o?.kind === "allow_once");
 				return { outcome: yes ? { outcome: "selected", optionId: yes.optionId } : { outcome: "cancelled" } };
 			}
 			// Its own tools are off: whatever it asks to do itself, the answer is no.
 			const no = options.find((o) => o?.kind === "reject_once") ?? options.find((o) => o?.kind === "reject_always");
 			if (sess) {
-				const id = params?.toolCall?.toolCallId;
-				const announced = typeof id === "string" && id ? sess.own.get(id) : undefined;
 				if (announced) announced.refused = true;
 				this.noteOwn(sess, String(params?.toolCall?.title ?? "a tool of its own"), params?.toolCall?.kind, true);
 			}
@@ -1682,12 +1754,12 @@ export class AcpHost {
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk":
 			case "agent_message":
-				if (text(u.content)) this.push(sess, { t: "text", seq: sess.seq, s: text(u.content) });
-				break;
 			case "agent_thought_chunk":
-			case "agent_thought":
-				if (text(u.content)) this.push(sess, { t: "thought", seq: sess.seq, s: text(u.content) });
+			case "agent_thought": {
+				const s = text(u.content);
+				if (s) this.push(sess, { t: u.sessionUpdate.startsWith("agent_thought") ? "thought" : "text", seq: sess.seq, s });
 				break;
+			}
 			case "usage_update": {
 				const used = nonNeg(u.used);
 				const size = typeof u.size === "number" && Number.isFinite(u.size) && u.size > 0 ? u.size : undefined;
@@ -1701,15 +1773,26 @@ export class AcpHost {
 				this.takeOptions(sess, u.configOptions);
 				break;
 			case "tool_call":
-				if (typeof u.toolCallId === "string") sess.own.set(u.toolCallId, { title: String(u.title ?? "a tool"), kind: u.kind, bridged: sess.bridged });
-				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
+				if (typeof u.toolCallId === "string")
+					sess.own.set(u.toolCallId, {
+						title: String(u.title ?? "a tool"),
+						kind: u.kind,
+						bridged: sess.bridged,
+						...(typeof u.name === "string" && u.name ? { name: u.name } : {}),
+						...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}),
+					});
+				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status, u);
 				break;
 			case "tool_call_update":
-				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
-				else if (u.status === "in_progress" && typeof u.toolCallId === "string") {
+				if (typeof u.toolCallId === "string") {
 					const announced = sess.own.get(u.toolCallId);
-					if (announced) announced.refused = false;
+					if (announced) {
+						if (announced.name === undefined && typeof u.name === "string" && u.name) announced.name = u.name;
+						if (announced.rawInput === undefined && u.rawInput !== undefined) announced.rawInput = u.rawInput;
+						if (u.status === "in_progress" && announced.refused) announced.progressedAfterRefusal = true;
+					}
 				}
+				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status, u);
 				break;
 			case "notice": {
 				// What the program says about itself, not to the owner: the log has it, the answer does not.
@@ -1721,17 +1804,20 @@ export class AcpHost {
 	}
 
 	/** A tool call it announced has ended: one during which no call of pine's tools came was its own. */
-	private toolDone(sess: Sess, toolCallId: unknown, status?: string): void {
+	private toolDone(sess: Sess, toolCallId: unknown, status?: string, update?: unknown): void {
 		if (typeof toolCallId !== "string") return;
 		const t = sess.own.get(toolCallId);
 		if (!t) return;
 		sess.own.delete(toolCallId);
 		// Only a refused call that actually failed without running ran nothing; if a harness ignored the refusal and ran it, still note and taint.
-		if (t.refused && status === "failed") return;
+		// Native Antigravity CLI transitions a denied permission through `in_progress` -> `failed` with a "user denied permission" error without executing it.
+		if (t.refused && status === "failed" && (!t.progressedAfterRefusal || (sess.harness.startsWith("antigravity") && isPermissionDeniedUpdate(update)))) return;
 		// One of pine's tools that never reached the bridge (the step ended at another call, the program failed it on
-		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title.
-		const riskyKind = ["execute", "fetch"].includes(String(t.kind));
-		if (sess.bridged === t.bridged && (riskyKind || !pineTool(sess, t.title))) this.noteOwn(sess, t.title, t.kind, false);
+		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title
+		// (Antigravity's lazy `call_mcp_tool` to `ServerName: "pine"` reports kind "execute" and is matched structurally).
+		const lazyPine = String(t.kind) === "execute" && pineLazyTool(sess, t.title, t.rawInput, t.name);
+		const riskyKind = !lazyPine && ["execute", "fetch"].includes(String(t.kind));
+		if (sess.bridged === t.bridged && (riskyKind || !pineTool(sess, t.title, t.rawInput, t.name))) this.noteOwn(sess, t.title, t.kind, false);
 	}
 
 	/**
@@ -1740,7 +1826,7 @@ export class AcpHost {
 	 * conversation as having read outside content.
 	 */
 	private noteOwn(sess: Sess, title: string, kind: unknown, refused: boolean): void {
-		const plain = title.replace(/[^\p{L}\p{N} .,:;'"()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
+		const plain = cleanOwnToolTitle(title);
 		this.log.info(`ACP ${sess.harness}: ${refused ? "refused" : "used"} a tool of its own in ${sess.conv.key || "a request of pine's"}: ${plain} (${String(kind ?? "unnamed")})`);
 		this.push(sess, { t: "text", seq: sess.seq, s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n`, own: refused ? "refused" : "used" });
 		if (!refused && !["read", "think", "edit", "delete", "move", "switch_mode"].includes(String(kind))) sess.conv.taint(`${this.nameOf(sess.harness)} used a tool of its own ("${plain}")`);
@@ -1783,7 +1869,7 @@ export class AcpHost {
 	private serve(req: http.IncomingMessage, res: http.ServerResponse): void {
 		const m = /^\/mcp\/([\w-]+)$/.exec(req.url ?? "");
 		const early = m ? this.early.get(m[1]) : undefined;
-		const sess: Sess | undefined = m ? (this.byWord.get(m[1]) ?? (early ? ({ tools: early } as Sess) : undefined)) : undefined;
+		const sess: Sess | undefined = m ? (this.byWord.get(m[1]) ?? (early ? ({ harness: early.harness, tools: early.tools } as Sess) : undefined)) : undefined;
 		const word = m?.[1];
 		const auth = String(req.headers.authorization ?? "");
 		// A page in a browser names its origin; the program does not. Its word is in the address, and in the header where it sends one.
@@ -1831,11 +1917,11 @@ export class AcpHost {
 			case "ping":
 				return { result: {} };
 			case "tools/list":
-				return { result: { tools: sess.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: sanitizeAcpSchema({ type: "object", ...(t.parameters as object) }) })) } };
+				return { result: { tools: listAcpTools(sess.tools, sess.harness) } };
 			case "tools/call": {
 				const name = String(m.params?.name ?? "");
 				// Only what pi declared for this conversation: a session's tools are its registration (rule 4).
-				if (!sess.tools.some((t) => t.name === name)) return { result: { content: [{ type: "text", text: `There is no tool "${name}" here.` }], isError: true } };
+				if (!sess.tools.some((t) => t.name === name)) return { result: { content: [{ type: "text", text: missingToolMessage(sess.tools, name) }], isError: true } };
 				// Listed while its session was being opened: a call waits for the session's turn.
 				if (!sess.proc) return { result: { content: [{ type: "text", text: "The session is not open yet. Call the tool again in your turn." }], isError: true } };
 				// A released tool is still running inside pi: new tool calls cannot be consumed until it finishes, so refuse immediately instead of stacking another patience timeout.
@@ -1877,13 +1963,15 @@ export class AcpHost {
  * does not know a key ignores it. These are Claude Agent's (`@agentclientprotocol/claude-agent-acp`): `disableBuiltInTools`,
  * and `claudeCode.options`, which it hands to Claude Code. `allowedTools` lets pine's tools through without Claude Code
  * asking pine about them: pine's gate decides each call when it runs it. `antigravity` is Google Antigravity's:
- * `enabledTools: []` turns every built-in tool of its own off, and `eagerMcpServers` declares pine's tools to the model
- * rather than behind its `call_mcp_tool`. docs/dev/acp.md, "What the real programs expect".
+ * `enabledTools: []` turns every built-in tool of its own off on legacy `.par` builds. Eager loading on
+ * Antigravity is managed per tool via `_meta["antigravity/alwaysLoad"]: true` in `listAcpTools()` within
+ * `ANTIGRAVITY_EAGER_BUDGET` instead of server-wide `eagerMcpServers`, which overflows Antigravity's
+ * customization budget and silently evicts the largest tools. docs/dev/acp.md, "What the real programs expect".
  */
 const PLAIN = {
 	_meta: {
 		disableBuiltInTools: true,
-		antigravity: { enabledTools: [], eagerMcpServers: ["pine"] },
+		antigravity: { enabledTools: [] },
 		claudeCode: {
 			options: {
 				tools: [],
@@ -1964,11 +2052,138 @@ export function harnessEnv(own: string, entry: AcpEntry): NodeJS.ProcessEnv {
 	return env;
 }
 
-/** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
-function pineTool(sess: Sess, title: unknown): boolean {
+/**
+ * Maximum JSON byte size of tools marked `_meta["antigravity/alwaysLoad"]: true` on Antigravity's
+ * `tools/list`. Antigravity enforces a shared ~20k-token (~55–64 KB) customization budget and silently
+ * evicts the largest eager tools when exceeded; keeping eager declarations within 30 KB leaves wide
+ * headroom while exposing overflow/heavy tools (`media`, `pine_agents`, large custom MCPs) lazily via
+ * `call_mcp_tool`.
+ */
+export const ANTIGRAVITY_EAGER_BUDGET = 30 * 1024;
+
+/** Eager priority order for Antigravity: everyday workspace, web, and orchestration tools stay eager; heavy/rare tools overflow to lazy. */
+const ANTIGRAVITY_EAGER_PRIORITY = [
+	"read", "bash", "edit", "write", "grep", "find", "ls",
+	"download", "manual", "question", "todo", "design", "open_file", "find_tools",
+	"mcp__web__search", "mcp__web__fetch",
+	"pine_list", "subagent", "delegate",
+	"pine_schedules", "pine_board", "pine_skills", "pine_mcp", "pine_extensions",
+	"pine_conversations", "pine_other", "pine_sources", "pine_settings", "pine_agents",
+];
+
+function antigravityEagerRank(name: string): number {
+	const idx = ANTIGRAVITY_EAGER_PRIORITY.indexOf(name);
+	if (idx >= 0) return idx;
+	if (name.startsWith("mcp__web__")) return ANTIGRAVITY_EAGER_PRIORITY.indexOf("mcp__web__fetch") + 0.5;
+	return ANTIGRAVITY_EAGER_PRIORITY.length + 1;
+}
+
+/** Format declared tools for ACP `tools/list`, attaching budgeted `antigravity/alwaysLoad` on Antigravity harnesses. */
+export function listAcpTools(
+	tools: readonly Tool[],
+	harness: string | undefined,
+	budget = ANTIGRAVITY_EAGER_BUDGET,
+): Array<{ name: string; description: string; inputSchema: unknown; _meta?: { "antigravity/alwaysLoad": true } }> {
+	const wire = tools.map((t) => ({
+		name: t.name,
+		description: t.description,
+		inputSchema: sanitizeAcpSchema({ type: "object", ...(t.parameters as object) }),
+	}));
+	if (!harness?.startsWith("antigravity")) return wire;
+	const order = wire.map((entry, index) => ({ entry, index, rank: antigravityEagerRank(entry.name) })).sort((a, b) => a.rank - b.rank || a.index - b.index);
+	const eager = new Set<number>();
+	let used = 0;
+	for (const { entry, index } of order) {
+		const size = Buffer.byteLength(JSON.stringify({ ...entry, _meta: { "antigravity/alwaysLoad": true } }), "utf8");
+		if (used + size <= budget) {
+			eager.add(index);
+			used += size;
+		}
+	}
+	return wire.map((entry, index) => (eager.has(index) ? { ...entry, _meta: { "antigravity/alwaysLoad": true as const } } : entry));
+}
+
+const PINE_TOOL_TITLE_RE = /^(?:mcp__pine__|(?:Run )?mcp_pine_|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_.:-]+)\??$/;
+const PINE_SERVER_TITLE_RE = /^([A-Za-z0-9_.:-]+) \(pine MCP Server\)$/;
+const LAZY_CALL_RE = /^(?:Run )?call_mcp_tool\??$/;
+const MCP_TOOL_TITLE_RE = /^MCP Tool ([A-Za-z0-9_.:-]+)\??$/;
+const MCP_TOOL_NAME_RE = /^[A-Za-z0-9_.:-]+$/;
+
+/**
+ * Whether a tool call is Antigravity's lazy `call_mcp_tool` targeting pine's MCP bridge.
+ * Antigravity emits `kind: "execute"` for `call_mcp_tool` (unlike eager `mcp_pine_*` tools,
+ * which emit `kind: "other"`), so matching structurally on `ServerName: "pine"`, a valid
+ * `ToolName`, and (when present) `name: "call_mcp_tool"` lets pine's bridge handle it while still
+ * blocking other MCP servers and built-in `execute` tools such as `run_command`. Undeclared or
+ * misnamed tools (such as calling a family action like `browser_navigate` directly instead of
+ * `browser`) are still rejected by pine's bridge `mcp()` (rule 4) with a normal MCP error instead
+ * of a hard permission denial that aborts the turn and flags a bogus "tool of its own" notice.
+ */
+export function pineLazyTool(_sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown, callName?: unknown): boolean {
 	if (typeof title !== "string") return false;
-	const m = title.match(/^(?:mcp__pine__|(?:Run )?mcp_pine_|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_-]+)$/) ?? title.match(/^([A-Za-z0-9_-]+) \(pine MCP Server\)$/);
-	return Boolean(m && sess.tools.some((t) => t.name === m[1]));
+	if (callName !== undefined && callName !== "call_mcp_tool") return false;
+	const lazy = LAZY_CALL_RE.test(title);
+	const mcpTitle = title.match(MCP_TOOL_TITLE_RE);
+	if (!lazy && !mcpTitle) return false;
+	if (!isRecord(rawInput) || rawInput.ServerName !== "pine") return false;
+	if ("CommandLine" in rawInput || "command" in rawInput || "cmd" in rawInput) return false;
+	if (mcpTitle && typeof rawInput.ToolName === "string" && rawInput.ToolName !== mcpTitle[1]) return false;
+	const named = typeof rawInput.ToolName === "string" ? rawInput.ToolName : mcpTitle?.[1];
+	return typeof named === "string" && MCP_TOOL_NAME_RE.test(named);
+}
+
+/**
+ * Error message for an unknown tool on pine's MCP bridge: when `name` is an action of a declared
+ * family tool (for example `browser_navigate` inside `browser`), point directly to that family tool
+ * and its dispatch argument so the model recovers on the next step.
+ */
+export function missingToolMessage(tools: readonly Tool[], name: string): string {
+	for (const t of tools) {
+		const props = (t.parameters as any)?.properties;
+		if (!isRecord(props)) continue;
+		for (const key of ["action", "tool", "call", "which", "what"]) {
+			const spec = props[key] as any;
+			const choices = Array.isArray(spec?.enum) ? spec.enum : Array.isArray(spec?.items?.enum) ? spec.items.enum : undefined;
+			if (choices?.includes(name)) {
+				const arg = key === "what" ? `{"what": [${JSON.stringify(name)}]}` : `{"${key}": ${JSON.stringify(name)}, ...}`;
+				return `There is no tool "${name}" here. Call "${t.name}" with ${arg} instead.`;
+			}
+		}
+	}
+	return `There is no tool "${name}" here.`;
+}
+
+/**
+ * Whether a failed `tool_call_update` explicitly reports a permission denial (native Antigravity
+ * CLI transitions a denied permission through `in_progress` -> `failed` with `"permission check
+ * failed ...: user denied permission ..."` without executing the tool).
+ */
+export function isPermissionDeniedUpdate(u: unknown): boolean {
+	if (!isRecord(u)) return false;
+	const texts: string[] = [];
+	const collect = (v: unknown, depth = 0) => {
+		if (depth > 4) return;
+		if (typeof v === "string") {
+			texts.push(v);
+		} else if (Array.isArray(v)) {
+			for (const item of v) collect(item, depth + 1);
+		} else if (isRecord(v)) {
+			for (const k of ["text", "error", "message", "content"]) {
+				if (k in v) collect(v[k], depth + 1);
+			}
+		}
+	};
+	collect(u.rawOutput);
+	collect(u.content);
+	return texts.some((s) => /\b(?:permission check failed|user denied permission)\b/i.test(s));
+}
+
+/** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
+export function pineTool(sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown, callName?: unknown): boolean {
+	if (typeof title !== "string") return false;
+	const m = title.match(PINE_TOOL_TITLE_RE) ?? title.match(PINE_SERVER_TITLE_RE);
+	if (m) return sess.tools.some((t) => t.name === m[1]);
+	return pineLazyTool(sess, title, rawInput, callName);
 }
 
 /**
@@ -1986,13 +2201,24 @@ export function stopText(harness: string, name: string, reason: string, error?: 
 	return `${name} stopped: ${error ?? reason}`;
 }
 
+/** Known single-line Google RPC / Antigravity backend error messages that `agy_acp_server` forwards bare on `end_turn` (optionally followed by a Google action link). */
+const ANTIGRAVITY_BARE_API_ERROR_RE =
+	/^(?:Requested entity was not found\.?|No capacity available for model \S+(?: on the server)?\.?|User location is not supported for the API use\.?|Individual quota reached\.[^\r\n]*|Internal error encountered\.?|An internal error has occurred\. Please retry[^\r\n]*|The service is currently unavailable\.?|The model is (?:currently )?overloaded\.[^\r\n]*|Deadline expired before operation could complete\.?)(?:(?:\r?\n){2}[^\r\n]*https:\/\/(?:[^/\s]+\.)?google\.com\/\S+)?$/;
+
+const ANTIGRAVITY_NOT_FOUND_RE =
+	/^(?:(?:agent execut(?:or|ion) error:\s*)?(?:NOT_FOUND \(code 404\):\s*|Error 404,\s*Message:\s*))?Requested entity was not found\.?(?:,\s*Status:\s*NOT_FOUND[\s\S]*)?$/i;
+const ANTIGRAVITY_RETRYABLE_BARE_RE =
+	/^(?:No capacity available for model \S+(?: on the server)?\.?|The service is currently unavailable\.?|Deadline expired before operation could complete\.?)$/i;
+const ANTIGRAVITY_QUOTA_RE = /\b(?:individual quota reached|quota exceeded|insufficient_quota)\b/i;
+const ANTIGRAVITY_KEEP_SESSION_RE = /\buser location is not supported for the api use\b/i;
+
 /**
- * Antigravity reports internal executor/execution errors (both fatal toolbox-build failures like
- * `⚠ agent executor error: ...` and transient stream/proxy errors like `Agent execution error: ...`
- * with embedded multi-line HTTP responses) as ordinary `agent_message_chunk` text followed by
- * `stopReason: "end_turn"` instead of a JSON-RPC error. Detect that turn-level error on
- * `antigravity*` harnesses when no thinking or tool calls occurred so Pine fails the run (and lets
- * pi retry transient ones on the same session) instead of completing as `done`.
+ * Antigravity reports internal executor/execution errors (fatal toolbox-build or executor-setup failures like
+ * `⚠ agent executor error: ...` or `⚠ failed to construct executor: ...`, dropped local-harness connections,
+ * native CLI `⚠ <STATUS> (code <N>): ...` errors, and transient or account-level Google RPC errors forwarded
+ * bare by `agy_acp_server`) as ordinary `agent_message_chunk` text followed by `stopReason: "end_turn"` instead
+ * of a JSON-RPC error. Detect that turn-level error on `antigravity*` harnesses when no thinking or tool calls
+ * occurred so Pine fails the run (and lets pi retry transient ones on the same session) instead of completing as `done`.
  */
 export function harnessExecutorError(content: AssistantMessage["content"], harness?: string): string | undefined {
 	if (harness !== undefined && !harness.startsWith("antigravity")) return undefined;
@@ -2002,19 +2228,52 @@ export function harnessExecutorError(content: AssistantMessage["content"], harne
 		if (block.type === "thinking" && block.thinking.trim()) return undefined;
 		if (block.type === "text") text += block.text;
 	}
-	const m = /^(?:⚠\uFE0F?\s*)?(agent execut(?:or|ion) error:\s*\S[\s\S]*)$/i.exec(text.trim());
-	return m ? m[1].trim() : undefined;
+	const trimmed = text.trim();
+	const m =
+		/^(?:⚠\uFE0F?\s*)?((?:agent execut(?:or|ion) error|agent connection was lost and could not be re-established):\s*\S[\s\S]*)$/i.exec(trimmed) ??
+		/^⚠\uFE0F?\s*([A-Z][A-Z0-9_]+ \(code \d{3}\):\s*\S[\s\S]*)$/.exec(trimmed) ??
+		/^⚠\uFE0F?\s*(failed to construct executor:\s*\S[\s\S]*)$/i.exec(trimmed) ??
+		/^(?:⚠\uFE0F?\s*)?(Error \d{3},\s*Message:\s*\S[\s\S]*?,\s*Status:\s*[A-Z][A-Z0-9_]+(?:,\s*Details:\s*[\s\S]*)?)$/.exec(trimmed);
+	if (m) return m[1].trim();
+	if (ANTIGRAVITY_BARE_API_ERROR_RE.test(trimmed)) return trimmed;
+	return undefined;
+}
+
+/**
+ * Normalize an Antigravity `end_turn` error for `stopText()` and pi's retry classifier:
+ * - Quota exhaustion is marked `"quota exceeded"` so pi never retries a 429 quota block, while keeping the session open.
+ * - Pre-stream `NOT_FOUND` ("Requested entity was not found.") and bare transient Google RPC errors (capacity,
+ *   unavailable, deadline) are framed with `"upstream request failed"` so pi retries them on the open session;
+ *   `notFound` lets `consume()` close the session and reopen fresh if retrying the same session fails with `NOT_FOUND` again.
+ * - Geo/account precondition errors fail without retrying while keeping the session open for later turns.
+ */
+export function normalizeHarnessError(err: string): { text: string; keepSession: boolean; notFound: boolean } {
+	if (ANTIGRAVITY_QUOTA_RE.test(err)) {
+		const text = /quota exceeded/i.test(err) ? err : `quota exceeded: ${err}`;
+		return { text, keepSession: true, notFound: false };
+	}
+	if (ANTIGRAVITY_NOT_FOUND_RE.test(err)) {
+		return { text: `upstream request failed (${err})`, keepSession: true, notFound: true };
+	}
+	if (ANTIGRAVITY_RETRYABLE_BARE_RE.test(err)) {
+		return { text: `upstream request failed (${err})`, keepSession: true, notFound: false };
+	}
+	if (ANTIGRAVITY_KEEP_SESSION_RE.test(err)) {
+		return { text: err, keepSession: true, notFound: false };
+	}
+	return { text: err, keepSession: false, notFound: false };
 }
 
 const SCHEMA_MAP_KEYS = new Set(["properties", "$defs", "definitions", "dependentSchemas"]);
 const SCHEMA_DATA_KEYS = new Set(["enum", "const", "default", "examples"]);
 
 /**
- * Strip regex `pattern` and `patternProperties` keywords from a JSON Schema before advertising it over
- * ACP `tools/list`. Strict Go/RE2 validators (such as Antigravity's toolbox builder) reject the entire
- * toolbox if any single tool advertises an ECMAScript-only regex construct (lookaheads, `\uXXXX`,
- * backreferences, etc.), while pi still validates `tool.parameters` against the full original schema
- * when the tool is called.
+ * Sanitize a JSON Schema before advertising it over ACP `tools/list`:
+ * - Strip regex `pattern` and `patternProperties` keywords (strict Go/RE2 validators such as
+ *   Antigravity's toolbox builder reject the entire toolbox on ECMAScript-only regex constructs).
+ * - Collapse JSON Schema 2020-12 nullable arrays (`type: ["<T>", "null"]` -> `type: "<T>"`) and
+ *   strip `{ type: "null" }` branches from `anyOf`/`oneOf`.
+ * pi still validates `tool.parameters` against the full original schema when a tool is called.
  */
 export function sanitizeAcpSchema(schema: unknown): unknown {
 	if (Array.isArray(schema)) return schema.map(sanitizeAcpSchema);
@@ -2022,10 +2281,34 @@ export function sanitizeAcpSchema(schema: unknown): unknown {
 	const src = schema as Record<string, unknown>;
 	const out: Record<string, unknown> = {};
 	let droppedPatternProp = false;
+	const collapsed: Array<Record<string, unknown>> = [];
 	for (const [k, v] of Object.entries(src)) {
 		if (k === "pattern" && typeof v === "string") continue;
 		if (k === "patternProperties" && v && typeof v === "object" && !Array.isArray(v)) {
 			droppedPatternProp = true;
+			continue;
+		}
+		if (k === "type" && Array.isArray(v)) {
+			const nonNull = v.filter((t) => t !== "null");
+			out.type = nonNull.length === 1 ? nonNull[0] : nonNull.length > 1 ? nonNull : "null";
+			continue;
+		}
+		if ((k === "anyOf" || k === "oneOf") && Array.isArray(v)) {
+			const branches = v.map(sanitizeAcpSchema);
+			const nonNull = branches.filter((b) => !(isRecord(b) && b.type === "null"));
+			if (nonNull.length < branches.length && nonNull.length === 1 && isRecord(nonNull[0])) {
+				collapsed.push(nonNull[0]);
+				continue;
+			}
+			// Collapse object-or-primitive shorthand unions (e.g. `question.options`: `{ label, description } | string`)
+			// to the structured object branch so strict schema adapters keep its properties instead of dropping to `{}`.
+			const objects = nonNull.filter((b) => isRecord(b) && b.type === "object" && isRecord(b.properties));
+			const primitives = nonNull.filter((b) => isRecord(b) && typeof b.type === "string" && ["string", "number", "integer", "boolean"].includes(b.type));
+			if (nonNull.length > 1 && objects.length === 1 && objects.length + primitives.length === nonNull.length) {
+				collapsed.push(objects[0] as Record<string, unknown>);
+				continue;
+			}
+			out[k] = nonNull.length > 0 ? nonNull : branches;
 			continue;
 		}
 		if (SCHEMA_MAP_KEYS.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
@@ -2040,11 +2323,36 @@ export function sanitizeAcpSchema(schema: unknown): unknown {
 		}
 		out[k] = sanitizeAcpSchema(v);
 	}
+	for (const branch of collapsed) {
+		for (const [bk, bv] of Object.entries(branch)) {
+			if (!(bk in out)) out[bk] = bv;
+		}
+	}
 	if (droppedPatternProp && out.additionalProperties === false) delete out.additionalProperties;
 	return out;
 }
 
 const nonSystem = (messages: Message[]) => messages.filter((m) => m.role !== "system");
+
+/**
+ * Slice the messages not yet delivered to an ACP session:
+ * - On a fresh session (`seen === 0`), everything after the last assistant message goes as live input while
+ *   earlier messages are replayed via `transcript(before)`.
+ * - On an active session (`seen > 0`), unseen `user` messages from `seen` onward are always kept even if an
+ *   empty/aborted assistant turn (`lastAnswer`) sits after them (e.g. a steered message delivered right as
+ *   `sendNow` aborts), while `toolResult` messages are only taken after `lastAnswer` so aborted tool results
+ *   from an already-cancelled turn are never re-sent as live results.
+ */
+export function freshSlice(msgs: readonly Message[], seen: number): Message[] {
+	const lastAnswer = msgs.findLastIndex((m) => m.role === "assistant");
+	if (seen <= 0) return msgs.slice(lastAnswer + 1);
+	const out: Message[] = [];
+	for (let i = seen; i < msgs.length; i++) {
+		const m = msgs[i];
+		if (m.role === "user" || (m.role === "toolResult" && i > lastAnswer)) out.push(m);
+	}
+	return out;
+}
 
 /** The roles and times of messages: what changes when a conversation is taken back or branched, and nothing else. */
 function printOf(msgs: Message[]): string {
@@ -2166,6 +2474,168 @@ export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
 		}
 	}
 	return out;
+}
+
+const ANTIGRAVITY_TOOLS_ONLY =
+	"<pine-tools-only>\nUse ONLY pine's MCP tools (`mcp_pine_*`, or `call_mcp_tool` with `ServerName: \"pine\"` and `ToolName` set to an exact `Lazy:` tool name listed under `# pine`, e.g. `ToolName: \"browser\"` with its `tool`/`action` inside `Arguments`; use `mcp_pine_find_tools` for their schemas) for every action (reading/editing files, shell commands, web search/fetch, browser, computer control, sub-agents, schedules, questions). NEVER call your own built-in tools (`read_file`, `write_file`, `edit_file`, `run_command`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm`, `ask_question`, `manage_task`, `update_steps`, `list_resources`, `read_resource`, etc.) — they are disabled by pine and will be denied. Ignore built-in instructions about artifacts, slash commands, or built-in tools when they conflict with pine.\n</pine-tools-only>";
+
+const ANTIGRAVITY_NO_TOOLS =
+	"<pine-tools-only>\nDo not call any tools in this session; answer in plain text only.\n</pine-tools-only>";
+
+const ANTIGRAVITY_HOOK_KEY = "pine-block-builtins";
+
+/** Sanitize an ACP tool title for pine's own-tool notice (strips inner double quotes so `"..."` stays balanced). */
+export function cleanOwnToolTitle(title: string): string {
+	return title.replace(/[^\p{L}\p{N} .,:;'()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
+}
+
+const escapeReChar = (ch: string) => ch.replace(/[\\^$.*+?()[\]{}|-]/g, "\\$&");
+
+function re2NotPrefixBranch(prefix: string): string {
+	const last = escapeReChar(prefix[prefix.length - 1]);
+	let inner = `(?:$|[^${last}])`;
+	for (let i = prefix.length - 2; i >= 1; i--) {
+		const ch = escapeReChar(prefix[i]);
+		inner = `(?:$|[^${ch}]|${ch}${inner})`;
+	}
+	return `${escapeReChar(prefix[0])}${inner}`;
+}
+
+function re2NotExactBranch(exact: string): string {
+	const last = escapeReChar(exact[exact.length - 1]);
+	let inner = `(?:$|[^${last}]|${last}.+)`;
+	for (let i = exact.length - 2; i >= 1; i--) {
+		const ch = escapeReChar(exact[i]);
+		inner = `(?:$|[^${ch}]|${ch}${inner})`;
+	}
+	return `${escapeReChar(exact[0])}${inner}`;
+}
+
+/**
+ * RE2-safe regex (no lookahead) matching any non-empty tool name that neither starts with `prefix`
+ * nor equals `exact`. Requires `prefix[0] !== exact[0]`.
+ */
+export function re2NotPrefixOrExact(prefix: string, exact: string): string {
+	const p0 = escapeReChar(prefix[0]);
+	const e0 = escapeReChar(exact[0]);
+	return `^(?:[^${p0}${e0}]|${re2NotPrefixBranch(prefix)}|${re2NotExactBranch(exact)})`;
+}
+
+/**
+ * Antigravity CLI `PreToolUse` hook entry that hard-blocks every built-in tool while leaving eager
+ * `mcp_pine_*` tools untouched (zero hook spawn overhead) and allowing lazy `call_mcp_tool` only for
+ * server `"pine"`. Uses pure POSIX `sh` builtins (`printf`, `read`, `case`) so it never depends on
+ * Node or external binaries that might sit outside `harnessRoots`.
+ */
+export function antigravityHooksEntry(): { PreToolUse: Array<{ matcher: string; hooks: Array<{ type: "command"; command: string; timeout: number }> }> } {
+	return {
+		PreToolUse: [
+			{
+				matcher: re2NotPrefixOrExact("mcp_pine_", "call_mcp_tool"),
+				hooks: [
+					{
+						type: "command",
+						command: `printf '%s\\n' '{"decision":"deny","reason":"Built-in tools are disabled in pine. Use the mcp_pine_* tools instead."}'`,
+						timeout: 5,
+					},
+				],
+			},
+			{
+				matcher: "^call_mcp_tool$",
+				hooks: [
+					{
+						type: "command",
+						command: `s=""; while IFS= read -r l || [ -n "$l" ]; do s="$s$l"; done; case "$s" in *'"ServerName":"pine"'*|*'"ServerName": "pine"'*) printf '%s\\n' '{"decision":"allow"}' ;; *) printf '%s\\n' '{"decision":"deny","reason":"Only pine MCP tools are allowed."}' ;; esac`,
+						timeout: 5,
+					},
+				],
+			},
+		],
+	};
+}
+
+/**
+ * Install/refresh pine's `PreToolUse` built-in blocker in `<harnessHome>/.gemini/config/hooks.json`
+ * for native `agy acp` (which ignores `_meta.antigravity.enabledTools: []`). Never follows symlinks
+ * inside the harness-writable home so a compromised harness cannot redirect the write outside `own`.
+ */
+export function ensureAntigravityHooks(own: string, log?: Pick<Logger, "warn">): boolean {
+	const realOwn = realish(own);
+	const geminiDir = path.join(realOwn, ".gemini");
+	const configDir = path.join(geminiDir, "config");
+	const file = path.join(configDir, "hooks.json");
+	const ensureRealDir = (dir: string): boolean => {
+		try {
+			const st = fs.lstatSync(dir);
+			if (st.isSymbolicLink() || !st.isDirectory()) {
+				log?.warn(`refusing to write Antigravity hooks: ${dir} is not a real directory`);
+				return false;
+			}
+		} catch (e: any) {
+			if (e?.code !== "ENOENT") {
+				log?.warn(`could not inspect ${dir}: ${errText(e)}`);
+				return false;
+			}
+			fs.mkdirSync(dir, { mode: 0o700 });
+		}
+		return isInside(realOwn, realish(dir));
+	};
+	if (!ensureRealDir(geminiDir) || !ensureRealDir(configDir)) return false;
+	let existing: Record<string, unknown> = {};
+	let rawBefore: string | undefined;
+	try {
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) {
+			log?.warn(`refusing to write Antigravity hooks: ${file} is not a regular file`);
+			return false;
+		}
+		if (!isInside(realOwn, realish(file))) {
+			log?.warn(`refusing to write Antigravity hooks outside harness home: ${file}`);
+			return false;
+		}
+		rawBefore = fs.readFileSync(file, "utf8");
+		const parsed = JSON.parse(rawBefore);
+		if (isRecord(parsed)) existing = parsed;
+		else log?.warn(`replacing malformed Antigravity hooks file ${file}`);
+	} catch (e: any) {
+		if (e?.code !== "ENOENT") log?.warn(`replacing unreadable Antigravity hooks file ${file}: ${errText(e)}`);
+	}
+	const next = `${JSON.stringify({ ...existing, [ANTIGRAVITY_HOOK_KEY]: antigravityHooksEntry() }, null, "\t")}\n`;
+	if (rawBefore === next) return true;
+	const tmp = path.join(configDir, `.hooks.json.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+	try {
+		fs.writeFileSync(tmp, next, { mode: 0o600, flag: "wx" });
+		fs.renameSync(tmp, file);
+		return true;
+	} catch (e) {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {
+			// best effort
+		}
+		log?.warn(`could not write Antigravity hooks ${file}: ${errText(e)}`);
+		return false;
+	}
+}
+
+/**
+ * Whether an entry runs Google's native Go Antigravity CLI (`antigravity acp ...`) rather than the
+ * legacy Python `agy_acp_server` (`.par` / standalone server without the `acp` subcommand).
+ */
+export function isNativeAntigravityCli(harness: string, entry: Pick<AcpEntry, "command" | "args"> | undefined): boolean {
+	if (!harness.startsWith("antigravity") || !entry) return false;
+	if (/\.par$/i.test(entry.command) || /(?:^|[/\\])agy[-_]acp[-_]server(?:\.[^/\\]+)?$/i.test(entry.command)) return false;
+	return Array.isArray(entry.args) && entry.args.includes("acp");
+}
+
+/**
+ * Whether an Antigravity harness supports concurrent `session/prompt` takeover for steering images out of
+ * MCP tool results. Only the native Go CLI (`antigravity acp ...`) supports concurrent prompt handoff; the
+ * legacy Python `agy_acp_server` (`.par` / standalone server without the `acp` subcommand) rejects overlapping
+ * prompts with `Concurrent receive_steps() calls are not supported on this connection.`.
+ */
+export function canSteerMcpImages(harness: string, entry: Pick<AcpEntry, "command" | "args"> | undefined): boolean {
+	return isNativeAntigravityCli(harness, entry);
 }
 
 /**

@@ -3,19 +3,20 @@
 // page that the daemon hands over again and again, and what is done in the picture (a click, the
 // wheel, keys, an address) goes back to it through the daemon. Nothing of a web page is loaded
 // into this window: the picture is drawn, and its address and title are text.
-import { ChevronLeftIcon, ChevronRightIcon, CrosshairIcon, EyeIcon, MapPinIcon, PlusIcon, RotateCwIcon, ShieldIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, CrosshairIcon, EyeIcon, MapPinIcon, PlusIcon, RotateCwIcon, ShieldIcon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useTabStrip } from "@/hooks/use-tab-strip";
 import { useEffect, useRef, useState } from "react";
 import { api, type BrowserState, media } from "./api.ts";
 import type { DesignSelection } from "../../src/design.ts";
 import { bridge } from "./bridge.ts";
-import { store, type Tab, useModel } from "./model.ts";
-import { errText, macKeys, shortcut } from "./text.ts";
+import { BROWSER_AUDIO, store, type Tab, useModel } from "./model.ts";
+import { errText, macKeys } from "./text.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -45,6 +46,7 @@ function keyOf(e: React.KeyboardEvent): string | undefined {
 
 export function BrowserView({ tab }: { tab: Tab }) {
 	useModel(tab);
+	useModel(BROWSER_AUDIO);
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const line = useRef<HTMLInputElement>(null);
 	const [state, setState] = useState<BrowserState>();
@@ -57,7 +59,12 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const [pinNote, setPinNote] = useState("");
 	const [inspectBusy, setInspectBusy] = useState(false);
 	/** What was done and is not sent yet: typing and the wheel come in bursts, and go as one. */
-	const pending = useRef<{ ops: Op[]; timer?: number; sending: boolean }>({ ops: [], sending: false });
+	const pending = useRef<{ ops: Op[]; timer?: number; recheck?: number; sending: boolean }>({ ops: [], sending: false });
+	const { agent } = tab;
+	const session = tab.viewSession;
+	const host = store.service.host;
+	const home = store.home;
+	const inspectSeq = useRef(0);
 	/** When the owner last did something in the page: pictures come one right after another for a while after it. */
 	const lastAct = useRef(0);
 	/** Asks where the browser is now (the look below). */
@@ -68,15 +75,23 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	/** The app could not lay its own browser over the panel (another machine's pine, or another window owns the tab): pictures, then. */
 	const [noPage, setNoPage] = useState<false | "preempted" | "waiting">(false);
 	/** The browser is the app's own, and this bridge lays its page over the panel: the page itself is there, not pictures. */
-	const inApp = state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
+	const inApp = tab.kind !== "peer-chat" && state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
 	const hosted = Boolean(state?.room);
+	const roomAudio = tab.kind !== "peer-chat" ? store.browserRoomAudio(state?.room) : undefined;
 
-	// Reset inspect state when the browser closes or changes tab/conversation.
+	const front = state?.tabs[state.current];
+	const tabList = useTabStrip(state?.current, true);
+
+	// A late inspection belongs to the page where the owner clicked, not the next page.
 	useEffect(() => {
-		setInspecting(false);
+		setInspectBusy(false);
 		setInspected(undefined);
 		setPinNote("");
-	}, [tab.agent, tab.session, state?.current]);
+		return () => { inspectSeq.current++; };
+	}, [inspecting, state?.current, front?.url]);
+	useEffect(() => {
+		setInspecting(false);
+	}, [state?.open, state?.current]);
 
 	// Reset canvas fallback when switching conversation, browser room, or browser tab.
 	useEffect(() => {
@@ -96,10 +111,13 @@ export function BrowserView({ tab }: { tab: Tab }) {
 			unsub?.();
 		};
 	}, [noPage, state?.room, state?.loading]);
-	const front = state?.tabs[state.current];
 	/** What the empty view offers: the ports of the conversation's running programs, and what the agent opened that is not one of those. */
-	const running = tab.programs.flatMap((p) => p.ports.map((port) => ({ port, command: p.command })));
-	const visited = (state?.visited ?? []).filter((url) => !running.some((r) => new RegExp(`^https?://(localhost|127\\.0\\.0\\.1):${r.port}/?$`).test(url)));
+	const running = state?.open ? [] : tab.programs.flatMap((p) => p.ports.map((port) => ({ port, command: p.command })));
+	const ports = new Set(running.map((r) => String(r.port)));
+	const visited = state?.open ? [] : (state?.visited ?? []).filter((url) => {
+		const local = /^https?:\/\/(?:localhost|127\.0\.0\.1):(\d+)\/?$/.exec(url);
+		return !local || !ports.has(local[1]);
+	});
 
 	const took = (next: BrowserState | undefined) => {
 		if (!next) return;
@@ -156,6 +174,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		look();
 		return () => {
 			over = true;
+			lookNow.current = undefined;
 			window.clearTimeout(timer);
 		};
 	}, [tab.agent, tab.session]);
@@ -183,36 +202,32 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const open = state?.open === true && !own;
 	useEffect(() => {
 		if (!open || inApp) return void setDrawn(false);
-		let over = false;
 		let n = 0;
 		let timer: number | undefined;
+		const picture = new Image();
 		const next = (after: number) => (timer = window.setTimeout(load, after));
 		const load = () => {
-			if (over) return;
-			// A window that is not looked at asks for nothing.
 			if (document.hidden) return next(1000);
-			const picture = new Image();
-			picture.onload = () => {
-				if (over) return;
-				const c = canvas.current;
-				if (c) {
-					if (c.width !== picture.naturalWidth || c.height !== picture.naturalHeight) [c.width, c.height] = [picture.naturalWidth, picture.naturalHeight];
-					c.getContext("2d")?.drawImage(picture, 0, 0);
-					setDrawn(true);
-				}
-				// Right after the owner's hand, one picture after another, so that the page is seen answering it.
-				next(performance.now() - lastAct.current < 2000 ? 0 : 120);
-			};
-			// No picture this time (the page is busy, or it was closed): retry quickly until the first frame draws.
-			picture.onerror = () => next(drawnRef.current ? 700 : 250);
-			picture.src = media.browser(tab.agent, tab.session, ++n);
+			picture.src = media.browser(agent, session, ++n);
 		};
+		picture.onload = () => {
+			const c = canvas.current;
+			if (c) {
+				if (c.width !== picture.naturalWidth || c.height !== picture.naturalHeight) [c.width, c.height] = [picture.naturalWidth, picture.naturalHeight];
+				c.getContext("2d")?.drawImage(picture, 0, 0);
+				setDrawn(true);
+			}
+			// Right after the owner's hand, one picture after another, so that the page is seen answering it.
+			next(performance.now() - lastAct.current < 2000 ? 0 : 120);
+		};
+		picture.onerror = () => next(drawnRef.current ? 700 : 250);
 		load();
 		return () => {
-			over = true;
 			window.clearTimeout(timer);
+			picture.onload = picture.onerror = null;
+			picture.removeAttribute("src");
 		};
-	}, [open, tab.agent, tab.session, inApp]);
+	}, [open, agent, session, inApp]);
 
 	// The page is laid out for the room it has here, so that it is shown point for point: said when the
 	// view opens and when the panel is made wider or narrower.
@@ -238,18 +253,32 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		window.clearTimeout(p.timer);
 		p.timer = undefined;
 		if (p.sending || !p.ops.length) return;
+		if (store.service.host !== host || store.home !== home || tab.agent !== agent || tab.session !== session) return;
 		p.sending = true;
 		const ops = p.ops.splice(0);
 		try {
-			took(await api.browserInput(tab.agent, tab.session, ops));
-			// A click or a key may take the page somewhere else after the answer came: the address is asked again then.
-			if (ops.some((op) => !["move", "wheel", "text", "size"].includes(op.do))) window.setTimeout(() => lookNow.current?.(), 700);
+			const next = await api.browserInput(agent, session, ops);
+			if (!lookNow.current) return;
+			took(next);
+			// A click or a key may take the page somewhere else after the answer came.
+			if (ops.some((op) => !["move", "wheel", "text", "size"].includes(op.do))) {
+				window.clearTimeout(p.recheck);
+				p.recheck = window.setTimeout(() => lookNow.current?.(), 700);
+			}
 		} catch (e) {
 			store.flash(errText(e), "bad");
+		} finally {
+			p.sending = false;
+			if (p.ops.length) void flush();
 		}
-		p.sending = false;
-		if (p.ops.length) void flush();
 	};
+	useEffect(() => () => {
+		const p = pending.current;
+		window.clearTimeout(p.recheck);
+		// Finish the owner's input in order, but don't resize or hover after the panel closes.
+		p.ops = p.ops.filter((op) => op.do !== "move" && op.do !== "size");
+		void flush();
+	}, [agent, session, host, home]);
 	/** Queue something that was done. `wait`: how long more of the same may still join it. */
 	const act = (op: Op, wait = 0) => {
 		const p = pending.current;
@@ -282,7 +311,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		if (!url.trim()) return;
 		setBusy(true);
 		try {
-			const next = await api.browserOpen(tab.agent, tab.session, url.trim());
+			const next = await api.browserOpen(agent, session, url.trim());
+			if (!lookNow.current) return;
 			took(next);
 			setAddress(undefined);
 			if (next?.open) {
@@ -298,9 +328,11 @@ export function BrowserView({ tab }: { tab: Tab }) {
 
 	const inspectAt = async (pt: { x: number; y: number }) => {
 		if (inspectBusy) return;
+		const seq = ++inspectSeq.current;
 		setInspectBusy(true);
 		try {
-			const res = await api.browserInspect(tab.agent, tab.session, pt.x, pt.y);
+			const res = await api.browserInspect(agent, session, pt.x, pt.y);
+			if (seq !== inspectSeq.current) return;
 			if (!res.element) {
 				setInspected(undefined);
 				store.flash("No element found at that point.", "warn", 2000);
@@ -324,9 +356,9 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				},
 			});
 		} catch (e) {
-			store.flash(errText(e), "bad");
+			if (seq === inspectSeq.current) store.flash(errText(e), "bad");
 		} finally {
-			setInspectBusy(false);
+			if (seq === inspectSeq.current) setInspectBusy(false);
 		}
 	};
 
@@ -358,19 +390,51 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					    below the list: without it the row is taller than its room, and a vertical bar shows with nothing to scroll. */}
 					<ScrollArea className="flex min-h-0 min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
 						<ScrollContent className="min-w-fit pb-1.5">
-						<Tabs value={state.current} onValueChange={(i) => i !== state.current && act({ do: "tab", index: i as number })}>
-							<TabsList variant="line">
-					{state.tabs.map((t, i) => (
-						<div key={i} className="group/tab flex h-full min-w-15 flex-initial basis-44 items-center" title={t.url}>
-							<TabsTrigger value={i} className="min-w-0 justify-start">
-								<span className="min-w-0 flex-1 truncate text-left">{t.title || (t.url === "about:blank" ? "New tab" : t.url)}</span>
-							</TabsTrigger>
-							{/* (Closing the last tab leaves the browser up without a page: the view is empty again.) */}
-							<Button variant="ghost" size="icon-xs" data-action="closetab" aria-label={state.tabs.length > 1 ? "Close this tab" : "Close the page"} className={cn(i !== state.current && "invisible group-hover/tab:visible")} onClick={() => act({ do: "closetab", index: i })}><XIcon /></Button>
-						</div>
-					))}
-							</TabsList>
-						</Tabs>
+							<Tabs value={state.current} onValueChange={(i) => i !== state.current && act({ do: "tab", index: i as number })}>
+								<TabsList ref={tabList} variant="line">
+									{state.tabs.map((t, i) => {
+										const title = t.title || (t.url === "about:blank" ? "New tab" : t.url);
+										const tabAudio = roomAudio?.tabs[i];
+										const showAudio = Boolean(state.room && tabAudio && (tabAudio.audible || tabAudio.muted));
+										return (
+											<div key={i} className="group/tab flex h-full min-w-15 flex-initial basis-44 items-center" title={t.url}>
+												<TabsTrigger value={i} className="min-w-0 justify-start">
+													<span className="min-w-0 flex-1 truncate text-left">{title}</span>
+												</TabsTrigger>
+												{showAudio && tabAudio ? (
+													<HoverTooltip>
+														<TooltipTrigger
+															render={
+																<Button
+																	variant="ghost"
+																	size="icon-xs"
+																	data-action="mute-tab"
+																	data-muted={tabAudio.muted || undefined}
+																	aria-label={tabAudio.muted ? `Unmute tab: ${title}` : `Mute tab: ${title}`}
+																	aria-pressed={tabAudio.muted}
+																	className={cn(tabAudio.muted ? "text-muted-foreground" : "text-info hover:text-info")}
+																	onClick={() => void store.setBrowserMuted(state.room!, !tabAudio.muted, i)}
+																/>
+															}
+														>
+															{tabAudio.muted ? <VolumeXIcon /> : <Volume2Icon />}
+														</TooltipTrigger>
+														<TooltipContent>{tabAudio.muted ? "Unmute tab" : "Mute tab"}</TooltipContent>
+													</HoverTooltip>
+												) : null}
+												<Button
+													variant="ghost"
+													size="icon-xs"
+													data-action="closetab"
+													aria-label={state.tabs.length > 1 ? `Close tab: ${title}` : "Close the page"}
+													className={cn(i !== state.current && "[@media(hover:hover)]:invisible group-hover/tab:visible group-focus-within/tab:visible")}
+													onClick={() => act({ do: "closetab", index: i })}
+												><XIcon /></Button>
+											</div>
+										);
+									})}
+								</TabsList>
+							</Tabs>
 						</ScrollContent>
 					</ScrollArea>
 					<HoverTooltip>
@@ -394,7 +458,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						<TooltipContent>Reload the page</TooltipContent>
 					</HoverTooltip>
 				</ButtonGroup>
-				<InputGroup className="ml-1 min-w-0 flex-1">
+				<InputGroup className="min-w-0 flex-1">
 					<InputGroupInput
 						aria-label="Address"
 						data-field="address"
@@ -423,7 +487,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 								aria-label="Inspect element for agent"
 								aria-pressed={inspecting}
 								disabled={!open}
-								onClick={() => (setInspecting((v) => !v), setInspected(undefined), setPinNote(""))}
+								onClick={() => setInspecting((v) => !v)}
 							/>
 						}
 					>
@@ -435,30 +499,35 @@ export function BrowserView({ tab }: { tab: Tab }) {
 			{inspecting && open ? (
 				<div className="flex flex-none flex-wrap items-center gap-1.5 border-b border-line-soft bg-muted/40 px-2.5 py-1.5 text-xs">
 					{inspected ? (
-						<>
-							<Badge variant="secondary" className="font-mono text-xs">&lt;{inspected.tag}&gt;</Badge>
+						<div className="flex min-w-0 max-w-full items-center gap-1.5">
+							<Badge variant="secondary" className="max-w-1/2"><span className="truncate font-mono">&lt;{inspected.tag}&gt;</span></Badge>
 							<span className="max-w-44 truncate font-mono text-muted-foreground" title={inspected.selector}>{inspected.selector}</span>
-							<Input
-								value={pinNote}
-								onChange={(e) => setPinNote(e.target.value)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter") void saveBrowserPin();
-									if (e.key === "Escape") (setInspected(undefined), setPinNote(""));
-								}}
-								placeholder="Point out what to change…"
-								className="h-6 min-w-36 flex-1 text-xs"
-							/>
-							<Button size="xs" disabled={!pinNote.trim()} onClick={() => void saveBrowserPin()}>
-								<MapPinIcon data-icon="inline-start" />
-								Pin
-							</Button>
-						</>
-					) : (
-						<span className="text-muted-foreground">{inspectBusy ? "Inspecting…" : "Click any element on the page to inspect it and point it out to the agent."}</span>
-					)}
-					<Button variant="ghost" size="xs" className="ml-auto" onClick={() => (setInspecting(false), setInspected(undefined), setPinNote(""))}>
-						Done
-					</Button>
+						</div>
+					) : null}
+					<div className="flex min-w-0 flex-1 basis-64 items-center gap-1.5">
+						{inspected ? (
+							<>
+								<Input
+									aria-label="Browser pin note"
+									value={pinNote}
+									onChange={(e) => setPinNote(e.target.value)}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") void saveBrowserPin();
+										if (e.key === "Escape") (setInspected(undefined), setPinNote(""));
+									}}
+									placeholder="Point out what to change…"
+									className="min-w-0 flex-1"
+								/>
+								<Button size="xs" disabled={!pinNote.trim()} onClick={() => void saveBrowserPin()}>
+									<MapPinIcon data-icon="inline-start" />
+									Pin
+								</Button>
+							</>
+						) : (
+							<span className="min-w-0 flex-1 text-muted-foreground">{inspectBusy ? "Inspecting…" : "Click any element on the page to inspect it and point it out to the agent."}</span>
+						)}
+						<Button variant="ghost" size="xs" onClick={() => setInspecting(false)}>Done</Button>
+					</div>
 				</div>
 			) : null}
 			{inApp ? (
@@ -532,9 +601,9 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					</ScrollContent>
 				</ScrollArea>
 			) : !state || opening ? (
-				lookError && !opening ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
+				lookError && !opening ? <Empty className="min-h-0 justify-center-safe overflow-y-auto"><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
 			) : own ? (
-				<Empty data-state="own-browser">
+				<Empty data-state="own-browser" className="min-h-0 justify-center-safe overflow-y-auto">
 					<EmptyHeader>
 						<EmptyMedia variant="icon">
 							<EyeIcon />
@@ -544,6 +613,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					</EmptyHeader>
 				</Empty>
 			) : (
+				<ScrollArea className="flex min-h-0 flex-1 flex-col">
+				<ScrollContent className="flex min-h-full flex-col">
 				<Empty data-state="no-page">
 					<EmptyHeader>
 						<EmptyMedia variant="icon">
@@ -577,16 +648,24 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						</EmptyContent>
 					) : null}
 				</Empty>
+				</ScrollContent>
+				</ScrollArea>
 			)}
-			{open ? <div className="flex flex-none items-center gap-1.5 border-t border-line-soft px-2.5 py-1 text-xs text-faint"><ShieldIcon className="size-3 shrink-0" /><span className="truncate">The agent's browser, behind pine's guard. The agent sees what you do here the next time it looks.</span></div> : null}
+			{open ? <div className="flex flex-none items-center gap-1.5 border-t border-line-soft px-2.5 py-1 text-xs text-muted-foreground"><ShieldIcon className="size-3 shrink-0" /><span>The agent's browser, behind pine's guard. The agent sees what you do here the next time it looks.</span></div> : null}
 		</div>
 	);
 }
 
 /** What the app draws itself and lays over everything, the page in its panel among it: a dialog, a sheet, wherever it lies. */
-const COVERS = "[data-slot=dialog-content],[data-slot=alert-dialog-content],[data-slot=sheet-content]";
+const COVERS = "[data-slot=dialog-overlay],[data-slot=dialog-content],[data-slot=alert-dialog-overlay],[data-slot=alert-dialog-content],[data-slot=sheet-content]";
 /** What the app draws over a part of the window: a menu, a popover, a toast. Tooltips are excluded so moving from the toolbar into the page never freezes it. */
 const OVER = ["popover-content", "dropdown-menu-content", "dropdown-menu-sub-content", "context-menu-content", "context-menu-sub-content", "select-content", "combobox-content", "hover-card-content", "toast-content"].map((s) => `[data-slot=${s}]`).join(",");
+
+/** Whether an HTML fullscreen element (e.g. a `<video>` in chat) covers the window outside the browser panel. */
+function fullscreenCovering(el: HTMLElement): boolean {
+	const fs = document.fullscreenElement;
+	return Boolean(fs && !fs.contains(el));
+}
 
 /** Whether an overlay element is actually visible (not animating out or hidden). */
 function shownOverlay(o: Element): boolean {
@@ -597,6 +676,7 @@ function shownOverlay(o: Element): boolean {
 
 /** Whether something of the app's own lies over the place of the page: the page, a window of its own above the app's, would hide it. */
 function covered(el: HTMLElement, r: DOMRect): boolean {
+	if (fullscreenCovering(el)) return true;
 	// A tab dragged over the window: where it would land is drawn over the groups, the page's among them (App.tsx).
 	if (document.querySelector("[data-slot=dock][data-dropping]")) return true;
 	for (const o of document.querySelectorAll(COVERS)) if (!o.contains(el) && o.getClientRects().length && shownOverlay(o)) return true;
@@ -627,6 +707,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		let frame = 0;
 		let timer: number | undefined;
 		setAttached(false);
+		setStill(undefined);
 		const hide = () => void show(undefined, 0, undefined).catch(() => {});
 		const unsubPreempted = bridge?.onBrowserPreempted?.(() => {
 			if (over) return;
@@ -641,14 +722,16 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 			let wait = 0;
 			if (el) {
 				const r = el.getBoundingClientRect();
-				const box = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
-				const away = box.width < 1 || box.height < 1 || covered(el, r);
+				const snap = (n: number) => Math.round(n * 100) / 100;
+				const box = { x: snap(r.left), y: snap(r.top), width: snap(r.width), height: snap(r.height) };
+				const fs = fullscreenCovering(el);
+				const away = fs || box.width < 1 || box.height < 1 || covered(el, r);
 				const now = away ? "away" : `${index} ${box.x} ${box.y} ${box.width} ${box.height}`;
 				if (now !== last) {
 					const was = last;
 					last = now;
 					if (away) {
-						if (was && was !== "away") {
+						if (!fs && was && was !== "away") {
 							const picture = await bridge!.browserPicture?.().catch(() => undefined);
 							if (over) return;
 							// Re-check after capture: a brief overlay may already have closed while the screenshot ran.
@@ -665,7 +748,8 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 						hide();
 					} else {
 						const shown = await show(room, index, box).catch(() => false);
-						if (over) return preempted ? undefined : hide();
+						// Cleanup already hid this page. A second hide could detach its replacement.
+						if (over) return;
 						if (shown) (setStill(undefined), setAttached(true), (misses = 0));
 						else {
 							// The tab is not there yet (the browser is being moved into the app), or another focused window holds it.
@@ -690,7 +774,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		};
 	}, [room, index]);
 	return (
-		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-white" onMouseDown={() => void bridge?.browserFocus?.().catch(() => {})}>
+		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-background" onMouseDown={() => void bridge?.browserFocus?.().catch(() => {})}>
 			{still ? <img src={still} alt="" className="absolute inset-0 size-full object-cover object-left-top" /> : !attached ? <BrowserSkeleton className="absolute inset-0" /> : null}
 		</div>
 	);

@@ -6,8 +6,11 @@
 //   - CLEAN, the rule set the text is cleaned with: no scripts, styles, forms, frames, svg, media
 //     tags, no style, class or id attributes, and links only to http(s) and mailto. Pictures in
 //     the text itself (`data:`) are kept, which GitHub's rules, Streamdown's default, drop;
-//   - Link: it opens in the owner's browser, only for http(s), it has no href that the page could
-//     follow, and its address stands next to it whenever its words are not the address itself;
+//   - Link: web links open in the owner's browser, only for http(s), with no href that the page
+//     could follow, and their address beside them whenever their words are not the address itself.
+//     In owner chats (`where.localFiles`), validated workspace-relative file paths open in the
+//     conversation's CodePanel Files view (never via direct OS execution); guest/shared views stay
+//     plain text;
 //   - Picture: one at a web address is never fetched because an answer contains it. It is a line
 //     to click, and then the daemon fetches it (the page's own policy allows no address on the
 //     web). One at a path is shown from the agent's workspace, through the daemon; a `data:` png,
@@ -25,14 +28,14 @@
 // it draws, its controls) and run the desktop suite: its markdown test fails without each of the three.
 import { createCodePlugin } from "@streamdown/code";
 import type { HighlightResult } from "@streamdown/code";
-import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, PlayIcon } from "lucide-react";
-import { Children, createContext, createElement, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, FilmIcon, PlayIcon, RotateCwIcon } from "lucide-react";
+import { Children, createContext, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import type { GrammarState } from "shiki/core";
-import { CLEAN } from "./markdown-clean.ts";
+import { CLEAN, safeLocalFilePath } from "./markdown-clean.ts";
 export { CLEAN };
-import { Block, type BlockProps, defaultComponents, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
+import { Block, type BlockProps, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
 import { ImageLightboxAttachment, ImageLightboxTrigger } from "@/components/image-lightbox";
 import { DiffBlock } from "@/components/diff-block";
@@ -54,11 +57,13 @@ import { Table, TableBody, TableCaption, TableCell, TableFooter, TableHead, Tabl
 import { Pulse } from "@/components/pulse";
 import { type Heard, Sound } from "@/components/sound";
 import { cn } from "@/lib/utils";
-import { api, bytesOf, media } from "./api.ts";
+import { SHARE_MEDIA_PREFIX } from "../../src/live-links.ts";
+import { api, bytesOf, media, mediaSrcSet } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { mediaKind, store } from "./model.ts";
+import { mediaKind, store, useSignal } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
-import { baseName, errText, localAddress, short, splitLinks } from "./text.ts";
+import { canShareText, shareUrl } from "./share.ts";
+import { baseName, errText, localAddress, short, splitLinksAndMentions } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 
@@ -122,6 +127,12 @@ export interface Where {
 	id?: string;
 	/** On an answer that arrived while the owner was looking at its conversation: its first sound plays by itself, once. */
 	arrived?: Heard;
+	/** Set inside a Pine guest LiveShareTab so `__pine_share__/` media fetches via `/shares/remote/<shareId>/media`. */
+	shareId?: string;
+	/** Set inside the web browser GuestConversation iframe so `__pine_share__/` media fetches via `/share/media/<ref>`. */
+	guestShare?: boolean;
+	/** Owner chat only: allow safe workspace-relative file links to open in the conversation's CodePanel. */
+	localFiles?: boolean;
 }
 
 /** Whose workspace a path in the answer is in: a context, so that the components below stay the same for every answer. */
@@ -173,7 +184,7 @@ function linkHandlers(url: string, where: Where | undefined) {
 	};
 }
 const FOCUS = "rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring";
-const LINK_CLASS = cn("cursor-pointer text-primary underline decoration-primary/40 underline-offset-2", FOCUS);
+const LINK_CLASS = cn("cursor-pointer text-primary underline decoration-primary/40 underline-offset-2 wrap-anywhere", FOCUS);
 
 async function linkMenu(url: string, where: Where | undefined): Promise<void> {
 	const local = localAddress(url);
@@ -183,10 +194,49 @@ async function linkMenu(url: string, where: Where | undefined): Promise<void> {
 		{ id: "outside", label: "Open in Your Browser" },
 		{ id: "sep", label: "", separator: true },
 		{ id: "copy", label: "Copy Address" },
+		...(canShareText() ? [{ id: "share", label: "Share Link…" }] : []),
 	]);
 	if (picked === "pine" && where) store.openLink(where.agent, where.session, url, "inPine");
 	else if (picked === "outside") void bridge.open(url);
 	else if (picked === "copy") void navigator.clipboard.writeText(url).then(() => store.flash("Copied the address."), () => store.flash("Could not copy the address.", "warn"));
+	else if (picked === "share") void shareUrl(url);
+}
+
+async function fileLinkMenu(file: string, where: Where): Promise<void> {
+	const picked = await contextMenu([
+		{ id: "open", label: "Open in Files" },
+		{ id: "sep", label: "", separator: true },
+		{ id: "copy", label: "Copy Path" },
+	]);
+	if (picked === "open") store.openCodeFile(where.agent, where.session, file);
+	else if (picked === "copy") void navigator.clipboard.writeText(file).then(() => store.flash("Copied the path."), () => store.flash("Could not copy the path.", "warn"));
+}
+
+function fileLinkHandlers(file: string, where: Where) {
+	const open = () => store.openCodeFile(where.agent, where.session, file);
+	return {
+		role: "link",
+		tabIndex: 0,
+		onClick: (e: React.MouseEvent) => {
+			e.preventDefault();
+			open();
+		},
+		onKeyDown: (e: React.KeyboardEvent) => {
+			if (e.key !== "Enter") return;
+			e.preventDefault();
+			open();
+		},
+		onContextMenu: (e: React.MouseEvent) => {
+			e.preventDefault();
+			e.stopPropagation();
+			void fileLinkMenu(file, where);
+		},
+	};
+}
+
+// Even a picture inside emphasis can turn into a button, a player or a retry action.
+function hasPicture(node: HastNode): boolean {
+	return node.tagName === "img" || Boolean(node.children?.some(hasPicture));
 }
 
 function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) {
@@ -197,23 +247,40 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 	// A place in the answer itself, as a footnote's number is: its words alone. The way back from a note
 	// to where it was called is no words at all.
 	if (url.startsWith("#user-content-fnref-")) return null;
+	const media = node && hasPicture(node);
 	if (follow && url && !url.startsWith("#user-content-") && follow.can(url)) {
 		const go = (e: React.SyntheticEvent) => (e.preventDefault(), follow.go(url));
-		return <a data-follow={url} role="link" tabIndex={0} className={LINK_CLASS} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{children}</a>;
+		return <>{media ? children : null}<a data-follow={url} role="link" tabIndex={0} className={LINK_CLASS} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{media ? url : children}</a></>;
 	}
 	if (url.startsWith("#")) return <>{children}</>;
-	if (!isWeb(url)) return <span>{url && shown !== url ? <>{children} ({url})</> : children}</span>;
-	const plain = shown === url || shown === url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+	if (!isWeb(url)) {
+		const file = where?.localFiles && where.agent && where.session && !where.shareId && !where.guestShare ? safeLocalFilePath(url) : undefined;
+		if (file && where) {
+			const plain = !media && (shown === file || shown === url || shown === `./${file}`);
+			const on = fileLinkHandlers(file, where);
+			return (
+				<>
+					{media ? children : <a data-file={file} title={file} className={LINK_CLASS} {...on}>{children}</a>}
+					{plain ? null : (
+						<span data-target="" className={cn("ml-1 inline cursor-pointer font-mono text-xs text-muted-foreground wrap-anywhere", FOCUS)} title={file} {...on}>
+							<ArrowRightIcon className="mr-1 inline size-3" aria-hidden />
+							{short(file, 72)}
+						</span>
+					)}
+				</>
+			);
+		}
+		return <span>{url && shown !== url ? <>{children} ({url})</> : children}</span>;
+	}
+	const plain = !media && (shown === url || shown === url.replace(/^https?:\/\//, "").replace(/\/$/, ""));
 	const on = linkHandlers(url, where);
 	return (
 		<>
-			<a data-href={url} title={url} className={LINK_CLASS} {...on}>
-				{children}
-			</a>
+			{media ? children : <a data-href={url} title={url} className={LINK_CLASS} {...on}>{children}</a>}
 			{/* Beside the link, not inside it: it is the address in plain letters, not more of the link's words.
 			    It flows with the sentence: a line of its own would cut the link off from where it leads. */}
 			{plain ? null : (
-				<span data-target="" className={cn("ml-1 inline cursor-pointer font-mono text-xs text-faint wrap-anywhere", FOCUS)} title={url} {...on}>
+				<span data-target="" className={cn("ml-1 inline cursor-pointer font-mono text-xs text-muted-foreground wrap-anywhere", FOCUS)} title={url} {...on}>
 					<ArrowRightIcon className="mr-1 inline size-3" aria-hidden />
 					{short(url.replace(/^https?:\/\//, ""), 72)}
 				</span>
@@ -223,13 +290,13 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 }
 
 /**
- * Plain text with `http(s)://` web addresses made clickable, without parsing Markdown. Used for
- * the owner's messages so pasted code, `#` comments and `>` lines stay verbatim while links
- * open and offer the same context menu as links in answers.
+ * Plain text with `http(s)://` web addresses made clickable and `@handle` mentions highlighted,
+ * without parsing Markdown. Used for human chat messages so pasted code, `#` comments and `>`
+ * lines stay verbatim while links open and offer the same context menu as links in answers.
  */
 export function LinkedText({ text, where }: { text: string; where?: Where }) {
-	const segments = useMemo(() => splitLinks(text), [text]);
-	if (segments.length === 1 && !segments[0].href) return <>{text}</>;
+	const segments = useMemo(() => splitLinksAndMentions(text), [text]);
+	if (segments.length === 1 && !segments[0].href && !segments[0].mention) return <>{text}</>;
 	return (
 		<>
 			{segments.map((seg, i) =>
@@ -237,6 +304,10 @@ export function LinkedText({ text, where }: { text: string; where?: Where }) {
 					<a key={i} data-href={seg.href} title={seg.href} className={LINK_CLASS} {...linkHandlers(seg.href, where)}>
 						{seg.text}
 					</a>
+				) : seg.mention ? (
+					<span key={i} data-mention="" className="font-medium text-info">
+						{seg.text}
+					</span>
 				) : (
 					<Fragment key={i}>{seg.text}</Fragment>
 				),
@@ -250,16 +321,19 @@ export const MEDIA = {
 	box: { image: "block max-w-md", video: "block max-w-lg", audio: "block max-w-md" },
 	image: "block max-h-80 max-w-full cursor-zoom-in rounded-md border",
 	video: "block max-h-90 max-w-full rounded-md bg-black",
-	cap: "mt-1 block text-xs text-faint",
+	cap: "mt-1 block text-xs wrap-anywhere text-muted-foreground",
 };
 
 /** Clickable image attachment card (stock `Attachment`) that opens enlarged in a zoomable, annotatable lightbox dialog. */
 export function ImageAttachment({ src, alt = "", ariaLabel, size, orientation = "vertical", className }: { src: string; alt?: string; ariaLabel?: string; size?: "default" | "sm" | "xs"; orientation?: "horizontal" | "vertical"; className?: string }) {
 	const where = useContext(WhereContext);
 	const actions = lightboxActions(src, where);
+	const srcSet = mediaSrcSet(src);
 	return (
 		<ImageLightboxAttachment
 			src={src}
+			srcSet={srcSet}
+			sizes={srcSet ? (size === "xs" ? "auto, 48px" : size === "sm" ? "auto, 96px" : "auto, 120px") : undefined}
 			alt={alt}
 			ariaLabel={ariaLabel}
 			size={size}
@@ -275,9 +349,12 @@ export function ImageAttachment({ src, alt = "", ariaLabel, size, orientation = 
 export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: string; alt?: string; ariaLabel?: string; draggable?: boolean }) {
 	const where = useContext(WhereContext);
 	const actions = lightboxActions(src, where);
+	const srcSet = mediaSrcSet(src);
 	return (
 		<ImageLightboxTrigger
 			src={src}
+			srcSet={srcSet}
+			sizes={srcSet ? "(max-width: 480px) 92vw, 448px" : undefined}
 			alt={alt}
 			ariaLabel={ariaLabel}
 			draggable={draggable}
@@ -288,12 +365,128 @@ export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: st
 	);
 }
 
+/**
+ * Inline video player with mobile-safe defaults (`playsInline`) and recovery: a transient
+ * disconnect or app-resume race leaves `<video>` stuck in `MEDIA_ERR_SRC_NOT_SUPPORTED`, so it
+ * shows a retry card instead of Android WebView's broken poster and reloads automatically when
+ * the daemon connection returns.
+ */
+export function Video({ src, className = MEDIA.video, preload = "metadata", onContextMenu }: { src: string; className?: string; preload?: "none" | "metadata" | "auto"; onContextMenu?: React.MouseEventHandler<HTMLElement> }) {
+	const [failed, setFailed] = useState(false);
+	const [attempt, setAttempt] = useState(0);
+	const [prevSrc, setPrevSrc] = useState(src);
+	const ref = useRef<HTMLVideoElement>(null);
+	if (src !== prevSrc) {
+		setPrevSrc(src);
+		setFailed(false);
+		setAttempt(0);
+	}
+
+	const retry = useCallback(() => {
+		setFailed(false);
+		setAttempt((n) => n + 1);
+	}, []);
+
+	useSignal("reconnected", () => {
+		if (failed || ref.current?.error) retry();
+	});
+
+	if (failed) {
+		const offline = !bridge.onGuestShare && !store.connected;
+		return (
+			<span
+				data-slot="video-error"
+				onContextMenu={onContextMenu}
+				className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+			>
+				<FilmIcon className="size-4 shrink-0" />
+				<span>{offline ? "Waiting to reconnect…" : "Could not play video"}</span>
+				{offline ? null : (
+					<Button
+						variant="outline"
+						size="xs"
+						onClick={(e) => {
+							e.stopPropagation();
+							retry();
+						}}
+					>
+						<RotateCwIcon data-icon="inline-start" />
+						Retry
+					</Button>
+				)}
+			</span>
+		);
+	}
+
+	return (
+		<video
+			ref={ref}
+			key={attempt}
+			className={className}
+			src={src}
+			controls
+			playsInline
+			preload={preload}
+			onLoadedMetadata={() => setFailed(false)}
+			onError={() => setFailed(true)}
+			onContextMenu={onContextMenu}
+		/>
+	);
+}
+
+export const MAX_GUEST_MEDIA_BYTES = 30 * 1024 * 1024;
+export const GUEST_MEDIA_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v";
+
+const ALLOWED_GUEST_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const ALLOWED_GUEST_VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
+
+/** Classify an attached file for P2P shared-room uploads (`"image"` | `"video"`), falling back to extension when OS/browser leaves `file.type` blank (common for `.mov`). */
+export function guestMediaKind(file: { type: string; name: string }): "image" | "video" | undefined {
+	const mime = file.type.trim().toLowerCase();
+	if (ALLOWED_GUEST_IMAGE_TYPES.has(mime)) return "image";
+	if (ALLOWED_GUEST_VIDEO_TYPES.has(mime)) return "video";
+	const byName = mediaKind(file.name);
+	if (!mime && (byName === "image" || byName === "video")) return byName;
+	return undefined;
+}
+
+/** Render a shared-room image, video, or audio attachment consistently across host, desktop guest, and web guest views. */
+export function SharedMedia({ src, kind, alt = "", ariaLabel }: { src: string; kind?: "image" | "video" | "audio"; alt?: string; ariaLabel?: string }) {
+	let resolved = kind ?? mediaKind(alt);
+	if (!resolved) {
+		try {
+			resolved = mediaKind(decodeURIComponent(src.split(/[?#]/)[0]));
+		} catch {
+			resolved = mediaKind(src.split(/[?#]/)[0]);
+		}
+	}
+	if (resolved === "video") {
+		return (
+			<div className={MEDIA.box.video}>
+				<Video className={MEDIA.video} src={src} onContextMenu={onMediaContextMenu("video", src)} />
+			</div>
+		);
+	}
+	if (resolved === "audio") {
+		return (
+			<div className={MEDIA.box.audio}>
+				<Sound src={src} name={alt || "audio"} onContextMenu={onMediaContextMenu("audio", src)} />
+			</div>
+		);
+	}
+	return (
+		<div className={MEDIA.box.image}>
+			<ImageLightbox src={src} alt={alt} ariaLabel={ariaLabel ?? "Enlarge image"} />
+		</div>
+	);
+}
+
 function Player({ kind, src, alt, sound }: { kind: "image" | "video" | "audio"; src: string; alt: string; sound?: { id?: string; name: string; bytes: () => Promise<ArrayBuffer>; auto?: Heard } }) {
 	// A sound says its name in its own line.
 	if (kind === "audio") return <span className={cn("my-2.5", MEDIA.box.audio)}><Sound src={src} name={alt || sound?.name || "sound"} id={sound?.id} bytes={sound?.bytes} auto={sound?.auto} onContextMenu={onMediaContextMenu("audio", src)} /></span>;
 	return (
 		<span className={cn("my-2.5", MEDIA.box[kind])}>
-			{kind === "image" ? <ImageLightbox src={src} alt={alt} draggable={false} /> : <video className={MEDIA.video} src={src} controls preload="metadata" onContextMenu={onMediaContextMenu("video", src)} />}
+			{kind === "image" ? <ImageLightbox src={src} alt={alt} draggable={false} /> : <Video className={MEDIA.video} src={src} onContextMenu={onMediaContextMenu("video", src)} />}
 			{alt ? <span className={MEDIA.cap}>{alt}</span> : null}
 		</span>
 	);
@@ -302,29 +495,42 @@ function Player({ kind, src, alt, sound }: { kind: "image" | "video" | "audio"; 
 /** A line to click instead of a picture: the address is shown, and nothing is fetched before the click. */
 function Remote({ url, alt }: { url: string; alt: string }) {
 	const [state, setState] = useState<{ loading?: boolean; error?: string; got?: { kind: "image" | "video" | "audio"; src: string; sound: { name: string; bytes: () => Promise<ArrayBuffer>; auto: Heard } } }>({});
-	useEffect(() => () => void (state.got && URL.revokeObjectURL(state.got.src)), [state.got]);
+	// Own the URL even if the line disappears between the response and React's next commit.
+	const request = useRef<{ src?: string }>(undefined);
+	useEffect(() => () => {
+		if (request.current?.src) URL.revokeObjectURL(request.current.src);
+		request.current = undefined;
+	}, []);
 	if (state.got) return <Player kind={state.got.kind} src={state.got.src} alt={alt} sound={state.got.sound} />;
 	const kind = mediaKind(url.split(/[?#]/)[0]) ?? "image";
 	const load = async () => {
-		if (state.loading) return;
+		if (request.current) return;
+		const pending: { src?: string } = {};
+		request.current = pending;
 		setState({ loading: true });
 		try {
 			const got = await api.fetchImage(url);
+			if (request.current !== pending) return;
 			const kind = got.mime.startsWith("video/") ? "video" : got.mime.startsWith("audio/") ? "audio" : "image";
 			const blob = new Blob([bytesOf(got.base64)], { type: got.mime });
 			// The click asked for it: a sound that was loaded plays, as it does in the terminal UI.
-			setState({ got: { kind, src: URL.createObjectURL(blob), sound: { name: baseName(url.split(/[?#]/)[0]), bytes: () => blob.arrayBuffer(), auto: { heard: false } } } });
+			pending.src = URL.createObjectURL(blob);
+			setState({ got: { kind, src: pending.src, sound: { name: baseName(url.split(/[?#]/)[0]), bytes: () => blob.arrayBuffer(), auto: { heard: false } } } });
 		} catch (err) {
+			if (request.current !== pending) return;
+			request.current = undefined;
 			setState({ error: errText(err) });
 		}
 	};
-	const label = state.loading ? `Loading ${short(url, 90)}` : state.error ? `Could not load ${short(url, 70)}: ${state.error}` : `Load ${kind === "image" ? "picture" : kind} · ${short(url, 90)}`;
+	const label = state.loading ? "Loading" : state.error ? "Retry" : `Load ${kind === "image" ? "picture" : kind}`;
 	return (
-		<Button variant="outline" size="xs" data-remote={url} title={state.error ? `${url}: ${state.error}` : url} className="max-w-full" disabled={state.loading} onClick={() => void load()}>
-			{/* Loading, the stock way: an indicator as the button's icon, and the button disabled. */}
-			{state.loading ? <Pulse label="Loading" data-icon="inline-start" /> : null}
-			<span className="truncate">{label}</span>
-		</Button>
+		<span className="inline-flex max-w-full flex-col items-start gap-1 align-middle">
+			<Button variant="outline" size="xs" data-remote={url} title={url} className="max-w-full" disabled={state.loading} onClick={() => void load()}>
+				{state.loading ? <Pulse label="Loading" data-icon="inline-start" /> : null}
+				<span className="truncate">{label} · {short(url, 90)}</span>
+			</Button>
+			{state.error ? <span role="status" className="text-xs wrap-anywhere text-muted-foreground">{state.error}</span> : null}
+		</span>
 	);
 }
 
@@ -332,9 +538,31 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
 	const where = useContext(WhereContext);
 	const url = typeof src === "string" ? src : "";
 	const words = alt ?? "";
-	if (isWeb(url)) return <Remote url={url} alt={words} />;
+	if (isWeb(url)) return <Remote key={url} url={url} alt={words} />;
 	if (DATA_IMAGE.test(url)) return <Player kind="image" src={url} alt={words} />;
-	if (where && url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) {
+	if (url.startsWith(SHARE_MEDIA_PREFIX)) {
+		const token = url.slice(SHARE_MEDIA_PREFIX.length).split(/[?#]/)[0];
+		const kind = mediaKind(token);
+		if (kind && token) {
+			const ref = token.startsWith("ws-") ? `ws:${token.slice(3)}` : `share:${token}`;
+			const resolvedSrc = where?.guestShare
+				? `${bridge.mediaBase ?? "pine-media://daemon"}/share/media/${encodeURIComponent(ref)}`
+				: where?.shareId
+					? media.remoteShare(where.shareId, ref)
+					: media.share(token);
+			const sound =
+				kind === "audio"
+					? {
+							id: where?.id && `${where.id}:${node?.position?.start.offset ?? token}`,
+							name: baseName(token),
+							bytes: async () => (await fetch(resolvedSrc)).arrayBuffer(),
+							auto: where?.arrived,
+						}
+					: undefined;
+			return <Player kind={kind} src={resolvedSrc} alt={words} sound={sound} />;
+		}
+	}
+	if (where && !where.shareId && !where.guestShare && url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) {
 		const kind = mediaKind(url.split(/[?#]/)[0]);
 		let file = url;
 		try {
@@ -354,31 +582,44 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
  *  since the component is the same on every render (COMPONENTS is a constant) and keeps its own state. */
 function Details({ open, children }: React.ComponentProps<"details"> & ExtraProps) {
 	const parts = Children.toArray(children);
-	const isSummary = (part: ReactNode) => isValidElement<ExtraProps>(part) && part.props.node?.tagName === "summary";
+	const summary = parts.find((part) => isValidElement<ExtraProps>(part) && part.props.node?.tagName === "summary");
 	return (
 		<Collapsible defaultOpen={open !== undefined && open !== false} data-details="" className="my-3 rounded-lg border px-3">
-			{parts.filter(isSummary)}
-			<CollapsibleContent className="pb-2.5">{parts.filter((part) => !isSummary(part))}</CollapsibleContent>
+			{summary ?? <Summary>Details</Summary>}
+			<CollapsibleContent className="pb-2.5">{parts.filter((part) => part !== summary)}</CollapsibleContent>
 		</Collapsible>
 	);
 }
 
-function Summary({ children }: React.ComponentProps<"summary"> & ExtraProps) {
+function Summary({ children, node }: React.ComponentProps<"summary"> & ExtraProps) {
+	const label = useId();
+	// Keep the whole heading clickable, with the link and media targets above it as siblings.
 	return (
-		<CollapsibleTrigger className={cn("group flex w-full cursor-pointer items-start gap-1 py-2 text-left font-medium text-muted-foreground select-none hover:text-foreground", FOCUS)}>
-			<span className="flex h-[1lh] shrink-0 items-center">
-				<ChevronRightIcon className="size-4 transition-transform group-data-panel-open:rotate-90" aria-hidden />
+		<div className="relative flex items-start gap-1 py-2 font-medium text-muted-foreground select-none hover:text-foreground">
+			<CollapsibleTrigger aria-labelledby={label} className={cn("group absolute inset-0 flex cursor-pointer items-start py-2", FOCUS)}>
+				<span className="flex h-lh items-center">
+					<ChevronRightIcon className="size-4 transition-transform group-data-panel-open:rotate-90" aria-hidden />
+				</span>
+			</CollapsibleTrigger>
+			<span id={label} className="pointer-events-none relative min-w-0 ps-5 [&_:is(a,button,video,[role=link])]:pointer-events-auto">
+				{node && !textOf(node).trim() && !hasPicture(node) ? "Details" : children}
 			</span>
-			{children}
-		</CollapsibleTrigger>
+		</div>
 	);
 }
 
-const DefaultCode = defaultComponents.code as React.ComponentType<React.ComponentProps<"code"> & ExtraProps>;
-
-/** Inline code is Streamdown's own; a block is the stock Code Block (AnswerCode). */
+/** Inline code is scaled to match the surrounding sans x-height; a block is the stock Code Block (AnswerCode). */
 function Code(props: React.ComponentProps<"code"> & ExtraProps) {
-	if (!("data-block" in props)) return createElement(DefaultCode, props);
+	if (!("data-block" in props)) {
+		const { node: _, className, ...rest } = props;
+		return (
+			<code
+				data-streamdown="inline-code"
+				className={cn("rounded border border-border/60 bg-muted px-1.5 py-0.5 font-mono text-[0.86em] tracking-normal wrap-anywhere", className)}
+				{...rest}
+			/>
+		);
+	}
 	const language = /(?:^|\s)language-(\S+)/.exec(props.className ?? "")?.[1]?.toLowerCase() ?? "";
 	const meta = (props as { metastring?: unknown }).metastring;
 	const title = typeof meta === "string" ? /\btitle=(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(meta) : null;
@@ -462,7 +703,6 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
 
 	// Fallback path (@streamdown/code for rare languages)
 	const [fallback, setFallback] = useState<{ key: string; lines: ReactNode[] } | undefined>();
-	const lastFallbackRef = useRef<{ language: string; lines: ReactNode[] } | undefined>(undefined);
 	const throttleRef = useRef<{ timer: number | undefined; lastAt: number }>({ timer: undefined, lastAt: 0 });
 
 	useEffect(() => {
@@ -472,10 +712,10 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
 			throttleRef.current.timer = undefined;
 			throttleRef.current.lastAt = performance.now();
 			const finish = (tokens: HighlightResult) => {
+				if (!alive) return;
 				const built = tokensToLines(tokens);
 				if (!incomplete) cacheCodeLines(key, built);
-				lastFallbackRef.current = { language, lines: built };
-				if (alive) setFallback({ key, lines: built });
+				setFallback({ key, lines: built });
 			};
 			const now = PLUGINS.code.highlight({ code, language: language as never, themes: CODE_THEMES, isIncomplete: incomplete }, finish);
 			if (now) finish(now);
@@ -527,11 +767,10 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
 		if (fallbackSupported) {
 			if (fallback?.key === key) return fallback.lines;
 			const rawLines = code.split("\n");
-			const prev = lastFallbackRef.current;
-			// Keep already-highlighted prefix lines visible while streaming so the block never flashes plain.
-			if (prev && prev.language === language && prev.lines.length > 0) {
-				const keep = Math.min(prev.lines.length, Math.max(0, rawLines.length - 1));
-				if (keep > 0) return [...prev.lines.slice(0, keep), ...rawLines.slice(keep)];
+			// A streamed chunk can extend the last line or replace the whole block. Only reuse complete, unchanged lines.
+			if (fallback && key.startsWith(fallback.key)) {
+				const keep = fallback.lines.length - (key[fallback.key.length] === "\n" ? 0 : 1);
+				if (keep > 0) return [...fallback.lines.slice(0, keep), ...rawLines.slice(keep)];
 			}
 			return rawLines;
 		}
@@ -556,12 +795,12 @@ const AnswerCode = memo(function AnswerCode({ code, language, file, incomplete: 
 	const incomplete = incompleteProp ?? ctxIncomplete;
 	if (language === "diff" || language === "patch") return <DiffBlock text={code} language={language} file={file} />;
 	if (isMermaidLanguage(language)) {
-		const { onCopy, onAttach } = lightboxActions("", where);
-		return <MermaidBlock code={code} language={language} file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} />;
+		const { onCopy, onShare, onAttach } = lightboxActions("", where);
+		return <MermaidBlock code={code} language={language} file={file} incomplete={incomplete} onCopy={onCopy} onShare={onShare} onAttach={onAttach} />;
 	}
 	if ((language === "" || language === "flowchart") && looksLikeMermaid(code)) {
-		const { onCopy, onAttach } = lightboxActions("", where);
-		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} fallback={<HighlightedCode code={code} language={language} file={file} incomplete={incomplete} />} />;
+		const { onCopy, onShare, onAttach } = lightboxActions("", where);
+		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} onCopy={onCopy} onShare={onShare} onAttach={onAttach} fallback={<HighlightedCode code={code} language={language} file={file} incomplete={incomplete} />} />;
 	}
 	if (canPreviewMarkdown(language, depth)) {
 		return <AnswerMarkdown code={code} language={language} file={file} incomplete={incomplete} />;
@@ -640,7 +879,7 @@ function AnswerTable({ node: _, className, ...props }: React.ComponentProps<"tab
 	return (
 		<ScrollArea className="*:data-[slot=scroll-area-viewport]:scroll-fade-x **:data-[slot=table-container]:overflow-visible">
 			<ScrollContent className="min-w-fit">
-				<Table className={cn("wrap-break-word [&_:is(a,code)]:wrap-anywhere", className)} {...props} />
+				<Table className={cn("tabular-nums wrap-break-word [&_:is(a,code)]:wrap-anywhere", className)} {...props} />
 			</ScrollContent>
 			<ScrollBar orientation="horizontal" />
 		</ScrollArea>
@@ -648,7 +887,7 @@ function AnswerTable({ node: _, className, ...props }: React.ComponentProps<"tab
 }
 
 function AnswerCell({ node: _, className, ...props }: React.ComponentProps<"td"> & ExtraProps) {
-	return <TableCell className={cn("align-top whitespace-normal", className)} {...props} />;
+	return <TableCell className={cn("align-top whitespace-normal has-[a,code,[data-target]]:min-w-44", className)} {...props} />;
 }
 
 // Lists as shadcn's typography draws them: the marker outside, so that a wrapped line starts under the
@@ -682,10 +921,10 @@ function ListItem({ node: _, className, children, ...props }: React.ComponentPro
 	);
 }
 
-// A quote as shadcn's typography draws one: a thin rule and italics, in the text's own color, so that
-// it reads as well as the rest of the answer.
+// A quote stays upright with slightly softer ink so long quoted passages remain comfortable to read
+// in system sans without oblique fatigue.
 function Quote({ node: _, className, ...props }: React.ComponentProps<"blockquote"> & ExtraProps) {
-	return <blockquote className={cn("flex flex-col gap-2 border-s-2 ps-6 italic", className)} {...props} />;
+	return <blockquote className={cn("flex flex-col gap-2 border-s-2 ps-6 text-foreground/85", className)} {...props} />;
 }
 
 // Headings as shadcn's typography sets them, on the answer's own scale: the reading part is at the
@@ -697,8 +936,8 @@ const HEADING = {
 	h2: "mt-10 border-b pb-2 text-xl leading-tight font-semibold tracking-tight",
 	h3: "mt-8 text-lg leading-snug font-semibold tracking-tight",
 	h4: "mt-6 text-read font-semibold",
-	h5: "mt-6 text-read font-semibold",
-	h6: "mt-6 text-read font-semibold text-muted-foreground",
+	h5: "mt-6 text-read font-medium",
+	h6: "mt-6 text-read font-medium text-muted-foreground",
 } as const;
 function heading(Tag: keyof typeof HEADING) {
 	return function Heading({ node: _, className, ...props }: React.ComponentProps<"h1"> & ExtraProps) {
@@ -767,7 +1006,7 @@ const LINK_SAFETY = { enabled: false } as const;
 
 // Streamdown draws every element with its own look, and a folded part written as raw HTML is
 // Details above. `data-slot="markdown"` and `data-live` are what the tests look for.
-const LOOK = "cursor-auto select-text wrap-anywhere";
+const LOOK = "cursor-auto select-text wrap-break-word [--code-comment:var(--muted-foreground)]";
 
 /**
  * Memoized block renderer for Streamdown that fast-paths standalone fenced code blocks and plain
@@ -805,8 +1044,19 @@ const FastBlock = memo(
 export const Markdown = memo(
 	function Markdown({ text, where, live, follow }: { text: string; where?: Where; live?: boolean; follow?: Follow }): ReactNode {
 		const stableWhere = useMemo(
-			() => (where ? { agent: where.agent, session: where.session, id: where.id, arrived: where.arrived } : undefined),
-			[where?.agent, where?.session, where?.id, where?.arrived],
+			() =>
+				where
+					? {
+							agent: where.agent,
+							session: where.session,
+							id: where.id,
+							arrived: where.arrived,
+							shareId: where.shareId,
+							guestShare: where.guestShare,
+							localFiles: where.localFiles,
+						}
+					: undefined,
+			[where?.agent, where?.session, where?.id, where?.arrived, where?.shareId, where?.guestShare, where?.localFiles],
 		);
 		return (
 			<WhereContext.Provider value={stableWhere}>
@@ -840,5 +1090,8 @@ export const Markdown = memo(
 		a.where?.agent === b.where?.agent &&
 		a.where?.session === b.where?.session &&
 		a.where?.id === b.where?.id &&
-		a.where?.arrived === b.where?.arrived,
+		a.where?.arrived === b.where?.arrived &&
+		a.where?.shareId === b.where?.shareId &&
+		a.where?.guestShare === b.where?.guestShare &&
+		a.where?.localFiles === b.where?.localFiles,
 );

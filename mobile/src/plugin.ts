@@ -9,8 +9,8 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { CallResult } from "../../desktop/electron/daemon.ts";
 import type { PineEvent } from "../../desktop/src/api.ts";
-import type { IncomingShare, ServiceState, ShareTarget } from "../../desktop/src/bridge.ts";
-import type { Look } from "../../desktop/src/theme.ts";
+import type { IncomingShare, NotificationTap, Prefs, PushStatus, ServiceState, ShareTarget, SpeechEvent, VoiceModelsState, WakeWordPhrase, WakeWordState, WakeWordTriggerEvent } from "../../desktop/src/bridge.ts";
+export type { SpeechEvent };
 
 /** The name the plugin is registered under, on both sides. */
 export const PLUGIN_NAME = "Pine";
@@ -39,19 +39,8 @@ export const MEDIA_SOURCE = { android: ORIGINS.android.app, ios: "pine-media:" }
  * has checked every value before (as main.ts does), so the plugin keeps the object whole: it reads
  * nothing in it.
  */
-export interface PagePrefs {
-	notify: boolean;
-	updates: boolean;
-	keepRunning: boolean;
-	/** Whether an agent's open questions get their card above the composer (the bridge reads what an older app stored, without it, as on). */
-	questionCards: boolean;
-	/** Whether a new conversation in a git repository starts in a worktree by default (absent: on). */
-	worktreeByDefault: boolean;
-	/** How the sidebar indents rows under folders and agents (absent: "flush"). */
-	sidebarLayout: "curved" | "tree" | "flush";
-	/** The theme the page was last drawn in, as cleanLook made it safe; none: pmndre. */
-	look?: Look;
-}
+export type PagePrefs = Required<Pick<Prefs, "notify" | "updates" | "keepRunning" | "worktreeByDefault" | "sidebarLayout">>
+	& Pick<Prefs, "hoverPreviews" | "voiceLanguage" | "look">;
 
 /** What the plugin has stored: the page's preferences, the machines and the one in use. */
 export interface StoredPrefs {
@@ -71,6 +60,14 @@ export interface StoredPrefs {
 	 */
 	names?: Record<string, string>;
 }
+
+/** Progress from on-device dictation, matching desktop's `pine:voice` channel. */
+export type VoiceEvent =
+	| { type: "ready" }
+	| { type: "bars"; bars: number[] }
+	| { type: "partial"; text: string }
+	| { type: "model"; state: string }
+	| { type: "done"; text?: string; error?: string };
 
 /**
  * The Kotlin plugin. Every method rejects with an error whose message the page can show as it is
@@ -108,10 +105,18 @@ export interface PinePlugin {
 	savePrefs(options: { prefs: PagePrefs }): Promise<void>;
 	/** Open an address in the phone's browser. The bridge sends only http(s); the plugin checks it again. */
 	openExternal(options: { url: string }): Promise<void>;
-	/** Hand a text to the system's share sheet (a conversation exported, the phone's key). Resolves once the sheet is shown. */
-	share(options: { title: string; text: string }): Promise<void>;
+	/** Hand text, a checked http(s) URL, or files to the system's share sheet (Android ACTION_SEND / iOS UIActivityViewController). */
+	share(options: {
+		title?: string;
+		text?: string;
+		url?: string;
+		files?: Array<{ name: string; mime: string; base64: string }>;
+		anchor?: { x: number; y: number; width: number; height: number };
+	}): Promise<{ completed?: boolean } | void>;
 	/** Put a text on the phone's clipboard (the phone's key). */
 	copy(options: { text: string }): Promise<void>;
+	/** Put a PNG image (base64 bytes) on the phone's clipboard (FileProvider URI on Android, UIPasteboard on iOS). */
+	copyImage(options: { base64: string }): Promise<void>;
 	/**
 	 * Paint the status and navigation bars in the page's background color, with light icons on a
 	 * dark theme and dark ones on a light theme (Electron's `nativeTheme` and window background in
@@ -182,6 +187,48 @@ export interface PinePlugin {
 	/** Publish recent conversations and agents as OS Direct Share shortcuts (Android; no-op on iOS). */
 	setShareTargets(options: { targets: ShareTarget[] }): Promise<void>;
 
+	// Native E2E push notifications (Android FCM / iOS APNs + Live Activities).
+	pushStatus(): Promise<PushStatus>;
+	pushRequestPermission(): Promise<PushStatus>;
+	pushConfigure(options: { enabled?: boolean; liveActivities?: boolean; machineId?: string; service?: string; hostPushKey?: string }): Promise<PushStatus>;
+	pushOpenSettings(options?: { section?: "notifications" | "live" }): Promise<void>;
+	pushConsumeTap(): Promise<{ tap?: NotificationTap }>;
+	pushClearAll(options?: { includeLive?: boolean }): Promise<void>;
+
+	/**
+	 * Start on-device speech recognition for composing a message (never sends audio off the device,
+	 * never sends the message automatically). Progress arrives on the `voice` event.
+	 */
+	voiceStart(options?: { language?: string }): Promise<void>;
+	/** Stop listening. When `cancel` is true, discard in-flight speech; otherwise finalise and emit `done`. */
+	voiceStop(options?: { cancel?: boolean }): Promise<void>;
+	/** Queue (or replace when `flush` is true) an on-device TTS utterance. Progress arrives on `speech`. */
+	speak(options: { text: string; id?: string; language?: string; flush?: boolean }): Promise<void>;
+	/** Immediately interrupt and clear any queued on-device TTS playback. */
+	speakStop(): Promise<void>;
+	/** Activate or deactivate the native background playback session (lock-screen media controls & audio focus). */
+	speechSession(options: { active: boolean; title?: string; subtitle?: string }): Promise<void>;
+	/** Inspect installed/available on-device neural TTS voice packs and active selection. */
+	voiceModelsStatus(): Promise<VoiceModelsState>;
+	/** Select `"system"` or an installed neural voice pack id. */
+	voiceModelSelect(options: { id: string }): Promise<VoiceModelsState>;
+	/** Start downloading and SHA-256 verifying an on-device neural voice pack. Progress arrives on `voiceModels`. */
+	voiceModelDownload(options: { id: string }): Promise<VoiceModelsState>;
+	/** Cancel an in-progress voice pack download and remove temporary files. */
+	voiceModelCancel(options: { id: string }): Promise<VoiceModelsState>;
+	/** Delete an installed voice pack from device storage (falls back to `"system"` if active). */
+	voiceModelDelete(options: { id: string }): Promise<VoiceModelsState>;
+	/** Current on-device wake-word state ("Hey Pine" / "Pine"). */
+	wakeWordStatus(): Promise<WakeWordState>;
+	/** Enable or disable on-device wake-word listening (downloads model on demand when enabled). */
+	wakeWordSetEnabled(options: { enabled: boolean }): Promise<WakeWordState>;
+	/** Select the wake phrase (`"hey-pine"` or `"pine"`). */
+	wakeWordSetPhrase(options: { phrase: WakeWordPhrase }): Promise<WakeWordState>;
+	/** Cancel an in-progress wake-word model download. */
+	wakeWordCancelDownload(): Promise<WakeWordState>;
+	/** Delete the downloaded wake-word model from device storage and disable listening. */
+	wakeWordDeleteModel(): Promise<WakeWordState>;
+
 	/** The page's state of the connection changed (as `pine:service` on the desktop). */
 	addListener(event: "service", fn: (data: { state: ServiceState }) => void): Promise<PluginListenerHandle>;
 	/** A batch of the daemon's events, in order (as `pine:events`). */
@@ -210,4 +257,22 @@ export interface PinePlugin {
 	 * Sent with `retainUntilConsumed`, so a share that launched the app waits for the page's listener.
 	 */
 	addListener(event: "share", fn: (data: IncomingShare) => void): Promise<PluginListenerHandle>;
+	/** FCM or APNs push token refreshed natively. */
+	addListener(event: "pushToken", fn: (data: { token: string }) => void): Promise<PluginListenerHandle>;
+	/** iOS 17.2+ Live Activity push-to-start token refreshed natively. */
+	addListener(event: "pushLiveStartToken", fn: (data: { token: string }) => void): Promise<PluginListenerHandle>;
+	/** Active iOS Live Activity update token emitted for a conversation. */
+	addListener(event: "pushLiveToken", fn: (data: { conversationKey: string; token: string }) => void): Promise<PluginListenerHandle>;
+	/** Owner tapped a delivered system notification; retained until consumed. */
+	addListener(event: "notificationTap", fn: (data: NotificationTap) => void): Promise<PluginListenerHandle>;
+	/** On-device dictation progress (`ready`, `partial`, `model`, `done`), matching desktop's `pine:voice`. */
+	addListener(event: "voice", fn: (data: VoiceEvent) => void): Promise<PluginListenerHandle>;
+	/** On-device TTS progress (`start`, `pulse`, `bars`, `done`, `error`, `remoteStop`), matching desktop's `pine:speech`. */
+	addListener(event: "speech", fn: (data: SpeechEvent) => void): Promise<PluginListenerHandle>;
+	/** On-device neural voice pack status and download progress updates. */
+	addListener(event: "voiceModels", fn: (data: VoiceModelsState) => void): Promise<PluginListenerHandle>;
+	/** On-device wake-word status and download progress updates. */
+	addListener(event: "wakeWord", fn: (data: WakeWordState) => void): Promise<PluginListenerHandle>;
+	/** Fired when the wake word is spotted natively (capture is already stopped before firing). */
+	addListener(event: "wakeWordTriggered", fn: (data: WakeWordTriggerEvent) => void): Promise<PluginListenerHandle>;
 }

@@ -6,12 +6,29 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { checkAgentChange } from "../src/admin.ts";
+import { browserPlan } from "../mcp/browser-input.ts";
+import { browserInputTools } from "../src/browser-input.ts";
 import { loadConfig, PINE_ROOT } from "../src/config.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { Approvals, audit, checkPath, globMatch, matchesToolPattern, outsidePath, realish, rootsFor, sandboxAvailable, sandboxKind, sandboxProfile, shellRefuses } from "../src/security.ts";
 import { Bus, openDb } from "../src/store.ts";
 import { createLogger } from "../src/util.ts";
 import { assertPrivate, harness, MCP_STUB, mockMsg, notesOf, refused, sleep, textOf, toolRefused, until } from "./support/harness.ts";
+
+test("browser input cannot hide a restricted action inside a sequence or pass code to Playwright", () => {
+	const move = { type: "move", x: 90, y: 120 };
+	const pinch = { steps: [move, { type: "pinch", magnification: 0.4 }] };
+	for (const part of ["browser_mouse_move_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_wheel"]) {
+		assert.throws(() => browserPlan(pinch, (name) => name !== part, true), new RegExp(part));
+	}
+	const steps = [{ type: "key", keys: "ctrl+a" }, { type: "text", text: "hello" }, { type: "capture" }];
+	assert.deepEqual(browserInputTools({ steps }).sort(), ["browser_press_key", "browser_take_screenshot", "browser_type"]);
+	assert.throws(() => browserPlan({ steps }, () => true, false));
+	assert.throws(() => browserPlan({ steps: [move, { type: "waitForChange", x: 0, y: 0, width: 10, height: 10 }] }, (name) => name !== "browser_take_screenshot", true), /browser_take_screenshot/);
+	for (const args of [{ steps, filename: "file.js" }, { steps: [{ ...move, code: "1" }] }, { steps: [{ type: "keyDown", key: "shift" }] }, { steps: [{ type: "touch", contacts: [{ id: 1, x: 1, y: 2 }] }] }]) {
+		assert.throws(() => browserPlan(args, () => true, true));
+	}
+});
 
 const owner = { trust: "owner" as const };
 const bash = (...commands: string[]) => mockMsg([{ tools: commands.map((command) => ({ name: "bash", args: { command } })) }]);
@@ -235,7 +252,7 @@ test("a run started by an outside event gets a reduced tool set and its own sess
 	h.pine.bus.publish("hook/mail", { text: inject }, { source: "http" });
 	await until(() => h.pine.tasks.list({ status: "done" }).length === 2);
 	const [ownerReq, outsideReq] = [h.mock.state.requests[0], h.mock.state.requests[1]];
-	assert.deepEqual(h.toolsOffered(ownerReq).filter((t) => !["boards", "board_read", "board_post", "board_claim", "board_done", "board_answer", "board_remove", "conversations", "read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group", "find_tools", "question", "todo", "design", "open_file", "request_access", "give_files", "stop_program", "remove_worktree", "mcp_servers", "add_mcp_server", "remove_mcp_server", "subscribe", "unsubscribe", "add_source", "read_source", "remove_source", "add_source_type", "remove_source_type", "extensions", "add_extension", "update_extension", "remove_extension", "skills", "add_skill", "remove_skill", "schedules", "add_schedule", "remove_schedule", "manual", "send", "models", "create_agent", "agents", "update_agent", "rename_agent", "remove_agent", "settings", "set_setting", "routes", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "storage", "workspace_files", "clean_workspace", "release_files", "set_notifications", "cleanup", "events"].includes(t)).sort(), ["bash", "delegate", "download", "edit", "publish_event", "read", "sources", "state_get", "state_set", "subagent", "write"]);
+	assert.deepEqual(h.toolsOffered(ownerReq).filter((t) => !["boards", "board_read", "board_post", "board_claim", "board_progress", "board_done", "board_answer", "board_remove", "conversations", "read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation", "find_tools", "question", "todo", "design", "open_file", "request_access", "give_files", "stop_program", "remove_worktree", "mcp_servers", "add_mcp_server", "remove_mcp_server", "subscribe", "unsubscribe", "add_source", "read_source", "remove_source", "add_source_type", "remove_source_type", "extensions", "add_extension", "update_extension", "remove_extension", "skills", "add_skill", "remove_skill", "schedules", "add_schedule", "remove_schedule", "manual", "send", "models", "peers", "create_agent", "agents", "update_agent", "rename_agent", "remove_agent", "export_agent", "import_agent", "settings", "set_setting", "routes", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "storage", "workspace_files", "clean_workspace", "release_files", "set_notifications", "cleanup", "events"].includes(t)).sort(), ["bash", "delegate", "download", "edit", "find", "grep", "ls", "publish_event", "read", "sources", "state_get", "state_set", "subagent", "write"]);
 	assert.ok(h.toolsOffered(ownerReq).includes("ask_conversation") && h.toolsOffered(ownerReq).includes("start_conversation") && !h.toolsOffered(outsideReq).includes("ask_conversation") && !h.toolsOffered(outsideReq).includes("start_conversation") && !h.toolsOffered(outsideReq).includes("conversations") && !h.toolsOffered(outsideReq).includes("read_conversation"));
 	assert.ok(h.toolsOffered(ownerReq).includes("add_mcp_server") && h.toolsOffered(ownerReq).includes("send"));
 	// A board is where the owner's conversations share work: a run that outside content started has none unless its profile says so.
@@ -968,7 +985,7 @@ test("sandbox.write implies read access in checkPath, shellRefuses, and sandbox 
 	assert.equal(raw.sandbox?.write, undefined, "forget removes ~-prefixed sandbox.write entry");
 });
 
-test("approvals carry owning conversation provenance (session, group, folder, title) on bus and HTTP", async (t) => {
+test("approvals carry owning conversation provenance (session, folder, title) on bus and HTTP", async (t) => {
 	const h = await harness({
 		pine: { http: { port: 0 } },
 		agents: { dev: { agent: { approve: ["bash"] } } },
@@ -978,7 +995,6 @@ test("approvals carry owning conversation provenance (session, group, folder, ti
 	t.after(() => fs.rmSync(repoDir, { recursive: true, force: true }));
 
 	await h.pine.agents.run({ agent: "dev", session: "release-work", prompt: mockMsg([{ text: "ready" }]), trust: "owner" });
-	h.pine.agents.setGroup("dev", "release-work", "ops");
 	await h.pine.agents.setFolder("dev", "release-work", repoDir);
 	h.pine.agents.nameSession("dev", "release-work", "Cut release");
 
@@ -996,7 +1012,6 @@ test("approvals carry owning conversation provenance (session, group, folder, ti
 	const ev = events[0];
 	assert.equal(ev.agent, "dev");
 	assert.equal(ev.session, "release-work");
-	assert.equal(ev.group, "ops");
 	assert.equal(ev.folder, fs.realpathSync(repoDir));
 	assert.equal(ev.title, "Cut release");
 
@@ -1008,7 +1023,6 @@ test("approvals carry owning conversation provenance (session, group, folder, ti
 	const found = listed.find((r) => r.id === ev.id);
 	assert.ok(found, "approval listed via GET /approvals");
 	assert.equal(found.session, "release-work");
-	assert.equal(found.group, "ops");
 	assert.equal(found.folder, fs.realpathSync(repoDir));
 	assert.equal(found.title, "Cut release");
 

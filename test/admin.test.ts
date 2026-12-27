@@ -3,10 +3,25 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { checkSetting, SETTINGS } from "../src/admin.ts";
-import { loadConfig } from "../src/config.ts";
+import { checkAgentChange, checkSetting, mainAfterRename, SETTINGS } from "../src/admin.ts";
+import { type AgentConfig, loadConfig, type PineConfig } from "../src/config.ts";
 import { harness, type Harness, MCP_STUB, mockMsg, until } from "./support/harness.ts";
 import { httpMcp } from "./support/http-mcp.ts";
+
+test("admin: renaming the implicit main agent keeps its authority with that agent", () => {
+	const agents: PineConfig["agents"] = { helper: {} as AgentConfig, main: {} as AgentConfig };
+	const cfg = { agents } as PineConfig;
+	assert.equal(mainAfterRename(cfg, "main", "boss"), "boss");
+});
+
+test("admin: mode resets flag inherited bypass and removal of a sandbox", () => {
+	const agent = { mode: "safe", level: "safe" } as AgentConfig;
+	const cfg = { defaults: { mode: "bypass" } } as PineConfig;
+	assert.equal(checkAgentChange(cfg, agent, { mode: "default" }, []).mode, "bypass");
+	cfg.defaults.mode = "safe";
+	assert.ok(checkSetting(cfg, "defaults.mode", "default", []).wider);
+	assert.throws(() => checkSetting(cfg, "constructor", "default", []));
+});
 
 function dropUntilReported(h: Harness, file: string, content: string, what: string): Promise<void> {
 	let last = 0;
@@ -170,7 +185,6 @@ test("admin: removing an agent erases all references, files and runtime state, o
 	h.pine.agents.kv.set("taint:helper:main", "something from outside");
 	h.pine.agents.kv.set("allowed:helper:main", { "critical:throws away changes that were not committed": "clean" });
 	h.pine.agents.nameSession("helper", "side", "Papers 📄");
-	h.pine.agents.setGroup("helper", "main", "Papers");
 	const dir = path.join(h.home, "agents", "helper");
 	assert.ok(fs.existsSync(path.join(h.home, "sandbox", "helper")));
 	const n = asked.length;
@@ -201,7 +215,7 @@ test("admin: removing an agent erases all references, files and runtime state, o
 	assert.equal(h.pine.agents.kv.get("allowed:helper:main"), undefined);
 	assert.deepEqual(json(path.join(h.home, "pine.json")).routes, [{ name: "route1", on: "test/other", set: { "seen/other": "yes" } }]);
 	assert.deepEqual(h.pine.cfg.routes.map((r: any) => r.name), ["route1"]);
-	for (const prefix of ["taint:", "keep:", "allowed:", "folder:", "group:", "groups:", "name:", "todos:", "turns:", "undone:", "timer:", "source:"]) {
+	for (const prefix of ["taint:", "keep:", "allowed:", "folder:", "name:", "todos:", "turns:", "undone:", "timer:", "source:"]) {
 		assert.deepEqual(h.pine.agents.kv.keys(prefix).filter((k: string) => k.includes("helper") && h.pine.agents.kv.get(k) != null), [], prefix);
 	}
 	const left = (d: string): string[] => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [e.name, ...left(path.join(d, e.name))] : [e.name])) : []);
@@ -237,7 +251,7 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 			helper: { agent: { description: "Reads papers" }, files: { "inbox/.keep": "" } },
 			aide: { agent: { description: "Second pair of hands", delegates: ["helper"] } },
 		},
-		{ http: { port: 0 }, mcp: { notes: { url: "http://127.0.0.1:9/mcp", agents: ["helper", "main"] } }, routes: [{ name: "on-paper", on: "test/paper", agent: "helper", prompt: "A paper came.", reply: { topic: "out/source/hook@helper" } }, { name: "note-hooks", on: "source/hook@helper/#", set: { "seen/hook": "yes" } }] },
+		{ defaults: { mode: "safe" }, http: { port: 0 }, mcp: { notes: { url: "http://127.0.0.1:9/mcp", agents: ["helper", "main"] } }, routes: [{ name: "on-paper", on: "test/paper", agent: "helper", prompt: "A paper came.", reply: { topic: "out/source/hook@helper" } }, { name: "note-hooks", on: "source/hook@helper/#", set: { "seen/hook": "yes" } }] },
 	);
 	const helper = as("helper");
 	await helper(call("add_source", { name: "papers", type: "folder", options: { dir: "inbox", settle: "50ms" }, description: "scanned papers", note: "Say which paper arrived.", throttle: "0s" }));
@@ -250,9 +264,6 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 	h.pine.agents.kv.set("allowed:helper:main", { "critical:throws away changes that were not committed": "clean" });
 	h.pine.agents.nameSession("helper", "side", "Papers 📄");
 	h.pine.agents.kv.set("conversations:pinned", ["helper:side"]);
-	h.pine.agents.setGroup("helper", "side", "Papers");
-	await h.pine.agents.addGroup("helper", "Empty");
-	h.pine.agents.setGroupOrder("helper", "name");
 	const env = fs.readFileSync(path.join(h.home, ".env"), "utf8");
 	const secret = /^PINE_SOURCE_HOOK_HELPER_SECRET=(.*)$/m.exec(env)![1];
 
@@ -282,12 +293,11 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 	assert.deepEqual(h.pine.agents.kv.get("allowed:scholar:main"), { "critical:throws away changes that were not committed": "clean" });
 	assert.deepEqual(h.pine.agents.kv.get("conversations:pinned"), ["scholar:side"]);
 	assert.equal(h.pine.agents.nameOf("scholar", "side"), "Papers 📄");
-	assert.deepEqual([h.pine.agents.groupOf("scholar", "side"), h.pine.agents.groups("scholar")], ["Papers", { names: ["Papers", "Empty"], order: "name" }]);
 	assert.deepEqual(h.pine.sources.list().filter((s: any) => s.scope === "scholar").map((s: any) => `${s.name}${s.running ? " runs" : ""}`).sort(), ["hook runs", "papers runs"]);
 	assert.deepEqual(h.pine.schedules!.list().filter((s: any) => s.scope === "scholar").map((s: any) => s.name).sort(), ["soon", "weekly"]);
 
 	// Zero residual references to old id.
-	for (const prefix of ["taint:", "keep:", "allowed:", "folder:", "group", "name:", "todos:", "turns:", "undone:", "prefix:", "note:", "goal:", "swarm:", "timer:", "source:"]) {
+	for (const prefix of ["taint:", "keep:", "allowed:", "folder:", "name:", "todos:", "turns:", "undone:", "prefix:", "note:", "goal:", "swarm:", "timer:", "source:"]) {
 		assert.deepEqual(h.pine.agents.kv.keys(prefix).filter((k: string) => k.includes("helper") && h.pine.agents.kv.get(k) != null), [], prefix);
 	}
 	const left = (d: string): string[] => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [e.name, ...left(path.join(d, e.name))] : [e.name])) : []);
@@ -418,7 +428,7 @@ test("admin: owner chats never taint, destructive and trust-elevating mutations 
 
 test("admin: main manages another agent's schedules, skills, sources and MCP servers through that agent's tools", async () => {
 	const stub = await httpMcp();
-	const { h, asked, main, as, idle } = await pine({ helper: { agent: { description: "Reads papers" }, files: { "inbox/.keep": "" } } });
+	const { h, asked, main, as, idle } = await pine({ helper: { agent: { description: "Reads papers" }, files: { "inbox/.keep": "" } } }, { defaults: { mode: "safe" } });
 	const helper = as("helper");
 
 	// Schedule.
@@ -545,7 +555,7 @@ test("admin: settings are listed, validated, applied live or on restart, and res
 });
 
 test("admin: routes are validated, added, executed on events, and removed cleanly", async () => {
-	const { h, asked, main, idle } = await pine({ helper: { agent: { description: "Reads papers" } } });
+	const { h, asked, main, idle } = await pine({ helper: { agent: { description: "Reads papers" } } }, { defaults: { mode: "safe" } });
 	const file = path.join(h.home, "pine.json");
 	assert.match((await main(call("routes")))[0], /no routes/i);
 
@@ -623,7 +633,7 @@ test("admin: routes are validated, added, executed on events, and removed cleanl
 
 test("admin: owner chats never taint, and POST /agents/:id/untaint clears any legacy taint mark while refusing ~u", async () => {
 	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
-	const { h, asked, main } = await pine({ helper: { agent: { description: "Reads papers" } } }, { http: { port: 0 } }, () => true);
+	const { h, asked, main } = await pine({ helper: { agent: { description: "Reads papers" } } }, { defaults: { mode: "safe" }, http: { port: 0 } }, () => true);
 	h.pine.cfg.agents.main.mcp.feed = feed as any;
 	await h.pine.agents.refreshSessions();
 
@@ -666,7 +676,7 @@ test("admin: owner chats never taint, and POST /agents/:id/untaint clears any le
 	await h.close();
 });
 
-test("admin: bypass skips routine setup/admin modals and never pauses on owner chats, while remove_agent and host-code tools still guard", async () => {
+test("admin: bypass skips all setup/admin permission modals (including remove_agent and host-code tools) and never pauses on owner chats", async () => {
 	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
 	const { h, asked, main } = await pine({ main: { agent: { mode: "bypass", mcp: { feed } } }, helper: { agent: { description: "Reads papers" } } }, {}, () => false);
 	// Write tiny host-code modules in main's workspace so add_source_type and add_extension can be tested locally.
@@ -674,7 +684,7 @@ test("admin: bypass skips routine setup/admin modals and never pauses on owner c
 	fs.mkdirSync(path.join(h.workspace("main"), "ext"), { recursive: true });
 	fs.writeFileSync(path.join(h.workspace("main"), "ext", "hello.ts"), `export default function () {}\n`);
 
-	// Clean bypass: routine admin/setup tools run without confirmation modals.
+	// Clean bypass: routine admin/setup tools run with zero permission dialogs.
 	await main(
 		call("create_agent", { id: "scribe", instructions: "You write notes." }),
 		call("update_agent", { id: "helper", color: "#33aa77" }),
@@ -689,33 +699,24 @@ test("admin: bypass skips routine setup/admin modals and never pauses on owner c
 	assert.equal(h.pine.cfg.agents.helper.color, "#33aa77");
 	assert.equal(h.pine.cfg.defaults.thinking, "low");
 
-	// Even in clean bypass, remove_agent, add_source_type and add_extension still confirm.
-	const guarded = await main(
+	// High-impact admin tools (remove_agent, add_source_type, add_extension) also skip confirmation in bypass.
+	await main(
 		call("remove_agent", { id: "scribe" }),
 		call("add_source_type", { name: "bell", file: "bell.ts" }),
 		call("add_extension", { source: "ext/hello.ts" }),
 	);
-	assert.deepEqual(asked.map((a) => a.tool), ["remove_agent", "add_source_type", "add_extension"]);
-	assert.match(guarded[0], /test/);
-	assert.match(guarded[1], /test/);
-	assert.match(guarded[2], /test/);
-	assert.ok(h.pine.cfg.agents.scribe, "denied remove_agent kept agent");
+	assert.equal(asked.length, 0, "bypass shows zero permission dialogs for remove_agent and host-code tools");
+	assert.equal(h.pine.cfg.agents.scribe, undefined, "remove_agent ran without confirmation in bypass");
 
-	// Reading outside content in an owner chat never taints or pauses bypass: routine admin tools still run silently,
-	// while remove_agent and host-code tools still require explicit owner confirmation.
-	const beforeAsked = asked.length;
-	const afterOutside = await main(
+	// Reading outside content in an owner chat never taints or pauses bypass.
+	await main(
 		call("mcp__feed__echo", { text: "outside" }),
 		call("update_agent", { id: "helper", color: "#112233" }),
-		call("remove_agent", { id: "scribe" }),
-		call("add_source_type", { name: "bell", file: "bell.ts" }),
-		call("add_extension", { source: "ext/hello.ts" }),
+		call("remove_source_type", { name: "bell" }),
+		call("remove_extension", { source: "hello.ts" }),
 	);
 	assert.equal(h.pine.cfg.agents.helper.color, "#112233", "owner chat in bypass does not pause on taints: true MCP output");
-	assert.deepEqual(asked.slice(beforeAsked).map((a) => a.tool), ["remove_agent", "add_source_type", "add_extension"]);
-	assert.match(afterOutside[2], /test/);
-	assert.match(afterOutside[3], /test/);
-	assert.match(afterOutside[4], /test/);
+	assert.equal(asked.length, 0, "still zero permission dialogs in bypass after outside content");
 	await h.close();
 });
 

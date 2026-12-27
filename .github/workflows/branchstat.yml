@@ -1,0 +1,25 @@
+name: Branch size
+
+# Calls the reusable stacked-PR `branchstat` workflow from `abernier/dotagents` without ever
+# checking out or executing code from the PR head (safe on fork PRs under `pull_request_target`).
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branchstat-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  branchstat:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    uses: abernier/dotagents/.github/workflows/branchstat.yml@ae7e0fbd492e390af4bab3fb12f3e8087f1bc239
+    with:
+      marker: "<!-- pine-branchstat -->"
+    permissions:
+      contents: read
+      pull-requests: write

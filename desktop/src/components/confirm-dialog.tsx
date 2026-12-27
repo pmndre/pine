@@ -8,18 +8,17 @@ interface ConfirmBodyProps {
 	description?: ReactNode;
 	confirmLabel: ReactNode;
 	onConfirm?: () => unknown;
-	titleClassName?: string;
 	confirmAction?: string;
 }
 
-function ConfirmContent({ title, description, confirmLabel, onConfirm, titleClassName, confirmAction }: ConfirmBodyProps) {
+function ConfirmContent({ title, description, confirmLabel, onConfirm, confirmAction }: ConfirmBodyProps) {
 	return (
-		<AlertDialogContent>
-			<AlertDialogHeader>
-				<AlertDialogTitle className={titleClassName}>{title}</AlertDialogTitle>
+		<AlertDialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto">
+			<AlertDialogHeader className="min-h-6 grid-cols-1 overflow-y-auto wrap-anywhere">
+				<AlertDialogTitle>{title}</AlertDialogTitle>
 				{description ? <AlertDialogDescription>{description}</AlertDialogDescription> : null}
 			</AlertDialogHeader>
-			<AlertDialogFooter>
+			<AlertDialogFooter className="shrink-0">
 				<AlertDialogCancel>Cancel</AlertDialogCancel>
 				{onConfirm ? (
 					<AlertDialogPrimitive.Close render={<AlertDialogAction variant="destructive" data-action={confirmAction} />} onClick={() => void onConfirm()}>
@@ -40,11 +39,11 @@ export function ConfirmDialog({ open, onOpenChange, ...body }: ConfirmBodyProps 
 	);
 }
 
-/** Ghost/custom button that opens an AlertDialog confirmation before running `onConfirm`. */
+/** Ask for confirmation before running a destructive action. */
 export function ConfirmButton({
 	label,
 	size = "sm",
-	variant = "ghost",
+	variant = "destructive",
 	action,
 	className,
 	disabled,

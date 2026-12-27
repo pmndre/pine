@@ -6,16 +6,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AGENT_TOOLS } from "./agent-admin.ts";
 import { askProblem, type AskQuestions } from "./ask.ts";
+import { relocateCatalogFilesOnRename } from "./agent-bundle.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
-import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
+import { introducedKey } from "./hatch.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
 import { listViews, viewInForce } from "./views.ts";
 import { editJson } from "./mcp-config.ts";
 import { isInside, realish, skillFolders } from "./security.ts";
+import { SlotBook } from "./slots.ts";
 import { placeOf } from "./snapshots.ts";
 import type { Kv, TaskStore } from "./store.ts";
 import type { Boards } from "./boards.ts";
@@ -27,6 +29,14 @@ import type { AgentManager } from "./agents.ts";
 export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 // ---- an agent's own settings ---------------------------------------------------------------------
+
+export const AGENT_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
+export function checkAgentTools(tools: string[]): void {
+	if (!Array.isArray(tools)) throw new Error('Give a list of built-in tools, for example ["read", "grep"].');
+	const unknown = tools.filter((t) => !AGENT_TOOLS.includes(t));
+	if (unknown.length) throw new Error(`unknown tool${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}. An agent can have: ${AGENT_TOOLS.join(", ")}`);
+}
 
 /** What can be changed about an agent. Everything is optional; what is left out stays. */
 export interface AgentChange {
@@ -47,7 +57,7 @@ export interface AgentChange {
 	/** "default" goes back to pine's default model. */
 	model?: string;
 	thinking?: string;
-	/** A mode, or "default" for what pine gives an agent that names none (auto for the main agent, safe for the others). */
+	/** A mode, or "default" to inherit defaults.mode. */
 	mode?: string;
 	tools?: string[];
 	/** Agents it may hand work to; "*" is every agent but the main one. */
@@ -118,11 +128,11 @@ const folder = (given: string) => {
  * Check a change to an agent and say what it does, line by line, with what makes it wider.
  * Nothing is written. Throws with what is wrong and how it would be right.
  */
-export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: AgentChange, models: string[]): { lines: string[]; warnings: string[]; json: (raw: any) => void; instructions?: string; soul?: string; tooling?: string } {
+export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: AgentChange, models: string[]): { lines: string[]; warnings: string[]; mode?: Mode; json: (raw: any) => void; instructions?: string; soul?: string; tooling?: string } {
 	const lines: string[] = [];
 	const warnings: string[] = [];
 	const steps: Array<(raw: any) => void> = [];
-	const main = agent.id === mainAgentId(cfg);
+	let mode: Mode | undefined;
 	if (change.color !== undefined) {
 		const color = checkColor(change.color);
 		lines.push(`color: ${color ?? "none"}`);
@@ -158,10 +168,10 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	}
 	if (change.mode !== undefined) {
 		if (change.mode !== "default" && !MODES.includes(change.mode as Mode)) throw new Error(`"mode" is one of ${MODES.join(", ")}, or default`);
-		const next = change.mode === "default" ? (cfg.defaults.mode ?? (main ? "auto" : "safe")) : (change.mode as Mode);
-		lines.push(`mode: ${agent.mode} -> ${next}${change.mode === "default" ? " (the default)" : ""}`);
-		if (next === "bypass") warnings.push("in bypass mode it never asks, and the agent's shell reaches your whole account and the network");
-		else if (next === "auto" && !unsandboxed(agent.level)) warnings.push("in auto mode the agent's shell and file tools work without a sandbox: they reach your whole user account and the network in your own conversations");
+		mode = change.mode === "default" ? (cfg.defaults.mode ?? DEFAULT_MODE) : (change.mode as Mode);
+		lines.push(`mode: ${agent.mode} -> ${mode}${change.mode === "default" ? " (the default)" : ""}`);
+		if (mode === "bypass") warnings.push("in bypass mode it never asks, and the agent's shell reaches your whole account and the network");
+		else if (mode === "auto" && !unsandboxed(agent.level)) warnings.push("in auto mode the agent's shell and file tools work without a sandbox: they reach your whole user account and the network in your own conversations");
 		steps.push((raw) => {
 			if (change.mode === "default") delete raw.mode;
 			else raw.mode = change.mode;
@@ -170,8 +180,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		});
 	}
 	if (change.tools !== undefined) {
-		const unknown = change.tools.filter((t) => !AGENT_TOOLS.includes(t));
-		if (unknown.length) throw new Error(`unknown tool${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}. An agent can have: ${AGENT_TOOLS.join(", ")}`);
+		checkAgentTools(change.tools);
 		lines.push(`built-in tools: ${(agent.tools ?? AGENT_TOOLS).join(", ")} -> ${change.tools.join(", ") || "none"}`);
 		steps.push((raw) => (raw.tools = change.tools));
 	}
@@ -414,7 +423,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 				if (!Object.keys(raw.cleanup).length) delete raw.cleanup;
 			});
 		}
-			for (const folder of Object.keys(nextFolders)) {
+		for (const folder of Object.keys(nextFolders)) {
 			// (A protected path inside a folder emptied by age stays, and the rest of the folder goes by age.)
 			const p = isProtected(nextProtect, folder);
 			if (p) throw new Error(`"${folder}" would be emptied by age while "${p}" is protected: take one of them out`);
@@ -434,7 +443,18 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
 	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
-	return { lines, warnings, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
+	return { lines, warnings, mode, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
+}
+
+/** Keep restart-only timeouts and temporary modes across unrelated edits. */
+export function reloadAgent(cfg: PineConfig, id: string, current?: AgentConfig, mode?: Mode): AgentConfig {
+	const fresh = loadConfig(cfg.home).agents[id];
+	if (!fresh) throw new Error("the agent was not found after the change");
+	if (mode !== undefined && fresh.mode !== mode) throw new Error("The default mode changed. Check the new mode before resetting this agent.");
+	const { bashTimeoutSec, taskTimeoutSec } = current ?? cfg.defaults;
+	Object.assign(fresh, { bashTimeoutSec, taskTimeoutSec });
+	if (current && mode === undefined) Object.assign(fresh, { mode: current.mode, level: current.level, modeSet: current.modeSet });
+	return fresh;
 }
 
 /**
@@ -442,15 +462,13 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
  * with everything else: if the configuration does not load, the file is as it was and nothing
  * has changed.
  */
-export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: { json: (raw: any) => void; instructions?: string; soul?: string; tooling?: string }): void {
+export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: { json: (raw: any) => void; mode?: Mode; instructions?: string; soul?: string; tooling?: string }): void {
 	const file = path.join(agent.dir, "agent.json");
 	const before = fs.readFileSync(file, "utf8");
 	try {
 		editJson(file, checked.json);
-		const fresh = loadConfig(cfg.home).agents[agent.id];
-		if (!fresh) throw new Error("the agent was not found after the change");
 		// The same object stays: sessions, sources and schedules hold on to it.
-		Object.assign(agent, fresh);
+		Object.assign(agent, reloadAgent(cfg, agent.id, agent, checked.mode));
 	} catch (e) {
 		fs.writeFileSync(file, before);
 		throw new Error(`not changed: ${errText(e)}`);
@@ -525,7 +543,7 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	unname(cfg, id);
 	// A worktree of one of its conversations stays in the owner's repository, which is not pine's to
 	// empty; `pine worktrees` (GET /worktrees) lists it as no conversation's.
-	for (const prefix of [...BY_CONVERSATION, "chrome"]) store.kv.forget(`${prefix}:${id}:`);
+	for (const prefix of BY_CONVERSATION) store.kv.forget(`${prefix}:${id}:`);
 	for (const key of store.kv.keys("refgrant:")) {
 		const list = store.kv.get<Array<{ agent: string; session: string }>>(key);
 		if (!Array.isArray(list) || !list.some((r) => r.agent === id)) continue;
@@ -538,21 +556,47 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 		store.kv.set(key, null);
 		if (tree.path && fs.existsSync(tree.path)) store.kv.set(`orphan:${key.slice("task-worktree:".length)}`, { tree, agent: id, session: tree.owner.session, left: Date.now() });
 	}
-	// Its groups of conversations, and how its list was sorted.
-	store.kv.set(`groups:${id}`, null);
-	// What it said of its own files.
-	store.kv.set(`verdict:${id}`, null);
-	// Which slot of a model server held one of its conversations (src/slots.ts).
-	const slots = store.kv.get<Record<string, Array<{ who?: string } | null | undefined>>>("slots");
-	if (slots) store.kv.set("slots", Object.fromEntries(Object.entries(slots).map(([server, held]) => [server, held.map((o) => (o && String(o.who).startsWith(`${id}:`) ? null : o))])));
-	const pages = store.kv.get<Record<string, Array<{ who?: string; what?: string } | null | undefined>>>("slot-pages");
-	if (pages) store.kv.set("slot-pages", Object.fromEntries(Object.entries(pages).map(([server, kept]) => [server, kept.map((o) => (o && (String(o.who).startsWith(`${id}:`) || String(o.what).startsWith(`${id}:`)) ? null : o))])));
+	for (const key of AGENT_KEYS) store.kv.set(key(id), null);
+	forgetSlots(store.kv, id);
 	for (const key of store.kv.keys("timer:")) if (key.endsWith(`@${id}`)) store.kv.set(key, null);
 	for (const key of store.kv.keys("source:")) if (key.slice("source:".length).split(":")[0].endsWith(`@${id}`)) store.kv.forget(key);
 	const pinned = store.kv.get<string[]>("conversations:pinned");
 	if (Array.isArray(pinned) && pinned.some((x) => x.startsWith(`${id}:`))) store.kv.set("conversations:pinned", pinned.filter((x) => !x.startsWith(`${id}:`)));
+	const zones = store.kv.get<Array<{ id: string; name: string; onlyHere: boolean; members: string[] }>>("conversations:zones");
+	if (Array.isArray(zones) && zones.some((z) => Array.isArray(z?.members) && z.members.some((x) => x.startsWith(`${id}:`)))) {
+		store.kv.set("conversations:zones", zones.map((z) => (Array.isArray(z?.members) ? { ...z, members: z.members.filter((x) => !x.startsWith(`${id}:`)) } : z)));
+	}
+	const archived = store.kv.get<Record<string, number>>("conversations:archived");
+	if (archived && typeof archived === "object" && Object.keys(archived).some((k) => k.startsWith(`${id}:`))) {
+		const kept = Object.fromEntries(Object.entries(archived).filter(([k]) => !k.startsWith(`${id}:`)));
+		store.kv.set("conversations:archived", Object.keys(kept).length ? kept : null);
+	}
 	const ui = store.kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === id)) store.kv.set("ui:tabs", { ...ui, tabs: ui.tabs.filter((t) => t.agent !== id) });
+	const sidebar = store.kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string> }>("ui:sidebar");
+	if (sidebar && typeof sidebar === "object" && !Array.isArray(sidebar)) {
+		let dirty = false;
+		const next = { ...sidebar };
+		if (next.colored) {
+			const kept = Object.fromEntries(Object.entries(next.colored).filter(([k]) => k !== `agent:${id}` && !k.startsWith(`${id}:group:`)));
+			if (Object.keys(kept).length !== Object.keys(next.colored).length) {
+				if (Object.keys(kept).length) next.colored = kept;
+				else delete next.colored;
+				dirty = true;
+			}
+		}
+		for (const field of ["grouped", "sorted"] as const) {
+			const map = next[field];
+			if (!map) continue;
+			const kept = Object.fromEntries(Object.entries(map).filter(([k]) => !k.endsWith(`:${id}`)));
+			if (Object.keys(kept).length !== Object.keys(map).length) {
+				if (Object.keys(kept).length) next[field] = kept;
+				else delete next[field];
+				dirty = true;
+			}
+		}
+		if (dirty) store.kv.set("ui:sidebar", next);
+	}
 	store.tasks.forgetAgent(id);
 	// Its boards, and what it posted on a board for all agents.
 	store.boards?.dropAgent(id);
@@ -569,12 +613,13 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 		}
 		if (isInside(workspace, root) || isInside(dir, root)) fs.rmSync(path.join(snapshots, name), { recursive: true, force: true });
 	}
-	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view")]) {
+	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "computer-views")]) {
 		for (const name of fs.existsSync(base) ? fs.readdirSync(base) : []) if (decodeURIComponent(name).startsWith(`${id}:`)) fs.rmSync(path.join(base, name), { recursive: true, force: true });
 	}
-	// What its event sources kept on disk ("name@agent").
+	// What its event sources kept on disk ("name@agent"), and files its browser downloaded.
 	const kept = path.join(cfg.dataDir, "sources");
 	for (const name of fs.existsSync(kept) ? fs.readdirSync(kept) : []) if (name.endsWith(`@${id}`)) fs.rmSync(path.join(kept, name), { recursive: true, force: true });
+	fs.rmSync(path.join(cfg.dataDir, "downloads", id), { recursive: true, force: true });
 	const outside = !isInside(dir, workspace);
 	const aside = path.join(cfg.home, "removed", `${id}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
 	fs.mkdirSync(path.dirname(aside), { recursive: true, mode: 0o700 });
@@ -606,7 +651,21 @@ export function checkAgentId(cfg: PineConfig, id: string): void {
 }
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
-const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "group", "worktree", "todos", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "name", "model", "thinking", "mode", "chrome", "refgrant"];
+const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "name", "title", "model", "thinking", "mode", "chrome", "refgrant"];
+const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`];
+
+/** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */
+function forgetSlots(kv: Kv, id: string): void {
+	const slots = new SlotBook(kv.get("slots"), (all) => kv.set("slots", all), kv.get("slot-pages"), (all) => kv.set("slot-pages", all));
+	slots.forgetAgent(id);
+}
+
+/** Pin the same administrator on disk and in memory when the implicit main agent changes name. */
+export function mainAfterRename(cfg: PineConfig, from: string, to: string): string | undefined {
+	const main = mainAgentId(cfg);
+	if (main === from) return to;
+	return cfg.main ?? (main === "main" ? undefined : main);
+}
 
 /**
  * Give an agent another id, and with it everything that carries its name, so that nothing is
@@ -628,7 +687,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	const to = wanted.trim();
 	if (to === from) throw new Error(`the agent is called ${from} already`);
 	checkAgentId(cfg, to);
-	const main = mainAgentId(cfg);
+	const keepMain = mainAfterRename(cfg, from, to);
 	const before = agent.dir;
 	const after = path.join(cfg.home, "agents", to);
 	// A path inside its folder moves with it, written as it was given or as the system resolves it (/var and /private/var on a Mac).
@@ -661,7 +720,6 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	const stateKey = (k: string) => (k.startsWith(`agent/${from}/`) ? `agent/${to}/${k.slice(`agent/${from}/`.length)}` : k);
 	// (And what a route hears of the agent's own tasks: agent/<id>/done.)
 	const onTopic = (t: string) => (t.startsWith(`state/agent/${from}/`) ? `state/${stateKey(t.slice("state/".length))}` : t.startsWith(`agent/${from}/`) ? stateKey(t) : topic(t));
-	const keepMain = main === from ? to : main;
 	editJson(path.join(cfg.home, "pine.json"), (raw) => {
 		for (const r of Array.isArray(raw.routes) ? raw.routes : []) {
 			if (!r || typeof r !== "object") continue;
@@ -676,7 +734,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 		}
 		for (const key of ["sources", "mcp"]) for (const entry of Object.values<any>(raw[key] ?? {})) if (Array.isArray(entry?.agents)) entry.agents = entry.agents.map((a: unknown) => (a === from ? to : a));
 		// Which agent is the main one does not change with a name: where it followed from the names alone, it is written down now.
-		if (main === from || (raw.main === undefined && main !== "main")) raw.main = keepMain;
+		if (cfg.main === from || raw.main === undefined) raw.main = keepMain;
 	});
 	for (const r of cfg.routes) {
 		if (r.agent === from) r.agent = to;
@@ -688,7 +746,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 		r.on = r.on.map(onTopic);
 	}
 	for (const entry of [...Object.values(cfg.sources), ...Object.values(cfg.mcp)]) if (entry.agents?.includes(from)) entry.agents = entry.agents.map((a) => (a === from ? to : a));
-	if (cfg.main !== undefined || main !== "main") cfg.main = keepMain;
+	cfg.main = keepMain;
 	// Whom the others may hand work to.
 	for (const other of namedBy(cfg, from).delegators) {
 		const a = cfg.agents[other];
@@ -700,16 +758,21 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 
 	// What is stored under its name.
 	const kv = store.kv;
-	const rekey = (a: string, b: string, value: unknown = kv.get(a)) => {
+	const rekey = (a: string, b: string) => {
+		const value = kv.get(a);
+		if (value == null) return;
+		kv.set(b, value);
 		kv.set(a, null);
-		if (value !== undefined && value !== null) kv.set(b, value);
 	};
 	for (const prefix of BY_CONVERSATION) {
-		for (const key of kv.keys(`${prefix}:${from}:`)) {
-			const value = deep(kv.get(key));
-			if ((prefix === "goal" || prefix === "swarm") && value && typeof value === "object") value.agent = to;
-			rekey(key, `${prefix}:${to}:${key.slice(prefix.length + from.length + 2)}`, value);
+		const old = `${prefix}:${from}:`;
+		for (const [key, raw] of kv.entries(old)) {
+			if (raw == null) continue;
+			const value = deep(raw);
+			if ((prefix === "goal" || prefix === "swarm") && typeof value === "object") value.agent = to;
+			kv.set(`${prefix}:${to}:${key.slice(old.length)}`, value);
 		}
+		kv.forget(old);
 	}
 	for (const key of kv.keys("refgrant:")) {
 		const list = kv.get<Array<{ agent: string; session: string }>>(key);
@@ -720,28 +783,59 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 		const tree = kv.get<{ owner?: { agent: string; session: string } }>(key);
 		if (tree?.owner?.agent === from) kv.set(key, { ...tree, owner: { ...tree.owner, agent: to } });
 	}
-	rekey(`groups:${from}`, `groups:${to}`);
-	// What it said of its own files (src/agents.ts, `releaseFiles`): paths from the top of its workspace, which moves with it.
-	rekey(`verdict:${from}`, `verdict:${to}`);
+	for (const key of AGENT_KEYS) rekey(key(from), key(to));
 	for (const key of kv.keys("timer:")) if (key.endsWith(`@${from}`)) rekey(key, `${key.slice(0, -from.length)}${to}`);
 	for (const key of kv.keys("source:")) {
 		const [name, ...rest] = key.slice("source:".length).split(":");
 		if (name.endsWith(`@${from}`)) rekey(key, ["source", `${name.slice(0, -from.length)}${to}`, ...rest].join(":"));
 	}
-	// Which slot of a model server held one of its conversations: given up, as when the conversation ends (src/slots.ts).
-	for (const book of ["slots", "slot-pages"]) {
-		const held = kv.get<Record<string, Array<{ who?: string; what?: string } | null | undefined>>>(book);
-		if (held) kv.set(book, Object.fromEntries(Object.entries(held).map(([server, list]) => [server, list.map((o) => (o && (String(o.who).startsWith(`${from}:`) || String(o.what).startsWith(`${from}:`)) ? null : o))])));
-	}
+	forgetSlots(kv, from);
 	const pinned = kv.get<string[]>("conversations:pinned");
 	if (Array.isArray(pinned) && pinned.some((x) => x.startsWith(`${from}:`))) kv.set("conversations:pinned", pinned.map((x) => (x.startsWith(`${from}:`) ? `${to}${x.slice(from.length)}` : x)));
+	const zones = kv.get<Array<{ id: string; name: string; onlyHere: boolean; members: string[] }>>("conversations:zones");
+	if (Array.isArray(zones) && zones.some((z) => Array.isArray(z?.members) && z.members.some((x) => x.startsWith(`${from}:`)))) {
+		kv.set("conversations:zones", zones.map((z) => (Array.isArray(z?.members) ? { ...z, members: z.members.map((x) => (x.startsWith(`${from}:`) ? `${to}${x.slice(from.length)}` : x)) } : z)));
+	}
+	const archived = kv.get<Record<string, number>>("conversations:archived");
+	if (archived && typeof archived === "object" && Object.keys(archived).some((k) => k.startsWith(`${from}:`))) {
+		kv.set("conversations:archived", Object.fromEntries(Object.entries(archived).map(([k, v]) => [k.startsWith(`${from}:`) ? `${to}${k.slice(from.length)}` : k, v])));
+	}
 	const ui = kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === from)) kv.set("ui:tabs", { ...ui, tabs: ui.tabs.map((t) => (t.agent === from ? { ...t, agent: to } : t)) });
+	const sidebar = kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string> }>("ui:sidebar");
+	if (sidebar && typeof sidebar === "object" && !Array.isArray(sidebar)) {
+		let dirty = false;
+		const next = { ...sidebar };
+		if (next.colored) {
+			const renamed = Object.fromEntries(
+				Object.entries(next.colored).map(([k, v]) => {
+					const mapped = k === `agent:${from}` ? `agent:${to}` : k.startsWith(`${from}:group:`) ? `${to}${k.slice(from.length)}` : k;
+					if (mapped !== k) dirty = true;
+					return [mapped, v];
+				}),
+			);
+			next.colored = renamed;
+		}
+		for (const field of ["grouped", "sorted"] as const) {
+			const map = next[field];
+			if (!map) continue;
+			const suffix = `:${from}`;
+			const renamed = Object.fromEntries(
+				Object.entries(map).map(([k, v]) => {
+					const mapped = k.endsWith(suffix) ? `${k.slice(0, -suffix.length)}:${to}` : k;
+					if (mapped !== k) dirty = true;
+					return [mapped, v];
+				}),
+			);
+			next[field] = renamed;
+		}
+		if (dirty) kv.set("ui:sidebar", next);
+	}
 	store.tasks.renameAgent(from, to);
 	store.boards?.renameAgent(from, to);
 
 	// The folders under data/ named after it, and the recorded states of its folders, which are found by the folder's path.
-	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view")]) {
+	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "computer-views")]) {
 		for (const name of fs.existsSync(base) ? fs.readdirSync(base) : []) {
 			const plain = decodeURIComponent(name);
 			if (plain.startsWith(`${from}:`)) fs.renameSync(path.join(base, name), path.join(base, encodeURIComponent(`${to}${plain.slice(from.length)}`)));
@@ -749,6 +843,8 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	}
 	const kept = path.join(cfg.dataDir, "sources");
 	for (const name of fs.existsSync(kept) ? fs.readdirSync(kept) : []) if (name.endsWith(`@${from}`)) fs.renameSync(path.join(kept, name), path.join(kept, `${name.slice(0, -from.length)}${to}`));
+	const oldDownloads = path.join(cfg.dataDir, "downloads", from);
+	if (fs.existsSync(oldDownloads)) fs.renameSync(oldDownloads, path.join(cfg.dataDir, "downloads", to));
 	renameTrashAgent(trashDir(cfg.home), from, to, trashMetaFile(cfg));
 	const snapshots = path.join(cfg.dataDir, "snapshots");
 	for (const name of fs.existsSync(snapshots) ? fs.readdirSync(snapshots) : []) {
@@ -785,14 +881,16 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	}
 
 	// Its folder and its private home.
+	const oldWorkspaces = [...new Set([agent.workspace, realish(agent.workspace)])];
+	const newWorkspace = moved(agent.workspace);
 	fs.renameSync(before, after);
+	relocateCatalogFilesOnRename(after, oldWorkspaces, newWorkspace, from, to);
 	if (fs.existsSync(path.join(cfg.home, "sandbox", from))) fs.renameSync(path.join(cfg.home, "sandbox", from), path.join(cfg.home, "sandbox", to));
 	const addresses = Object.entries(agent.sources).filter(([, s]) => s.type === "webhook").map(([name]) => `/hook/${name}@${to}`);
 	delete cfg.agents[from];
 	let problem: string | undefined;
 	try {
-		const fresh = loadConfig(cfg.home);
-		cfg.agents[to] = fresh.agents[to];
+		cfg.agents[to] = reloadAgent(cfg, to, agent);
 	} catch (e) {
 		problem = errText(e);
 		// pine goes on with the agent as it was, under its new name and in its new folder, until the configuration is corrected.
@@ -1099,7 +1197,10 @@ export function holdingsOf(cfg: PineConfig, id: string): { conversations: string
 		servers: Object.keys(agent.mcp),
 		schedules: agent.schedules.map((s) => s.name),
 		skills: names(path.join(agent.dir, "skills")),
-		designs: names(path.join(agent.dir, "designs")),
+		designs: [
+			...names(path.join(agent.dir, "designs")),
+			...names(path.join(agent.dir, "conversations")).flatMap((s) => names(path.join(agent.dir, "conversations", s, "designs")).map((w) => `${s}/${w}`)),
+		],
 		routes: cfg.routes.filter((r) => r.agent === id || r.of === id || r.run?.agent === id).map((r) => r.name),
 		files: countFiles(agent.workspace),
 		outside: !isInside(realish(agent.dir), realish(agent.workspace)),
@@ -1147,6 +1248,7 @@ interface Setting {
 /** What each of an agent's cleanup settings is called, in the settings list and in a change to an agent. */
 export const CLEANUP_TITLES: Record<(typeof CLEANUP_KEYS)[number], string> = {
 	conversationDays: "Delete unused conversations",
+	archiveDays: "Delete archived conversations",
 	ephemeralDays: "Trash ephemeral sessions after",
 	runDays: "Keep sub-agent history",
 	scratchDays: "Delete temp files",
@@ -1159,14 +1261,14 @@ export const CLEANUP_TITLES: Record<(typeof CLEANUP_KEYS)[number], string> = {
 /** How a value of each reads, with its unit, and what 0 means. */
 export const cleanupValue = (k: (typeof CLEANUP_KEYS)[number], v: number): string =>
 	v === 0
-		? ({ conversationDays: "0 (keep forever)", ephemeralDays: "0 (never move to trash)", runDays: "0 (keep as long as the conversation)", scratchDays: "0 (keep forever)", cacheMb: "0 (no limit)", trashDays: "0 (delete immediately)", idleDays: "0 (no wait)", receivedDays: "0 (keep forever)", designDays: "0 (keep forever)" } as const)[k]
+		? ({ conversationDays: "0 (keep forever)", archiveDays: "0 (keep forever)", ephemeralDays: "0 (never move to trash)", runDays: "0 (keep as long as the conversation)", scratchDays: "0 (keep forever)", cacheMb: "0 (no limit)", trashDays: "0 (delete immediately)", idleDays: "0 (no wait)", receivedDays: "0 (keep forever)", designDays: "0 (keep forever)" } as const)[k]
 		: k === "cacheMb"
 			? `${v} MB`
 			: `${v} ${v === 1 ? "day" : "days"}`;
 /** What each way of tidying a workspace means, in a few words. */
 export const TIDY_TEXT: Record<Tidy, string> = { auto: "automatic (no confirmation; only files the agent released and nothing used for a while)", ask: "ask first (each list needs confirmation)", off: "off (workspace files are never removed)" };
 /** The largest value each takes. */
-export const CLEANUP_MOST: Record<(typeof CLEANUP_KEYS)[number], number> = { conversationDays: 3650, ephemeralDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
+export const CLEANUP_MOST: Record<(typeof CLEANUP_KEYS)[number], number> = { conversationDays: 3650, archiveDays: 3650, ephemeralDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
 
 const ms = (n: number) => (n % 60_000 === 0 ? `${n / 60_000}m` : n % 1000 === 0 ? `${n / 1000}s` : `${n}ms`);
 
@@ -1188,9 +1290,9 @@ export const SETTINGS: Record<string, Setting> = {
 	"defaults.thinking": { title: "Reasoning", about: "How much time an AI model spends thinking before answering, unless an agent sets its own. Higher levels can give better answers but take longer. Models that don't support reasoning ignore this.", kind: { one: THINKING }, now: (c) => c.defaults.thinking, live: true },
 	"defaults.mode": {
 		title: "Mode",
-		about: "How much freedom agents get by default when they don't have their own mode.\nauto: no sandbox (safety box), so agents can reach your whole computer account and the internet, asking only before risky actions.\nsafe: inside a sandbox, limited to the agent's own folders.\nmanual: inside a sandbox like safe, and asks for your approval before every action.\nbypass: no sandbox like auto, and never asks for approval.\nplan: read-only mode where the agent makes plans without changing anything.\nNot set: auto for the main agent, safe for all other agents.",
+		about: "How much freedom agents get by default when they don't have their own mode.\nauto: no sandbox (safety box), so agents can reach your whole computer account and the internet, asking only before risky actions.\nsafe: inside a sandbox, limited to the agent's own folders.\nmanual: inside a sandbox like safe, and asks for your approval before every action.\nbypass: no sandbox like auto, and never asks for approval.\nplan: read-only mode where the agent makes plans without changing anything.\nIf you leave this unset, all agents use auto in your conversations. Runs triggered by untrusted events always use safe.",
 		kind: { one: [...MODES] },
-		now: (c) => c.defaults.mode ?? `not set (${mainAgentId(c)}: auto, the other agents: safe)`,
+		now: (c) => c.defaults.mode ?? `not set (${DEFAULT_MODE} for all agents)`,
 		live: true,
 		wider: (v) => (v === "bypass" ? "in bypass mode, agents never ask for approval and can reach your whole computer account and the internet" : v === "auto" ? "agents without their own mode will work without a sandbox, so their file and shell tools can reach your whole computer account and the internet" : undefined),
 	},
@@ -1198,6 +1300,13 @@ export const SETTINGS: Record<string, Setting> = {
 	"defaults.checker": { title: "Check of a swarm's answer", about: "In a swarm (/swarm), a fresh helper checks the final answer before finishing. Picking a different AI model here helps catch mistakes the main agent missed. If not set, uses the agent's own model.", kind: "model", now: (c) => c.defaults.checker ?? "not set (the agent's own model)", live: true },
 	"defaults.introduce": { title: "Agents introduce themselves", about: "When on, each agent introduces itself once in its very first reply to you. When off, agents skip the introduction and answer directly.", kind: "boolean", now: (c) => String(c.defaults.introduce), live: true },
 	"defaults.replySuggestions": { title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: (c) => String(c.defaults.replySuggestions), live: true },
+	"defaults.chatTitles": {
+		title: "Auto-title conversations",
+		about: "When on (the default), agents name unnamed conversations at the end of their answer with no extra turn, and update the title sparingly if the topic shifts. Names you set yourself are never changed.",
+		kind: "boolean",
+		now: (c) => String(c.defaults.chatTitles),
+		live: true,
+	},
 	"defaults.browser": {
 		title: "Browser",
 		about: "Which web browser agents use in your conversations.\npine: Pine's built-in browser, separate from your personal logins and blocked from your local network.\nchrome: your own Chrome, Brave, or Edge browser when running with Pine's extension, using a tab group with your logins. You can also ask an agent to switch browsers mid-conversation.",
@@ -1215,7 +1324,7 @@ export const SETTINGS: Record<string, Setting> = {
 	},
 	"defaults.standardSkills": {
 		title: "Load standard skills",
-		about: "When on (the default), agents also load read-only skills from ~/.agents/skills (shared across coding tools) and from .agents/skills and .claude/skills inside an opened project folder. Each agent can override this.",
+		about: "When on, agents also load read-only skills from ~/.agents/skills (shared across coding tools) and from .agents/skills and .claude/skills inside an opened project folder. Off by default; each agent can override this.",
 		kind: "boolean",
 		now: (c) => String(c.defaults.standardSkills),
 		live: true,
@@ -1229,12 +1338,13 @@ export const SETTINGS: Record<string, Setting> = {
 		live: true,
 	},
 	"defaults.bashTimeoutSec": { title: "Longest shell command", about: "Maximum seconds a shell command can run before Pine stops it (900 seconds is 15 minutes). Background commands aren't affected by this limit.", kind: { from: 5, to: 86_400 }, now: (c) => String(c.defaults.bashTimeoutSec), live: false },
-	"defaults.taskTimeoutSec": { title: "Longest task", about: "Maximum seconds an agent can work on one message or event before Pine stops it (7200 seconds is 2 hours).", kind: { from: 30, to: 604_800 }, now: (c) => String(c.defaults.taskTimeoutSec), live: false },
-	"limits.maxConcurrentRuns": { title: "Agents at work at once", about: "Maximum agents and sub-agents that can actively work at the same time across all conversations; extra ones wait in line. An agent paused while waiting for helpers, another agent, or your approval doesn't count. If you use a local AI model, match this to how many requests your server can handle at once, since higher numbers just slow everyone down.", kind: { from: 1, to: 64 }, now: (c) => String(c.limits.maxConcurrentRuns), live: true },
-	"limits.maxSubagents": { title: "Sub-agents at a time", about: "Maximum helper sub-agents one conversation can run at the same time, unless an agent sets its own limit. Extra tasks wait for a free slot, and active helpers also count toward the overall concurrent-agents limit.", kind: { from: 1, to: 32 }, now: (c) => String(c.limits.maxSubagents), live: true },
-	"limits.maxPoolTasks": { title: "Largest batch of sub-agent tasks", about: "Maximum tasks an agent can put into a single batch when splitting up a big job (like checking many files). Sub-agents work through the batch a few tasks at a time.", kind: { from: 1, to: 1000 }, now: (c) => String(c.limits.maxPoolTasks), live: true },
+	"defaults.taskTimeoutSec": { title: "Idle task timeout", about: "Maximum seconds a task can sit with no activity (no streaming, tool calls, or turn progress) before Pine stops it (7200 seconds is 2 hours). Active tasks keep running as long as they make progress; waiting for sub-agents or approvals doesn't count. Set to 0 to turn off.", kind: { from: 0, to: 604_800 }, now: (c) => String(c.defaults.taskTimeoutSec), live: false },
+	"limits.maxConcurrentRuns": { title: "Agents at work at once", about: "Maximum agents and sub-agents that can actively work at the same time across all conversations; extra ones wait in line. An agent paused while waiting for helpers, another agent, or your approval doesn't count. If you use a local AI model, match this to how many requests your server can handle at once, since higher numbers just slow everyone down.", kind: { from: 1, to: RUN_LIMITS.maxConcurrentRuns }, now: (c) => String(c.limits.maxConcurrentRuns), live: true },
+	"limits.maxSubagents": { title: "Sub-agents at a time", about: "Maximum helper sub-agents one conversation can run at the same time, unless an agent sets its own limit. Extra tasks wait for a free slot, and active helpers also count toward the overall concurrent-agents limit.", kind: { from: 1, to: RUN_LIMITS.maxSubagents }, now: (c) => String(c.limits.maxSubagents), live: true },
+	"limits.maxPoolTasks": { title: "Largest batch of sub-agent tasks", about: "Maximum tasks an agent can put into a single batch when splitting up a big job (like checking many files). Sub-agents work through the batch a few tasks at a time.", kind: { from: 1, to: RUN_LIMITS.maxPoolTasks }, now: (c) => String(c.limits.maxPoolTasks), live: true },
 	"limits.maxDownloadMb": { title: "Largest download", about: "Maximum file size an agent is allowed to download, in megabytes.", kind: { from: 1, to: 100_000 }, now: (c) => String(c.limits.maxDownloadMb), live: true },
-	"cleanup.conversationDays": { title: CLEANUP_TITLES.conversationDays, about: "How many days an inactive conversation stays before Pine deletes it. Main conversations, plus any that are pinned, grouped, open in a tab, subscribed to a source, or scheduled, are never deleted automatically. Set to 0 to keep conversations forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.conversationDays }, now: (c) => String(c.cleanup.conversationDays), live: true },
+	"cleanup.conversationDays": { title: CLEANUP_TITLES.conversationDays, about: "How many days an inactive conversation stays before Pine deletes it. Main conversations, plus any that are pinned, in a zone, open in a tab, subscribed to a source, or scheduled, are never deleted automatically. Set to 0 to keep conversations forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.conversationDays }, now: (c) => String(c.cleanup.conversationDays), live: true },
+	"cleanup.archiveDays": { title: CLEANUP_TITLES.archiveDays, about: "How many days a conversation stays in the Archive zone before Pine deletes it automatically. Set to 0 to keep archived conversations forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.archiveDays }, now: (c) => String(c.cleanup.archiveDays), live: true },
 	"cleanup.ephemeralDays": { title: CLEANUP_TITLES.ephemeralDays, about: "How many days finished ephemeral sessions (_t... one-off runs from fresh event subscriptions, schedules, or routes) stay before moving to Pine's trash. They wait in trash until Empty trash after expires, and can be inspected or put back in Settings > Storage until then. Set to 0 to leave them until the event log expires. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.ephemeralDays }, now: (c) => String(c.cleanup.ephemeralDays), live: true },
 	"cleanup.runDays": { title: CLEANUP_TITLES.runDays, about: "How many days to keep the step-by-step log of a finished sub-agent or delegated task. The final answer always stays in your conversation. Set to 0 to keep the log for as long as the conversation exists. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.runDays }, now: (c) => String(c.cleanup.runDays), live: true },
 	"cleanup.scratchDays": { title: CLEANUP_TITLES.scratchDays, about: "How many days after a file in an agent's temporary folder was last changed before Pine deletes it. Output files from background commands that are still running are kept. Set to 0 to keep temporary files forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.scratchDays }, now: (c) => String(c.cleanup.scratchDays), live: true },
@@ -1305,10 +1415,15 @@ export function settingsText(cfg: PineConfig): string {
 
 /** Check a value for a setting. "default" (or nothing) means: take the entry out, so that pine's default holds. */
 export function checkSetting(cfg: PineConfig, key: string, given: unknown, models: string[]): { key: string; setting: Setting; value: unknown; text: string; wider?: string } {
-	const setting = SETTINGS[key];
+	const setting = Object.hasOwn(SETTINGS, key) ? SETTINGS[key] : undefined;
 	if (!setting) throw new Error(`there is no setting "${key}" that you can change. The settings tool lists them: ${Object.keys(SETTINGS).join(", ")}. What an agent has (sources, MCP servers, skills, schedules) and the agents themselves are changed with their own tools.`);
 	const raw = typeof given === "string" ? given.trim() : given;
-	if (raw === undefined || raw === null || raw === "" || raw === "default") return { key, setting, value: undefined, text: "pine's default" };
+	if (raw === undefined || raw === null || raw === "" || raw === "default") {
+		// Removing an explicit sandbox or plan setting restores the unsandboxed default.
+		const mode = key === "defaults.mode" ? cfg.defaults.mode : undefined;
+		const wider = mode && (mode === "plan" || !unsandboxed(mode)) ? setting.wider?.(DEFAULT_MODE) : undefined;
+		return { key, setting, value: undefined, text: "pine's default", wider };
+	}
 	const k = setting.kind;
 	let value: unknown;
 	if (k === "model") {
@@ -1339,7 +1454,7 @@ export function checkSetting(cfg: PineConfig, key: string, given: unknown, model
 		} catch {
 			// said below
 		}
-		if (!(n >= 1000)) throw new Error(`${key} is a time of at least a second, for example 90s or 5m`);
+		if (!Number.isFinite(n) || n < 1000) throw new Error(`${key} is a time of at least a second, for example 90s or 5m`);
 		value = String(raw);
 	} else if (k === "providers") {
 		const items = Array.isArray(raw)
@@ -1356,8 +1471,8 @@ export function checkSetting(cfg: PineConfig, key: string, given: unknown, model
 		if (!k.one.includes(String(raw))) throw new Error(`${key} is one of: ${k.one.join(", ")}`);
 		value = String(raw);
 	} else {
-		const n = Number(raw);
-		if (!Number.isInteger(n) || n < k.from || n > k.to) throw new Error(`${key} is a whole number from ${k.from} to ${k.to}`);
+		const n = typeof raw === "string" ? Number(raw) : raw;
+		if (typeof n !== "number" || !Number.isInteger(n) || n < k.from || n > k.to) throw new Error(`${key} is a whole number from ${k.from} to ${k.to}`);
 		value = n;
 	}
 	return { key, setting, value, text: String(value), wider: setting.wider?.(value) };
@@ -1386,7 +1501,9 @@ export function applySetting(cfg: PineConfig, checked: { key: string; setting: S
 		throw new Error(`not changed: ${errText(e)}`);
 	}
 	if (!checked.setting.live) return;
-	Object.assign(cfg.defaults, fresh.defaults);
+	// A live change must not pick up timeout changes saved for the next restart.
+	const { mode, bashTimeoutSec, taskTimeoutSec } = cfg.defaults;
+	Object.assign(cfg.defaults, fresh.defaults, { bashTimeoutSec, taskTimeoutSec, mode: checked.key === "defaults.mode" ? fresh.defaults.mode : mode });
 	Object.assign(cfg.limits, fresh.limits);
 	Object.assign(cfg.cleanup, fresh.cleanup);
 	Object.assign(cfg.ui, fresh.ui);
@@ -1398,7 +1515,13 @@ export function applySetting(cfg: PineConfig, checked: { key: string; setting: S
 	if (checked.key === "defaults.subagentWait") for (const a of Object.values(cfg.agents)) a.subagents.wait = fresh.agents[a.id]?.subagents.wait ?? a.subagents.wait;
 	if (checked.key === "defaults.standardSkills") for (const a of Object.values(cfg.agents)) Object.assign(a, { standardSkills: fresh.agents[a.id]?.standardSkills ?? a.standardSkills, ownStandardSkills: fresh.agents[a.id]?.ownStandardSkills });
 	if (checked.key === "limits.maxSubagents") for (const a of Object.values(cfg.agents)) a.subagents.maxParallel = fresh.agents[a.id]?.subagents.maxParallel ?? a.subagents.maxParallel;
-	if (checked.key === "defaults.mode") for (const a of Object.values(cfg.agents)) Object.assign(a, { mode: fresh.agents[a.id]?.mode ?? a.mode, level: fresh.agents[a.id]?.level ?? a.level, modeSet: fresh.agents[a.id]?.modeSet ?? a.modeSet });
+	if (checked.key === "defaults.mode") for (const a of Object.values(cfg.agents)) {
+		const next = fresh.agents[a.id];
+		if (!next) continue;
+		// A temporary mode set with `pine mode` lasts until restart.
+		if ((a.mode === "plan" || a.mode === "bypass") && a.mode !== (next.ownMode ?? mode ?? DEFAULT_MODE)) continue;
+		Object.assign(a, { mode: next.mode, level: next.level, modeSet: next.modeSet });
+	}
 }
 
 /** Hide or unhide one model provider in `pine.json` (`providers.hidden`). Survives sign-out and re-sign-in. */
@@ -1547,7 +1670,7 @@ export async function planModelAdd(cfg: PineConfig, manager: AgentManager, ref: 
 	const key = serverKey(cfg.home, name);
 	const server = listModelServers(cfg.home).find((s) => s.name === name)!;
 	if (server.models.some((m) => m.id === id)) throw new Error(`"${name}/${id}" is there already. To change how it is set up: configure_model`);
-	const look = await lookAt(server.baseUrl, key);
+	const look = await lookAt(server, key);
 	if (look.locked) throw new Error(`the model server "${name}" did not accept the key pine has for it. Nothing was added. Your owner removes the server and adds it again with the right key`);
 	const model = look.models.find((m) => m.id === id);
 	if (!model) throw new Error(`"${name}" serves no model "${id}". It serves: ${look.models.map((m) => m.id).join(", ")}. A model the server does not list is set up on the server first (loaded, or given a name with --alias)`);

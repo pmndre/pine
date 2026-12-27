@@ -102,17 +102,30 @@
    between its lines. */
 @theme {
 	--text-read: 0.9375rem;
-	--text-read--line-height: 1.625;
+	--text-read--line-height: 1.65;
 }
 
 /* The waves of SwirlMarker (src/components/swirl-marker.tsx) flowing in to where they rest, once: each rule says
    from where (`--swirl-from`), so that both flow toward the label. */
 @theme {
 	--animate-swirl: swirl 1.4s cubic-bezier(0.22, 1, 0.36, 1);
+	--animate-badge-tick-2: badge-tick-2 3.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+	--animate-badge-tick-3: badge-tick-3 5.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 	@keyframes swirl {
 		from {
 			mask-position: var(--swirl-from) 50%;
 		}
+	}
+	@keyframes badge-tick-2 {
+		0%, 40% { transform: translateY(0%); }
+		50%, 90% { transform: translateY(-33.3333%); }
+		100% { transform: translateY(-66.6667%); }
+	}
+	@keyframes badge-tick-3 {
+		0%, 26% { transform: translateY(0%); }
+		33%, 59% { transform: translateY(-25%); }
+		66%, 92% { transform: translateY(-50%); }
+		100% { transform: translateY(-75%); }
 	}
 }
 
@@ -126,9 +139,10 @@
 /* Room for the Mac's window buttons at the start of a bar along the top (`pl-window-buttons`). The window says
    where they end (main.ts sets titleBarOverlay, which gives the page Chromium's titlebar-area variables), so the
    room follows the buttons themselves: none in full screen, none in an ordinary browser or on another system,
-   where the bar keeps the scale's 2 of its own. */
+   where the bar keeps the scale's 2 of its own. Subtracting 8px trims macOS's extra trailing margin so icon
+   buttons sit visually balanced beside the green traffic light while staying clear of its hit target. */
 @theme inline {
-	--spacing-window-buttons: max(env(titlebar-area-x, 0px), calc(var(--spacing) * 2));
+	--spacing-window-buttons: max(calc(env(titlebar-area-x, 0px) - var(--spacing) * 2), calc(var(--spacing) * 2));
 }
 
 /* Room for the system's window controls at the end of a bar along the top (`pr-window-controls`): on Windows and
@@ -148,6 +162,7 @@
 	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
 	--color-sidebar-primary: var(--sidebar-primary);
 	--color-sidebar-foreground: var(--sidebar-foreground);
+	--color-sidebar-section: var(--sidebar-section);
 	--color-sidebar: var(--sidebar);
 	--color-chart-5: var(--chart-5);
 	--color-chart-4: var(--chart-4);
@@ -157,9 +172,11 @@
 	--color-ring: var(--ring);
 	--color-input: var(--input);
 	--color-border: var(--border);
+	--color-destructive-foreground: var(--destructive-foreground);
 	--color-destructive: var(--destructive);
 	--color-accent-foreground: var(--accent-foreground);
 	--color-accent: var(--accent);
+	--color-press: var(--control-press);
 	--color-muted-foreground: var(--muted-foreground);
 	--color-muted: var(--muted);
 	--color-secondary-foreground: var(--secondary-foreground);
@@ -174,14 +191,21 @@
 	--color-background: var(--background);
 	/* pine's own colors that shadcn has no name for (warnings, diffs, the quietest text), as utilities: text-warn... */
 	--color-warn: var(--warn);
+	--color-on-warn: var(--on-warn);
+	--color-warn-ink: var(--warn-ink);
 	--color-warn-soft: var(--warn-soft);
 	--color-info: var(--info);
+	--color-on-info: var(--on-info);
 	--color-faint: var(--faint);
 	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
+	--color-active-fill: var(--active-fill);
+	--color-selection-mark: var(--selection-mark);
 	--color-add: var(--add);
 	--color-del: var(--del);
 	--color-merged: var(--merged);
+	--color-on-merged: var(--on-merged);
+	--color-code-tag: var(--code-tag);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
 	--radius-lg: var(--radius);
@@ -200,17 +224,43 @@
 	--popover-foreground: var(--text);
 	--primary: var(--brand);
 	--primary-foreground: var(--on-accent);
+	--primary-ink: var(--brand);
+	--positive-fill: var(--add);
+	--positive-on: var(--on-accent);
+	--positive-ink: var(--add);
+	--positive-edge: transparent;
+	--positive-shift: var(--foreground);
+	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
+	--on-warn: var(--bg);
+	--on-info: var(--bg);
+	--on-merged: var(--bg);
+	--warn-ink: var(--warn);
+	/* Transcript Find highlights keep the theme's warn hue while lifting chroma so pale pastel yellows
+	   (like pmndre's #fffac2 over #1b1e28) stay luminous gold instead of cancelling into gray, and dark
+	   light-theme warnings (like github-light's #4d2d00) stay bright highlighter fills. */
+	--find-match: oklch(from var(--warn) 0.88 max(c, 0.16) h / 0.58);
+	--find-match-ink: oklch(from var(--warn) 0.24 min(c, 0.06) h);
+	--find-current: oklch(from var(--warn) 0.78 max(c, 0.17) h);
+	--find-current-ink: oklch(from var(--warn) 0.18 min(c, 0.05) h);
+	--hunk-ink: var(--info);
 	--secondary: var(--raised);
 	--secondary-foreground: var(--text);
 	--muted: var(--sunk);
 	--muted-foreground: var(--text-muted);
 	--accent: var(--hover);
 	--accent-foreground: var(--text);
+	--control-hover: color-mix(in srgb, var(--hover) 97%, var(--foreground));
+	--control-open: color-mix(in srgb, var(--press) 94%, var(--foreground));
+	--active-fill: color-mix(in srgb, var(--press) 90%, var(--foreground));
+	--active-ink: var(--foreground);
+	--control-press: color-mix(in srgb, var(--press) 84%, var(--foreground));
+	--control-edge: var(--faint);
+	--selection-mark: var(--info);
 	--destructive: var(--bad);
+	--destructive-foreground: var(--on-accent);
 	--border: var(--line);
 	--input: var(--line);
-	/* What has the keyboard is said in gray, never in the green: the green is for what is on or at work. */
-	--ring: var(--faint);
+	--ring: var(--selection-mark);
 	--chart-1: var(--brand);
 	--chart-2: var(--info);
 	--chart-3: var(--plan);
@@ -219,12 +269,20 @@
 	--radius: 0.625rem;
 	--sidebar: var(--side);
 	--sidebar-foreground: var(--text-muted);
+	--sidebar-section: color-mix(in srgb, var(--sidebar-foreground) 50%, transparent);
 	--sidebar-primary: var(--brand);
 	--sidebar-primary-foreground: var(--on-accent);
 	--sidebar-accent: var(--press);
 	--sidebar-accent-foreground: var(--text);
 	--sidebar-border: var(--line);
-	--sidebar-ring: var(--faint);
+	--sidebar-ring: var(--ring);
+}
+
+:root.dark {
+	--find-match: oklch(from var(--warn) 0.74 max(c, 0.16) h / 0.42);
+	--find-match-ink: oklch(from var(--warn) max(l, 0.93) min(c, 0.09) h);
+	--find-current: var(--warn);
+	--find-current-ink: var(--on-warn);
 }
 
 /* When a native backdrop material is active (Settings > General), thin the outer chrome (`--sidebar`) by
@@ -240,18 +298,21 @@ html[data-translucent="true"] {
 	--sidebar: color-mix(in srgb, var(--side) calc(var(--window-opacity) * 100%), transparent);
 }
 
-/* Keep light-mode switch thumbs opaque when --background is thinned. */
-html:not(.dark)[data-translucent="true"] [data-slot="switch-thumb"] {
-	background-color: var(--bg);
-}
-
 /* Keep floating scroll-to-bottom buttons opaque over scrolling text when --background is thinned. */
 html[data-translucent="true"] [data-slot="message-scroller-button"] {
 	background-color: var(--popover);
 }
 
-/* Keep overlapping avatars and their +N counter opaque over the circles behind them when --muted is thinned. */
-html[data-translucent="true"] [data-slot="avatar-group"] {
+/* Keep overlapping avatars, their +N counter, and the floating sticky user bubble opaque over content behind them when --muted is thinned. */
+html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky-user-bubble"]) {
+	--muted: var(--sunk);
+}
+
+/* Keep fullscreen Design opaque over the sidebar and conversation behind it when --background is thinned. */
+html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
+	--background: var(--bg);
+	--card: var(--surface);
+	--secondary: var(--raised);
 	--muted: var(--sunk);
 }
 
@@ -278,9 +339,11 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	html {
 		@apply font-sans;
 	}
-	/* The page is an app's window: it never scrolls as a whole, and its text is not picked up like a document's. */
+	/* The page is an app's window: it never scrolls as a whole, and its text is not picked up like a document's.
+	   Apply grayscale smoothing only in dark mode (counters light-on-dark halation) while keeping native subpixel
+	   smoothing in light mode so stems stay crisp on both HiDPI and 1x displays. */
 	body {
-		@apply overflow-hidden bg-background text-foreground antialiased select-none cursor-default;
+		@apply overflow-hidden bg-background text-foreground dark:antialiased select-none cursor-default;
 	}
 	/* When a native backdrop material is active, the window's material shows through the page. */
 	html[data-translucent="true"] body {
@@ -291,14 +354,15 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	}
 	/* What find in a conversation matches (the CSS Highlight API: no element to put a class on). */
 	::highlight(pine-find) {
-		background-color: color-mix(in srgb, var(--warn) 32%, transparent);
+		background-color: var(--find-match);
+		color: var(--find-match-ink);
 	}
 	::highlight(pine-bookmark) {
 		background-color: color-mix(in oklab, var(--primary) 30%, transparent);
 	}
 	::highlight(pine-find-at) {
-		background-color: var(--warn);
-		color: var(--background);
+		background-color: var(--find-current);
+		color: var(--find-current-ink);
 	}
 	/* What moves the window on a Mac takes the clicks in its place whatever is drawn over it: a menu, a popover or a
 	   dialog that opens over the side bar would move the window instead of being chosen from. What Base UI puts in
@@ -322,10 +386,34 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
    into it. It takes the button's text colour, on a wash of that colour. In the utilities layer, and by
    both slots, so that it wins over the key's own classes whatever order Tailwind writes them in. */
 @layer utilities {
-	[data-slot="button"] [data-slot="kbd"] {
+	.group\/button [data-slot="kbd"] {
 		color: inherit;
 		background-color: color-mix(in oklab, currentColor 16%, transparent);
 	}
+}
+
+/* A solid popup needs solid ink even when the window behind it is translucent. */
+[data-slot="tooltip-content"] {
+	color: var(--bg);
+	max-width: min(20rem, 100vw - 1rem, var(--available-width, 100vw));
+	overflow-wrap: anywhere;
+}
+[data-slot="tooltip-content"] [data-slot="kbd"] {
+	flex-shrink: 0;
+	white-space: nowrap;
+	color: inherit;
+	background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+/* The viewport, not the individual toast, shares a stacking context with sheets (z-50). */
+[data-slot="toast-viewport"] {
+	z-index: 51;
+}
+:is([data-slot="toast-title"], [data-slot="toast-description"]) {
+	overflow-wrap: anywhere;
+}
+[data-slot="empty-header"] {
+	max-width: min(100%, var(--container-sm));
+	overflow-wrap: anywhere;
 }
 
 /* A skeleton that is gone within a moment only flickers (a tab whose data comes back at once): every skeleton
@@ -337,6 +425,8 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	animation: skeleton-wait 450ms ease-out both;
 }
 [data-slot="skeleton"] {
+	/* Lift softly above whatever surface the placeholder sits on; stock bg-muted is darker than cards in dark themes. */
+	background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
 	animation: skeleton-wait 450ms ease-out both, pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 450ms infinite;
 }
 @keyframes skeleton-wait {
@@ -375,6 +465,201 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	scrollbar-color: auto;
 }
 
+/* Stock `scroll-fade` ramps in over 96px (`calc(var(--spacing) * 24)`) with `ease-in-out`, so
+   short leading items like the sidebar's `Pinned` well clip nearly all the way off the top edge
+   before the mask becomes visible. Reveal over 1rem so clipped content fades right away while
+   resting at scroll 0 stays crisp. */
+:root {
+	--scroll-fade-reveal: 1rem;
+}
+
+/* Chromium keeps a scroll-driven animation's `holdTime` when it has already entered `finished`
+   (scrolled past `--scroll-fade-reveal`) and the scroll container later shrinks so its timeline
+   becomes inactive — leaving the top/start fade mask stuck over non-overflowing lists. Pair each
+   start-edge reveal with a companion animation whose range extends past `100%` (`calc(100% + 100000px)`)
+   so it stays `running` (never `finished`) while overflowing and drops to its `@property` initial
+   value `0` the instant overflow disappears. */
+@property --scroll-fade-active-y {
+	syntax: "<number>";
+	inherits: false;
+	initial-value: 0;
+}
+@property --scroll-fade-active-x {
+	syntax: "<number>";
+	inherits: false;
+	initial-value: 0;
+}
+@keyframes scroll-fade-active-y {
+	from,
+	to {
+		--scroll-fade-active-y: 1;
+	}
+}
+@keyframes scroll-fade-active-x {
+	from,
+	to {
+		--scroll-fade-active-x: 1;
+	}
+}
+
+@utility scroll-fade {
+	--scroll-fade-block: linear-gradient(
+		to bottom,
+		transparent 0,
+		#000 calc(var(--scroll-fade-t, 0px) * var(--scroll-fade-active-y, 1)),
+		#000 calc(100% - var(--scroll-fade-b, 0px) * var(--scroll-fade-active-y, 1)),
+		transparent 100%
+	);
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-t 1ms ease-in-out,
+			scroll-fade-reveal-b 1ms ease-in-out,
+			scroll-fade-active-y 1ms linear;
+		animation-timeline: scroll(self y), scroll(self y), scroll(self y);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%,
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-y: 1;
+	}
+}
+
+@utility scroll-fade-y {
+	--scroll-fade-block: linear-gradient(
+		to bottom,
+		transparent 0,
+		#000 calc(var(--scroll-fade-t, 0px) * var(--scroll-fade-active-y, 1)),
+		#000 calc(100% - var(--scroll-fade-b, 0px) * var(--scroll-fade-active-y, 1)),
+		transparent 100%
+	);
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-t 1ms ease-in-out,
+			scroll-fade-reveal-b 1ms ease-in-out,
+			scroll-fade-active-y 1ms linear;
+		animation-timeline: scroll(self y), scroll(self y), scroll(self y);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%,
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-y: 1;
+	}
+}
+
+@utility scroll-fade-x {
+	--scroll-fade-inline: linear-gradient(
+		to right,
+		transparent 0,
+		#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+		#000 calc(100% - var(--scroll-fade-e, 0px) * var(--scroll-fade-active-x, 1)),
+		transparent 100%
+	);
+	&:where([dir="rtl"], [dir="rtl"] *) {
+		--scroll-fade-inline: linear-gradient(
+			to left,
+			transparent 0,
+			#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+			#000 calc(100% - var(--scroll-fade-e, 0px) * var(--scroll-fade-active-x, 1)),
+			transparent 100%
+		);
+	}
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-s 1ms ease-in-out,
+			scroll-fade-reveal-e 1ms ease-in-out,
+			scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self inline), scroll(self inline), scroll(self inline);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%,
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-x: 1;
+	}
+}
+
+@utility scroll-fade-t {
+	--scroll-fade-mask: linear-gradient(
+		to bottom,
+		transparent 0,
+		#000 calc(var(--scroll-fade-t, 0px) * var(--scroll-fade-active-y, 1)),
+		#000 100%
+	);
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-t 1ms ease-in-out,
+			scroll-fade-active-y 1ms linear;
+		animation-timeline: scroll(self y), scroll(self y);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-y: 1;
+	}
+}
+
+@utility scroll-fade-l {
+	--scroll-fade-mask: linear-gradient(
+		to right,
+		transparent 0,
+		#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+		#000 100%
+	);
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-s 1ms ease-in-out,
+			scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self x), scroll(self x);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-x: 1;
+	}
+}
+
+@utility scroll-fade-s {
+	--scroll-fade-mask: linear-gradient(
+		to right,
+		transparent 0,
+		#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+		#000 100%
+	);
+	&:where([dir="rtl"], [dir="rtl"] *) {
+		--scroll-fade-mask: linear-gradient(
+			to left,
+			transparent 0,
+			#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+			#000 100%
+		);
+	}
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-s 1ms ease-in-out,
+			scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self inline), scroll(self inline);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-x: 1;
+	}
+}
+
 /* Stock MessageScrollerViewport applies `scroll-fade-b` (bottom-only), which leaves the top edge of
    scrolled transcripts and logs hard-clipped right under borderless headers like ConvHead. Fade both
    vertical edges with stock `scroll-fade` and point `--scroll-fade-mask` at `--scroll-fade-block` so
@@ -384,21 +669,19 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	@apply scroll-fade;
 }
 
-/* Base UI's ScrollArea disables the native overlay scrollbar and draws its own track, which stock
-   scroll-area.tsx leaves visible at full opacity whenever content overflows. Hide it at rest like
-   macOS overlay scrollbars, showing it only while scrolling or while the pointer is on the scrollbar
-   itself. Outside any layer so it wins over stock ScrollBar's utilities without modifying it. */
+/* Base UI reports pointer entry on the scroll area. Reveal the thumb there: waiting for
+   :hover on a transparent, inert track makes the first drag impossible. Let row actions
+   through the rest of the track. Keep the thumb engaged until the drag ends. */
 [data-slot="scroll-area-scrollbar"] {
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 200ms ease 250ms;
+	transition: opacity 150ms;
 }
-[data-slot="scroll-area-scrollbar"][data-scrolling],
-[data-slot="scroll-area-scrollbar"]:hover,
-[data-slot="scroll-area-scrollbar"]:active {
+[data-slot="scroll-area-scrollbar"]:is([data-hovering], [data-scrolling], :hover, :active) {
 	opacity: 1;
+}
+[data-slot="scroll-area-scrollbar"]:is([data-hovering], [data-scrolling], :active) > [data-slot="scroll-area-thumb"] {
 	pointer-events: auto;
-	transition: opacity 100ms ease 0ms;
 }
 /* Target `[data-message-scrollbar]` instead of `[data-slot="scroll-area-scrollbar"]` so toggling
    `data-autoscrolling` on the scroller only invalidates its scrollbar child rather than triggering
@@ -408,10 +691,95 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	pointer-events: none;
 }
 
+/* Scroll masks also fade outlines. Mark the unmasked frame, only for its own viewport.
+   Capped Printed output already marks the CodeBlock around its scroller. */
+:is([data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"]):focus-visible {
+	--tw-ring-shadow: 0 0 #0000;
+	outline: none;
+}
+[role="presentation"]:has(> [data-slot="scroll-area-viewport"]:focus-visible),
+.group\/message-scroller:not(.group\/code-block > *):has(> [data-slot="message-scroller-viewport"]:focus-visible) {
+	outline: 1px solid var(--ring);
+	outline-offset: -1px;
+}
+
+/* Trace puts the chevron outside the line. Align both icons with the first line of text,
+   even when a decision, step or summary wraps. */
+[data-slot="trace-collapsible-trigger"] {
+	@apply min-h-6 py-0.5 text-sm;
+}
+:is([data-slot="trace-line"], [data-slot="trace-collapsible-trigger"]) {
+	align-items: start;
+}
+:is([data-slot="trace-line"], [data-slot="trace-collapsible-trigger"]) > [data-slot="trace-icon"] {
+	height: 1lh;
+}
+
+/* Floating Copy stays over the first visible line even after a scroll. Reserve its column
+   before hover, outside the scrolling content. Headed blocks have their own action row. */
+[data-slot="code-block"]:has(> [data-slot="code-block-actions"]) {
+	padding-inline-end: 2rem;
+}
+@media (hover: hover) and (pointer: fine) {
+	[data-slot="code-block"]:not(:hover, :focus-within) > [data-slot="code-block-actions"] {
+		pointer-events: none;
+	}
+}
+@media (hover: none) {
+	[data-slot="code-block"] > [data-slot="code-block-actions"] {
+		opacity: 1;
+	}
+}
+
 /* xterm.js v6 applies theme.background only to .xterm-scrollable-element, leaving .xterm-viewport
    with a hardcoded #000 behind it. Clear it so the terminal inherits the panel's surface. */
 .xterm .xterm-viewport {
 	background-color: transparent;
+}
+
+/* Any element that still uses Chromium's native scrollbar (CodeMirror, CodeBlock, textareas,
+   xterm, dialogs, popovers) hits macOS Blink's overlay scrollbar coordinate-space bug in offset
+   panes and leaves a permanent fat gray track (and shows a heavy classic track on Windows/Linux).
+   Style every remaining native scroller as a quiet, transparent-track pill matching ScrollArea's
+   ScrollBar while leaving ScrollArea/MessageScroller/no-scrollbar viewports untouched. */
+[data-slot="code-block-content"] {
+	scrollbar-width: auto;
+	scrollbar-color: auto;
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar {
+	width: 0.625rem;
+	height: 0.625rem;
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-track,
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-corner {
+	background: transparent;
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb {
+	border: 2px solid transparent;
+	border-radius: 9999px;
+	background-clip: content-box;
+	background-color: transparent;
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"]):is(:hover, :focus-within)::-webkit-scrollbar-thumb {
+	background-color: var(--border);
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb:hover,
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb:active {
+	background-color: var(--faint);
+}
+
+/* Reading comfort for Markdown prose: cap running text at ~65 characters per line while letting
+   code blocks, diffs, diagrams, and tables span the full transcript column. Add subtle dark-mode
+   tracking to counter light-on-dark halation and prefer orphan-free wrapping on paragraphs and lists. */
+[data-slot="markdown"] {
+	font-kerning: normal;
+}
+.dark [data-slot="markdown"] :is(p, li, blockquote) {
+	letter-spacing: 0.005em;
+}
+[data-slot="markdown"] :is(p, ul, ol, blockquote):not(:has(img, video)) {
+	max-width: 65ch;
+	text-wrap: pretty;
 }
 
 /* Diff lines: stock CodeBlockLine marks added/highlighted with neutral bg-muted and places the
@@ -447,7 +815,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 }
 [data-slot="code-block-line"][data-variant="highlighted"] {
 	background-color: color-mix(in srgb, var(--info) 11%, transparent);
-	color: var(--info);
+	color: var(--hunk-ink);
 	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--info) 65%, transparent);
 }
 [data-slot="code-block"][data-diff] [data-slot="code-block-line"][data-diff-kind="file"] {
@@ -455,7 +823,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	font-weight: 500;
 }
 [data-slot="code-block"][data-diff] [data-slot="code-block-line"][data-diff-kind="meta"] {
-	color: var(--faint);
+	color: var(--muted-foreground);
 }
 
 /* Quiet tags: stock default badges fill with full-strength --primary (which shouts beside titles
@@ -463,40 +831,31 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
    `merged` pill everywhere: --secondary surface with --primary text for active/positive tags and
    --muted-foreground for neutral ones, keeping StatusMark's unread dot solid. Outside any layer so
    it wins over stock components/ui/badge.tsx utilities without modifying ui/. */
-[data-slot="badge"] {
+.group\/badge:not([data-slot="row-git"]) {
 	font-family: var(--font-sans);
 }
-[data-slot="badge"][data-variant="default"] {
+.group\/badge[data-variant="default"] {
 	background-color: var(--secondary);
-	color: var(--primary);
+	color: var(--primary-ink);
 }
-[data-slot="badge"][data-variant="secondary"] {
+.group\/badge[data-variant="secondary"]:not([data-slot="row-git"]) {
 	color: var(--muted-foreground);
 }
-[data-slot="badge"][data-variant="outline"] {
+.group\/badge[data-variant="outline"]:not([data-slot="subscription-pill"]) {
 	border-color: var(--line-soft);
 	color: var(--muted-foreground);
 }
-[data-slot="badge"][data-variant="outline"] b {
+.group\/badge[data-variant="outline"] b {
 	color: var(--foreground);
 	font-weight: 500;
 }
-button[data-slot="badge"][data-variant="outline"]:hover {
-	background-color: var(--accent);
-	color: var(--foreground);
-}
-[data-slot="status-mark"] [data-slot="badge"][data-variant="default"] {
+[data-slot="status-mark"] .group\/badge[data-variant="default"] {
 	background-color: var(--primary);
 	color: var(--primary-foreground);
 }
 
-/* No glow rings or background-colored cutout halos: bordered controls already show keyboard focus
-   with a crisp 1px `border-ring` and invalid state with `border-destructive`, borderless controls
-   get a crisp 1px `--ring` line on keyboard focus instead of a 3px halo, and avatars, avatar
-   badges, and bubble reactions drop their `ring-background` / `ring-card` cutout rings. Match
-   `group/*` and `ring-3` utilities in addition to `data-slot` so buttons and fields whose
-   `data-slot` is replaced by a Base UI trigger or caller never leak a halo. Outside any layer so
-   it wins over stock shadcn utilities in `components/ui/` without modifying `ui/`. */
+/* Base UI triggers and caller hooks can replace data-slot. The registry group and sidebar
+   markers survive composition. Remove only the stock halo, not drag or selection marks. */
 :is(
 	.group\/button,
 	.group\/badge,
@@ -507,7 +866,7 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	[data-slot="input"],
 	[data-slot="textarea"],
 	[data-slot="select-trigger"],
-	[data-slot="tabs-trigger"],
+	.group\/tabs-list [role="tab"],
 	[data-slot="checkbox"],
 	[data-slot="switch"],
 	[data-slot="badge"],
@@ -535,10 +894,10 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-slot="slider-thumb"]:active,
 [data-slot="input-otp-slot"][data-active="true"],
 [data-slot="combobox-chips"]:focus-within,
-[data-slot="attachment"]:focus-within,
+.group\/attachment:focus-within,
 :is(
-	[data-slot="input-group"],
-	[data-slot="questionnaire-choice"],
+	.group\/input-group:not(.ring-2),
+	.group\/questionnaire-choice,
 	[data-slot="code-block"],
 	[data-slot="field-label"]
 ):has(:focus-visible),
@@ -556,27 +915,338 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-slot="avatar-group-count"] {
 	border: 1px solid var(--border);
 }
-[data-slot="tabs-trigger"]:focus-visible {
-	outline-style: none;
+/* A one-line setting centres its control. Keep switches beside the first line when
+   a row also has a status, warning or explanation. Only the page uses this density. */
+[data-settings-rows] > [data-slot="field"]:not(:has([data-slot="field-description"])) {
+	align-items: center;
 }
-:is(
-	.group\/toggle,
-	[data-slot="toggle"],
-	[data-slot="toggle-group-item"],
-	[data-slot="sidebar-menu-button"],
-	[data-slot="sidebar-menu-action"],
-	[data-slot="sidebar-group-label"],
-	[data-slot="sidebar-group-action"],
-	[data-slot="sidebar-menu-sub-button"],
-	[data-slot="scroll-area-viewport"],
-	[data-slot="trace-collapsible-trigger"],
-	[data-slot="trace"] > :has(> [data-slot="trace-line"])
-):focus-visible {
-	--tw-ring-shadow: var(--tw-ring-inset, ) 0 0 0 1px var(--ring);
-	outline-style: none;
+[data-settings-rows] > [data-slot="field"] > [data-slot="field-content"] {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+[data-settings-rows] [data-slot="field-description"] {
+	font-size: 0.8125rem;
+	line-height: 1.25rem;
+}
+/* Short choices still fit beside their labels on a phone. Longer fields and
+   multi-button actions keep Field's normal stacked layout. */
+@container field-group (16rem <= width < 28rem) {
+	[data-settings-rows] > [data-orientation="responsive"]:has(> [data-slot="setting-control"] :is([data-slot="select-trigger"], [data-pending], [data-slot="slider"])):not(:has([data-slot="field-description"])) {
+		flex-direction: row;
+		& > [data-slot="setting-control"] { width: calc(50% - 0.25rem); }
+	}
 }
 
-/* Colored sidebar collapsibles (folders, conversation groups, agent sections): no box, border, or
+/* Only keyboard navigation marks a row. Tabs and buttons use a fill below. */
+:is(
+	.group\/badge, .group\/item, [data-action-row],
+	[data-sidebar="menu-button"], [data-sidebar="menu-action"], [data-sidebar="menu-sub-button"],
+	[data-sidebar="group-label"], [data-sidebar="group-action"],
+	[data-slot="trace-collapsible-trigger"], [data-slot="trace"] > :has(> [data-slot="trace-line"])
+):focus-visible,
+.group\/menu-button:has(> [data-slot="agent-line"]:focus-visible),
+.group\/attachment:has(> :is(button, a):focus-visible) {
+	--tw-ring-shadow: 0 0 #0000;
+	outline: 1px solid var(--ring);
+	outline-offset: -1px;
+}
+/* Text fields match :focus-visible even on a click. Keep their normal edge.
+   Only the group containing the caret changes fill, not the whole reply stack. */
+.group\/input-group:has(> :is(input, textarea):focus-visible, > :not([data-slot="input-group-addon"]) > :is(input, textarea):focus-visible),
+[data-slot="combobox-chips"]:focus-within,
+[data-slot="input-otp-slot"][data-active="true"]:not([aria-invalid="true"]),
+[role="combobox"][data-size]:focus-visible,
+:is(input, textarea)[class~="focus-visible:border-ring"]:not([aria-invalid="true"]):focus-visible {
+	border-color: var(--input);
+}
+.group\/input-group:has(> :is(input, textarea):focus, > :not([data-slot="input-group-addon"]) > :is(input, textarea):focus),
+[data-slot="combobox-chips"]:focus-within,
+:is(input, textarea)[class~="focus-visible:border-ring"]:not(.group\/input-group *):focus {
+	background-color: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.group\/input-group.bg-popover:has(> :is(input, textarea):focus) {
+	background-color: color-mix(in srgb, var(--foreground) 6%, var(--popover));
+}
+:is([data-slot="input"], [data-slot="textarea"], [data-slot="questionnaire-input"], [role="combobox"][data-size])[aria-invalid="true"],
+.group\/input-group:has(> :is(input, textarea)[aria-invalid="true"]) {
+	border-color: var(--destructive);
+}
+:is([data-slot="checkbox"], .group\/switch, [data-slot="lightbox-thumb"]):focus-visible,
+[data-slot="slider-thumb"]:has(> input:focus-visible) {
+	outline: 1px solid var(--ring);
+	outline-offset: 1px;
+}
+:is(.group\/questionnaire-choice, .group\/field-label):not([data-invalid]) {
+	border-color: var(--input);
+}
+[data-slot="checkbox"]:not([aria-invalid="true"]),
+[data-slot="questionnaire-choice-indicator"], [data-slot="order-box"] {
+	border-color: var(--control-edge);
+}
+[data-slot="checkbox"][data-checked],
+.group\/questionnaire-choice[data-checked] [data-slot="questionnaire-choice-indicator"] {
+	--primary-foreground: var(--selection-mark);
+	background-color: var(--background);
+	color: var(--selection-mark);
+}
+[data-slot="order-box"][data-checked] {
+	background-color: var(--background);
+	color: var(--foreground);
+}
+[data-slot="slider-track"], [data-slot="progress-track"] {
+	background-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+}
+[data-slot="slider-range"], [data-slot="progress-indicator"] {
+	background-color: var(--selection-mark);
+}
+[data-slot="slider-thumb"] {
+	border: 2px solid var(--selection-mark);
+	background-color: var(--background);
+}
+.group\/switch {
+	padding-inline: 1px;
+	background-color: color-mix(in srgb, var(--foreground) 10%, var(--sunk));
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.group\/switch[data-size="default"] {
+	height: 1.125rem;
+}
+.group\/switch[data-checked] {
+	background-color: var(--active-fill);
+}
+.group\/switch > [data-slot="switch-thumb"] {
+	translate: 0 0;
+	background-color: var(--faint);
+}
+.group\/switch[data-size="default"] > [data-slot="switch-thumb"] {
+	width: 0.875rem;
+	height: 0.875rem;
+}
+.group\/switch[data-size="default"][data-checked] > [data-slot="switch-thumb"] {
+	translate: 0.875rem 0;
+}
+.group\/switch[data-size="sm"] > [data-slot="switch-thumb"] {
+	width: 0.625rem;
+	height: 0.625rem;
+}
+.group\/switch[data-size="sm"][data-checked] > [data-slot="switch-thumb"] {
+	translate: 0.625rem 0;
+}
+.group\/switch[data-checked] > [data-slot="switch-thumb"] {
+	background-color: var(--selection-mark);
+}
+:is(input, textarea) {
+	caret-color: var(--selection-mark);
+}
+[data-slot="input-otp-slot"][data-active="true"] {
+	background-color: var(--active-fill);
+}
+.group\/input-group:focus-within .lucide-search,
+[role="combobox"][data-size] > .lucide-chevron-down,
+.group\/input-group:has(> [role="combobox"]) .lucide-chevron-down {
+	color: var(--selection-mark);
+}
+[role="combobox"][data-size][aria-expanded="true"]:not([aria-invalid="true"]),
+.group\/input-group:has(> [role="combobox"][aria-expanded="true"]:not([aria-invalid="true"])) {
+	background-color: var(--control-open);
+}
+
+/* A disabled add-on isn't a disabled editor. Don't dim the shell and the child twice. */
+.group\/input-group:has(:disabled):not(:has(> :is(input, textarea):disabled)) {
+	opacity: 1;
+	background-color: transparent;
+}
+.dark .group\/input-group:has(:disabled):not(:has(> :is(input, textarea):disabled)) {
+	background-color: color-mix(in oklab, var(--input) 30%, transparent);
+}
+.group\/input-group > :is(input, textarea):disabled,
+.group\/field[data-disabled="true"] .group\/field-label :is([data-slot="checkbox"], .group\/switch) {
+	opacity: 1;
+}
+:is(.group\/button, [data-slot="checkbox"]):is(:disabled, [data-disabled], [aria-disabled="true"]) {
+	opacity: 0.5;
+}
+
+/* Match the group as well as the utility: a composed trigger can replace data-slot. */
+.group\/button:active {
+	--tw-translate-y: 0px;
+}
+.group\/button.bg-primary {
+	background-color: var(--control-open);
+	color: var(--foreground);
+	--action-hover: var(--active-fill);
+	--action-press: var(--control-press);
+}
+:is(.group\/toggle, .group\/button)[aria-pressed="true"],
+.group\/tabs-list[data-variant] [role="tab"][aria-selected="true"],
+[data-slot="steps-capsule"][data-pinned],
+[data-slot="quote-chip"][data-replying],
+.group\/questionnaire-choice[data-checked],
+.group\/field-label:has([data-checked]),
+[data-layer-id][aria-current="true"] {
+	background-color: var(--active-fill);
+	color: var(--active-ink);
+	--action-hover: color-mix(in srgb, var(--press) 87%, var(--foreground));
+	--action-press: var(--control-press);
+}
+:is(.group\/toggle, .group\/button)[aria-pressed="true"] > svg,
+.group\/tabs-list [role="tab"][aria-selected="true"] > svg:first-child,
+.group\/tabs-list [role="tab"][aria-selected="true"] > [data-slot="tab-icon"] > svg,
+.group\/menu-button[aria-current="page"] > svg {
+	color: var(--selection-mark);
+}
+[data-slot="inline-sound-bars"] > rect {
+	transition: height 100ms linear, y 100ms linear;
+}
+@keyframes inline-sound-dot {
+	0%, 60%, 100% {
+		opacity: 0.28;
+		transform: translateY(0);
+	}
+	30% {
+		opacity: 1;
+		transform: translateY(-3px);
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	[data-slot="inline-sound-bars"][data-loading="true"] > rect {
+		animation: inline-sound-dot 900ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+	}
+}
+.group\/tabs-list [role="tab"][aria-selected="false"]:not(:hover) {
+	color: var(--muted-foreground);
+}
+.group\/tabs-list [role="tab"] {
+	border-color: transparent;
+	box-shadow: none;
+}
+.group\/tabs-list[data-variant="line"] [role="tab"]::after {
+	display: none;
+}
+.group\/button.text-primary {
+	color: var(--foreground);
+	--action-hover: transparent;
+}
+.group\/button.text-destructive, .group\/badge[data-variant="destructive"] {
+	color: var(--danger-ink);
+	--action-hover: color-mix(in srgb, var(--destructive) 16%, transparent);
+	--action-press: color-mix(in srgb, var(--destructive) 22%, transparent);
+}
+.group\/button.bg-destructive\/10, .group\/badge[data-variant="destructive"] {
+	background-color: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+/* Persistent permissions stay secondary to the one-time decision. */
+.group\/button:is([data-action="always"], [data-action="persist"]) {
+	color: var(--positive-ink);
+	border-color: color-mix(in srgb, var(--add) 42%, transparent);
+	--action-hover: color-mix(in srgb, var(--add) 7%, transparent);
+}
+.group\/button[aria-disabled="true"]:not(.bg-primary, .bg-secondary, .bg-background, .text-destructive) {
+	background-color: transparent;
+}
+/* A moving highlight isn't a second selection. Keep the current row's tint and the
+   selected segment's own mark, even while the pointer is on its neighbour. */
+[data-section-tinted] .group\/menu-button {
+	--action-hover: var(--sidebar-accent);
+}
+.group\/menu-button[data-active]:not([data-picked]) {
+	--action-hover: color-mix(in srgb, var(--sidebar-accent) 94%, var(--foreground));
+	background-color: var(--action-hover);
+}
+.group\/menu-button[data-picked] {
+	--action-hover: var(--select);
+}
+/* Menus open on pointer down and can take :active away from the trigger. Keep the
+   stronger wash while the pointer is there, then show the open state on its own. */
+:is(.group\/button:not(.bg-primary, .text-destructive, [data-pinned], [aria-pressed="true"], [data-action^="new-"], [data-action="add-device"], [data-create]), [data-sidebar="menu-button"], [role="combobox"][data-size])[aria-haspopup]:is([aria-expanded="true"], [data-popup-open]) {
+	background-color: var(--control-open);
+	--action-hover: var(--control-press);
+	color: var(--foreground);
+}
+:is(
+	.group\/button, .group\/toggle, [role="combobox"][data-size],
+	.group\/tabs-list [role="tab"]:not([aria-selected="true"]),
+	[data-sidebar="menu-button"], [data-sidebar="menu-action"], [data-sidebar="menu-sub-button"],
+	:is(button, a[href], [role="button"]).group\/item, button.group\/badge[data-variant="outline"]:not([data-slot="subscription-pill"]),
+	.group\/questionnaire-choice, [data-action-row], [data-slot="trace-collapsible-trigger"]
+):not(:disabled, [data-disabled], [aria-disabled="true"]) {
+	@media (hover: hover) {
+		&:hover { background-color: var(--action-hover, var(--control-hover)); }
+	}
+	&:active {
+		background-color: var(--action-press, var(--control-press));
+		transition-duration: 0s;
+	}
+}
+@media (hover: hover) {
+	.group\/attachment:has(> :is(button, a):not(:disabled, [data-disabled], [aria-disabled="true"]):hover),
+	button.group\/tile:enabled:hover > [data-slot="card"],
+	.group\/menu-button:not([data-active]):has(> [data-slot="agent-line"]:hover) {
+		background-color: var(--control-hover);
+	}
+}
+.group\/attachment:has(> :is(button, a):not(:disabled, [data-disabled], [aria-disabled="true"]):active),
+button.group\/tile:enabled:active > [data-slot="card"],
+.group\/menu-button:has(> [data-slot="agent-line"]:active) {
+	background-color: var(--control-press);
+	transition-duration: 0s;
+}
+
+/* Keyboard focus has a stronger fill than selection. Keep the usual seams
+   between joined controls and don't draw a second box inside the first. */
+:is(.group\/button, .group\/toggle, .group\/tabs-list [role="tab"], [role="combobox"][data-size]):focus-visible {
+	--tw-ring-shadow: 0 0 #0000;
+	--ring: transparent;
+	outline: none;
+	&:is(.border-input, .border-border) { --ring: var(--input); }
+}
+:is(.group\/button:not(.text-destructive), .group\/toggle, [role="combobox"][data-size]):focus-visible,
+.group\/tabs-list[data-variant] [role="tab"][aria-selected]:focus-visible,
+.group\/questionnaire-choice:has(> input:focus-visible) {
+	background-color: var(--control-press);
+	color: var(--active-ink);
+}
+.group\/button.text-destructive:focus-visible {
+	background-color: var(--action-press);
+}
+
+/* A destructive confirmation can share its action name with an approval. */
+.group\/button:not(.text-destructive):is(
+	[data-action="send"], [data-action="send-answer"], [data-action="send-now"],
+	[data-action="allow"], [data-action="bulk-allow"], [data-action="confirm"],
+	[data-slot="pairing-allow"], [data-slot="pair-confirm-yes"], [data-slot="trust-host-key"],
+	[data-action^="new-"], [data-empty-action^="new-"], [data-action="design-new"],
+	[data-action="add-device"], [data-action="install"], [data-create]
+) {
+	--action-hover: color-mix(in srgb, var(--positive-fill) 88%, var(--positive-shift));
+	--action-press: color-mix(in srgb, var(--positive-fill) 78%, var(--positive-shift));
+	background-color: var(--positive-fill);
+	color: var(--positive-on);
+	border-color: var(--positive-edge);
+	&:focus-visible { background-color: var(--action-press); }
+	& [data-slot="kbd"] {
+		background-color: transparent;
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+	}
+}
+
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="queue"] {
+	--action-hover: color-mix(in srgb, var(--warn) 88%, var(--on-warn));
+	--action-press: color-mix(in srgb, var(--warn) 78%, var(--on-warn));
+	background-color: var(--warn);
+	color: var(--on-warn);
+	border-color: transparent;
+}
+
+.group\/button:not(.text-destructive)[data-action="send"][data-send-mode="btw"] {
+	--action-hover: color-mix(in srgb, var(--merged) 88%, var(--on-merged));
+	--action-press: color-mix(in srgb, var(--merged) 78%, var(--on-merged));
+	background-color: var(--merged);
+	color: var(--on-merged);
+	border-color: transparent;
+}
+
+/* Colored sidebar collapsibles (folders, zones, agent sections): no box, border, or
    extra padding, so colored and uncolored sections stay flush on the same grid. The color tints the
    existing structure — header icon, label, tree rail (`--sidebar-border`), and a quiet wash on
    hovered/active rows (`--sidebar-accent`) — while keeping semantic running/status colors intact.
@@ -584,20 +1254,23 @@ button[data-slot="badge"][data-variant="outline"]:hover {
    `sectionTintStyle()` (src/section-colors.ts) so every pick stays readable in light and dark themes. */
 [data-section-tinted] {
 	--section-ink: var(--section-ink-light);
-	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
 	--sidebar-accent: color-mix(in srgb, var(--section-tint) 11%, var(--press));
 }
 .dark [data-section-tinted] {
 	--section-ink: var(--section-ink-dark);
-	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
 	--sidebar-accent: color-mix(in srgb, var(--section-tint) 12%, var(--press));
+}
+[data-section-tinted]:not([data-slot="pinned-zone"]) {
+	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
 }
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="project-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="group-label"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-sidebar="menu-button"] > svg,
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-sidebar="menu-button"] > [data-slot="row-slot"] > svg,
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg {
+[data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > svg,
+[data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg,
+[data-slot="pinned-zone"][data-section-tinted] :is([data-slot="pinned-label"], [data-slot="archive-label"], [data-slot="zone-label"]),
+[data-slot="pinned-zone"][data-section-tinted] > div > [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn):not([data-slot="archive-icon"]) {
 	color: var(--section-ink);
 }
 
@@ -612,8 +1285,9 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	[data-slot="context-menu-sub-content"],
 	[data-slot="select-content"] > [role="listbox"],
 	[data-slot="combobox-list"]:not([data-empty]),
-	[data-slot="command"]
+	[cmdk-root]
 ) {
+	--accent: var(--control-hover);
 	padding: 0.375rem;
 }
 :is([data-slot="select-group"], [data-slot="command-group"]) {
@@ -626,19 +1300,42 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-slot="combobox-content"] > [data-slot="input-group"] {
 	margin: 0.375rem 0.375rem 0;
 }
+/* Keep the popup still as results shrink. Budget 18rem for the list, 32px for search,
+   6px below search, 12px for the frame and 16px below the dialog. */
+.command-dialog-fit {
+	top: clamp(1rem, 100dvh - 22.125rem, 100% / 3);
+}
+.command-dialog-fit > [cmdk-root] {
+	max-height: calc(100dvh - 2rem);
+}
 [data-slot="command-input-wrapper"] {
 	padding: 0 0 0.375rem;
+	flex-shrink: 0;
+}
+[cmdk-input]::placeholder {
+	color: var(--muted-foreground);
+}
+@media (width < 48rem) {
+	[cmdk-input] {
+		@apply text-base;
+	}
 }
 :is(
-	[data-slot="dropdown-menu-item"],
+	.group\/dropdown-menu-item[role="menuitem"],
 	[data-slot="dropdown-menu-sub-trigger"],
 	[data-slot="context-menu-item"],
 	[data-slot="context-menu-sub-trigger"],
-	[data-slot="command-item"]
+	[cmdk-item]
 ) {
 	padding: 0.375rem 0.625rem;
 	gap: 0.5rem;
 	border-radius: var(--radius-md);
+}
+/* Command's dialog-only radius is important in the utilities layer. */
+@layer base {
+	[data-slot="dialog-content"] [cmdk-item] {
+		border-radius: var(--radius-md) !important;
+	}
 }
 :is(
 	[data-slot="dropdown-menu-checkbox-item"],
@@ -700,88 +1397,106 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	margin-inline: 0;
 	margin-block: 0.375rem;
 }
-:is([data-slot="command-item"][data-selected="true"], [data-slot="command-item"][aria-selected="true"]):not([data-variant="destructive"]) {
+[cmdk-item][data-selected="true"]:not([data-variant="destructive"], [data-positive], [data-warn]) {
 	background-color: var(--accent);
 	color: var(--accent-foreground);
 }
-:is([data-slot="command-item"][data-selected="true"], [data-slot="command-item"][aria-selected="true"]):not([data-variant="destructive"]) > svg {
-	color: var(--accent-foreground);
+[cmdk-item][data-selected="true"] > svg {
+	color: inherit;
 }
-[data-slot="command-item"][data-variant="destructive"],
-[data-slot="command-item"][data-variant="destructive"] > svg {
-	color: var(--destructive);
+/* Command's aria-selected follows the cursor, not the saved choice. */
+[cmdk-item][data-checked="true"]:not([data-variant="destructive"], [data-positive], [data-warn]),
+:is([data-slot="select-item"], [data-slot="combobox-item"]):is([data-selected], [aria-selected="true"]),
+:is([role="menuitemradio"], [role="menuitemcheckbox"])[aria-checked="true"] {
+	background-color: var(--active-fill);
+	color: var(--active-ink);
+	& .lucide-check { color: var(--selection-mark); }
+	&:is(:focus, [data-highlighted], [cmdk-item][data-selected="true"]) {
+		background-color: var(--control-press);
+	}
 }
-/* Keep a numbered Group-by/Sort-by checkbox legible when its parent menu item is highlighted (`focus:**:text-accent-foreground`). */
-[data-slot="dropdown-menu-item"]:focus [data-slot="order-box"][data-checked] {
-	color: var(--primary-foreground);
+:is([cmdk-item], [role="menuitem"])[data-variant="destructive"] {
+	color: var(--danger-ink);
 }
-:is(
-	[data-slot="command-item"][data-variant="destructive"][data-selected="true"],
-	[data-slot="command-item"][data-variant="destructive"][aria-selected="true"]
-) {
-	background-color: color-mix(in oklab, var(--destructive) 10%, transparent);
-	color: var(--destructive);
+:is([cmdk-item], [role="menuitem"])[data-variant="destructive"] > svg {
+	color: inherit;
 }
-.dark :is(
-	[data-slot="command-item"][data-variant="destructive"][data-selected="true"],
-	[data-slot="command-item"][data-variant="destructive"][aria-selected="true"]
-) {
-	background-color: color-mix(in oklab, var(--destructive) 20%, transparent);
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:focus)[data-variant="destructive"] {
+	background-color: color-mix(in srgb, var(--destructive) 16%, transparent);
+}
+:is([cmdk-item], [role="menuitem"])[data-positive] {
+	color: var(--positive-ink);
+}
+:is([cmdk-item], [role="menuitem"])[data-positive] > svg {
+	color: inherit;
+}
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:is(:focus, [data-highlighted]))[data-positive] {
+	background-color: color-mix(in srgb, var(--add) 16%, transparent);
+	color: var(--positive-ink);
+}
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:is(:focus, [data-highlighted]))[data-positive] :not([data-slot="dropdown-menu-shortcut"]) {
+	color: inherit;
+}
+:is([cmdk-item], [role="menuitem"])[data-warn] {
+	color: var(--warn-ink);
+}
+:is([cmdk-item], [role="menuitem"])[data-warn] > svg {
+	color: inherit;
+}
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:is(:focus, [data-highlighted]))[data-warn] {
+	background-color: color-mix(in srgb, var(--warn) 16%, transparent);
+	color: var(--warn-ink);
+}
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:is(:focus, [data-highlighted]))[data-warn] :not([data-slot="dropdown-menu-shortcut"]) {
+	color: inherit;
 }
 
 /* Recessed Pinned drop well in the sidebar: pure recessed pocket at rest; flush muted animated
-   dashed border during an eligible drag (respecting prefers-reduced-motion), and a quiet
-   monochrome mini-switch so it never competes with live status dots. Outside any layer so the
-   mini-switch overrides stock components/ui/switch.tsx utilities without modifying ui/. */
+   dashed border during an eligible drag (respecting prefers-reduced-motion). */
 [data-slot="pinned-zone"] {
 	position: relative;
 	border-radius: var(--radius-lg);
 	background-color: color-mix(in srgb, var(--foreground) 4%, var(--sunk));
-	box-shadow:
-		inset 0 1px 4px color-mix(in srgb, var(--foreground) 8%, transparent),
-		inset 0 0 0 1px var(--line-soft);
+	box-shadow: var(--inset-shadow-sm);
 	transition: background-color 150ms ease, box-shadow 150ms ease;
 }
-[data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+[data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--muted);
 }
 .dark [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, black 34%, var(--sunk));
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 4%, transparent);
+	box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.25);
 }
 /* Near-black dark sidebars (e.g. GitHub Dark #010409) cannot recess darker than `--sunk`;
-   step the well gently above `--sunk` with a subtle hairline and lift header hover above it. */
+   step the well gently above `--sunk` and lift header hover above it. */
 html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, var(--foreground) 4.5%, var(--sunk));
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 11%, var(--sunk));
+	box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.25);
 }
-html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--press);
 }
 html[data-translucent="true"] [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, var(--sunk) 55%, transparent);
 }
-html.dark[data-sunk-floor="true"][data-translucent="true"] [data-slot="pinned-zone"] {
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
-}
-html[data-translucent="true"] [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+html[data-translucent="true"] [data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--sidebar);
 }
-[data-slot="pinned-zone"][data-pin-drag] {
-	box-shadow: inset 0 1px 4px color-mix(in srgb, var(--foreground) 7%, transparent);
+[data-slot="pinned-zone"][data-section-tinted]:not([data-drop]) {
+	background-color: color-mix(in srgb, var(--section-tint) 6%, color-mix(in srgb, var(--foreground) 4%, var(--sunk)));
 }
-.dark [data-slot="pinned-zone"][data-pin-drag],
-html.dark[data-sunk-floor="true"] [data-slot="pinned-zone"][data-pin-drag] {
-	box-shadow: inset 0 1.5px 5px rgb(0 0 0 / 0.48);
+.dark [data-slot="pinned-zone"][data-section-tinted]:not([data-drop]) {
+	background-color: color-mix(in srgb, var(--section-tint) 7%, color-mix(in srgb, black 34%, var(--sunk)));
+}
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"][data-section-tinted]:not([data-drop]) {
+	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--foreground) 4.5%, var(--sunk)));
+}
+html[data-translucent="true"] [data-slot="pinned-zone"][data-section-tinted]:not([data-drop]) {
+	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--sunk) 55%, transparent));
 }
 [data-slot="pinned-zone"][data-drop] {
 	background-color: color-mix(in srgb, var(--press) 45%, var(--sunk));
+	box-shadow: inset 0 0 0 2px var(--sidebar-ring);
 }
 .dark [data-slot="pinned-zone"][data-drop] {
 	background-color: color-mix(in srgb, var(--foreground) 3.5%, var(--sunk));
@@ -790,60 +1505,491 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	background-color: color-mix(in srgb, var(--foreground) 8%, var(--sunk));
 }
 
-@keyframes pinned-dash-march {
+/* Archive zone: calm subdued gray well with a green check icon; green drop target highlight on drag-over. */
+[data-slot="pinned-zone"][data-zone-kind="archive"] [data-slot="archive-icon"] {
+	color: var(--positive-ink);
+}
+[data-slot="pinned-zone"][data-zone-kind="archive"][data-drop] {
+	background-color: color-mix(in srgb, var(--add) 14%, var(--sunk));
+	box-shadow: inset 0 0 0 2px var(--add);
+}
+
+/* Empty zones revealed during a drag match collapsed zones verbatim, softened by opacity alone until dragged over. */
+[data-slot="pinned-zone"][data-drag-reveal] {
+	opacity: 0.55;
+	transition: background-color 150ms ease, box-shadow 150ms ease, opacity 120ms ease;
+}
+[data-slot="pinned-zone"][data-drag-reveal][data-drop] {
+	opacity: 1;
+}
+@keyframes zone-drag-reveal {
 	from {
-		stroke-dashoffset: 0;
-	}
-	to {
-		stroke-dashoffset: -18;
+		opacity: 0;
 	}
 }
-[data-slot="pinned-dash"] {
-	position: absolute;
-	inset: 0.5px;
-	width: calc(100% - 1px);
-	height: calc(100% - 1px);
-	pointer-events: none;
-	overflow: visible;
-}
-[data-slot="pinned-dash"] rect {
-	fill: none;
-	stroke: var(--faint);
-	stroke-width: 1;
-	stroke-dasharray: 4 5;
-	opacity: 0.48;
-	animation: pinned-dash-march 1.8s linear infinite;
-}
-[data-slot="pinned-zone"][data-drop] [data-slot="pinned-dash"] rect {
-	stroke: var(--muted-foreground);
-	stroke-dasharray: 4.5 4.5;
-	opacity: 0.62;
-	animation-duration: 1.2s;
-}
-@media (prefers-reduced-motion: reduce) {
-	[data-slot="pinned-dash"] rect {
-		animation: none;
+@media (prefers-reduced-motion: no-preference) {
+	[data-slot="pinned-zone"][data-drag-reveal],
+	[data-section="new-zone"] {
+		animation: zone-drag-reveal 120ms ease-out;
 	}
 }
 
-[data-slot="pinned-zone"] [data-slot="switch"] {
-	height: 0.75rem;
-	width: 1.375rem;
-	padding-inline: 1px;
-	background-color: color-mix(in srgb, var(--foreground) 10%, var(--sunk));
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+/* Sticky last owner message: GPU-only `opacity` dock cross-fade driven by
+   `IntersectionObserver` in `sticky-user-turn.tsx`; `[data-sticky-docked]` fades the anchor
+   without altering `ChatScrollViewport` layout height or shifting 1-line bubbles vertically. */
+[data-last-user-anchor] {
+	transition: opacity 150ms ease-out;
 }
-[data-slot="pinned-zone"] [data-slot="switch"][data-checked] {
-	background-color: color-mix(in srgb, var(--foreground) 22%, var(--sunk));
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent);
+[data-last-user-anchor][data-sticky-docked] {
+	opacity: 0;
+	pointer-events: none;
 }
-[data-slot="pinned-zone"] [data-slot="switch-thumb"] {
-	width: 0.5rem;
-	height: 0.5rem;
+[data-slot="sticky-user-turn"] [data-slot="sticky-user-turn-control"] {
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
+}
+[data-slot="sticky-user-turn"][data-armed] [data-slot="sticky-user-turn-control"] {
+	transition:
+		opacity 150ms ease-out,
+		visibility 0s 150ms;
+}
+[data-slot="sticky-user-turn"]:is([data-docked], [data-always-visible]) [data-slot="sticky-user-turn-control"] {
+	opacity: 1;
+	visibility: visible;
+	pointer-events: auto;
+	transition-delay: 0s, 0s;
+}
+[data-slot="message-scroller"][data-pending-scroll] [data-slot="sticky-user-turn-control"] {
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
+	transition: none;
+}
+[data-sticky-scroll] {
+	height: calc(1lh + 1rem);
+}
+[data-slot="sticky-user-turn-control"]:is([data-expanded], [data-animating]) [data-sticky-scroll] {
+	height: auto;
+}
+[data-slot="sticky-user-text"][data-clamped] {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 1;
+	overflow: hidden;
+}
+[data-slot="sticky-user-turn-control"]:is([data-expanded], [data-animating]) [data-slot="sticky-user-text"][data-clamped] {
+	-webkit-line-clamp: unset;
+}
+[data-slot="sticky-user-turn-control"][data-expanded]:not([data-animating]) [data-slot="sticky-user-compact"] {
+	display: none;
+}
+[data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="sticky-user-expanded"] {
+	display: none;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-compact"] {
+	position: absolute;
+	top: 0;
+	right: 0;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-bubble"] {
+	will-change: clip-path;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-chrome"] {
+	will-change: transform;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="scroll-area-scrollbar"] {
+	opacity: 0;
+	pointer-events: none;
+}
+[data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="scroll-area-viewport"] {
+	mask-image: none;
+}
+/* ComposerDockShell 100% GPU compositor overlay with Sonner-style stacked peek: animates solely via
+   clip-path, transform (translate3d/scale/rotate), and opacity with zero layout/height animation or
+   scrollport mask-image transitions (those trigger per-frame full-transcript style recalc). */
+[data-slot="message-scroller"][data-dock-overlay] > [data-slot="message-scroller-viewport"] > [data-slot="message-scroller-content"] {
+	padding-bottom: calc(min(3rem, 100cqh - 4.75rem) + var(--dock-open-h, 0px));
+}
+[data-slot="message-scroller"][data-dock-overlay] > [data-slot="chat-scroll-button-offset"] {
+	transform: translate3d(0, calc(-1 * var(--dock-visible-h, 0px)), 0);
+	will-change: transform;
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-chrome"] {
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-chrome"] {
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-chrome"] {
+	transform: translate3d(0, max(0px, calc(var(--dock-body-h, 0px) - 38px - var(--dock-peek-h, 0px))), 0);
+}
+/* Soft GPU-translated scrim behind the chrome & top peek edges (z-0): extends seamlessly behind
+   rounded corners and scaled-in stack peeks, then fades smoothly back to transparent so neither
+   the stack edges nor the frosted glass body ever show a hard horizontal cutoff line. */
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-scrim"] {
+	top: -1rem;
+	height: 3.5rem;
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+	background: linear-gradient(
+		to bottom,
+		transparent 0%,
+		color-mix(in oklab, var(--background) 84%, transparent) 55%,
+		color-mix(in oklab, var(--background) 84%, transparent) 82%,
+		transparent 100%
+	);
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-scrim"] {
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-scrim"] {
+	transform: translate3d(0, max(0px, calc(var(--dock-body-h, 0px) - 38px - var(--dock-peek-h, 0px))), 0);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-label-wrap"] {
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-label-wrap"] {
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-label-wrap"] {
+	transform: translate3d(var(--dock-peek-inset, 0px), 0, 0);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-toggle-wrap"] {
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-toggle-wrap"] {
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-toggle-wrap"] {
+	transform: translate3d(calc(-1 * var(--dock-peek-inset, 0px)), 0, 0);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-toggle-icon"] {
+	transform: rotate(0deg);
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-toggle-icon"] {
+	transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-toggle-icon"] {
+	transform: rotate(180deg);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-peek"] {
+	transform: translate3d(0, 0, 0) scale(0.98);
+	transform-origin: bottom center;
+	opacity: 0;
+	will-change: transform, opacity;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-peek"] {
+	transition:
+		transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-peek"][data-peek-index="1"] {
+	transform: translate3d(0, -6px, 0) scale(0.96);
+	opacity: 0.78;
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-peek"][data-peek-index="2"] {
+	transform: translate3d(0, -11px, 0) scale(0.92);
+	opacity: 0.42;
+}
+/* Match the Composer's border-radius and frosted translucency across every card hosted in the dock.
+   Keep backdrop-filter on composer-dock-body itself (not its child card) because clip-path creates a
+   Backdrop Root that would otherwise isolate a child's blur from the scrolled transcript behind it. */
+[data-slot="composer-dock-body"] > * {
+	border-radius: var(--radius-lg);
+}
+@supports (backdrop-filter: blur(1px)) {
+	[data-slot="composer-dock-body"] {
+		backdrop-filter: blur(12px) saturate(140%);
+		-webkit-backdrop-filter: blur(12px) saturate(140%);
+	}
+	[data-slot="composer-dock-body"] > * {
+		background-color: color-mix(in oklab, var(--card) 82%, transparent);
+	}
+	.dark [data-slot="composer-dock-body"] > * {
+		background-color: color-mix(in oklab, var(--card) 76%, transparent);
+	}
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-body"] {
+	clip-path: inset(0px 0px 0px 0px round var(--radius-lg));
+	transform: translate3d(0, 0, 0) scale(1);
+	transform-origin: bottom center;
+	opacity: 1;
+	will-change: transform, opacity, clip-path;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-body"] {
+	transition:
+		clip-path 260ms cubic-bezier(0.22, 1, 0.36, 1),
+		transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 180ms ease;
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-body"] {
+	clip-path: inset(calc(100% - 38px) 0px 0px 0px round var(--radius-lg));
+	transform: translate3d(0, 0, 0) scale(0.99);
+	opacity: 0;
+	pointer-events: none;
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-dense"] {
+	opacity: 0;
+	transform: translate3d(0, 6px, 0) scale(0.99);
+	transform-origin: bottom center;
+	will-change: transform, opacity;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"] {
+	transition:
+		opacity 160ms ease,
+		transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-dense"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0) scale(1);
+}
+[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"] {
+	transition:
+		opacity 220ms cubic-bezier(0.22, 1, 0.36, 1) 40ms,
+		transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Sidebar, favorites icon rail, and Attention drawer open/close transitions.
+   Outer sidebar/drawer shells animate width cleanly (disabled during live drag resize via `[data-resizing]`);
+   the favorites rail itself runs purely on the GPU compositor (`translate3d`, `scale3d`, `opacity`) without
+   per-frame `width` or `padding-left` layout reflow. */
+[data-slot="sidebar-shell"],
+[data-slot="favorites-rail-shell"]:not([data-rail-composited]):not([data-rail-mobile-sheet]),
+[data-slot="attention-drawer-shell"] {
+	transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="sidebar-list-shell"] {
+	will-change: transform;
+	transform: translate3d(0, 0, 0);
+	transition:
+		width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="sidebar-list-shell"][data-rail-offset] {
+	transform: translate3d(52px, 0, 0);
+}
+[data-slot="favorites-rail-shell"][data-rail-composited] {
+	width: 52px;
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transition:
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="favorites-rail-shell"][data-rail-composited][data-state="closed"] {
+	opacity: 0;
+	pointer-events: none;
+	transform: translate3d(-100%, 0, 0);
+}
+[data-slot="favorites-rail-shell"][data-rail-composited][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+/* Mobile sidebar Sheet keeps a constant width (52px favorites rail + list, clamped so a tappable
+   backdrop strip remains on narrow phones) and slides via GPU `translate3d(-52px, 0, 0) <-> (0, 0, 0)`
+   so toggling the rail never animates `width` or reflows the conversation list. The outer popup is
+   visually transparent so the left 52px rail column and right 284px drawer surface can animate
+   independently: when the rail is already open (`3 <-> 2`), the rail stays completely stationary at
+   `x = 0` while only the right drawer glides out from behind its edge (`clip-path`). */
+[data-slot="sidebar"][data-mobile="true"] {
+	width: min(21rem, calc(100vw - 3rem));
+	background: transparent;
+	border-right: 0;
+	box-shadow: none;
+	overflow: visible;
+	transform: translate3d(-52px, 0, 0);
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transition:
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		translate 200ms ease-in-out,
+		opacity 200ms ease-in-out;
+}
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"]) {
+	transform: translate3d(0, 0, 0);
+}
+/* When opening or dismissing the Sheet while the favorites rail stays open (`3 -> 2` / `2 -> 3`),
+   keep the outer popup (and its left 52px rail + toggle) pinned at `x = 0` with an imperceptible
+   opacity transition (`0.999 <-> 1`) so Base UI waits the full 200ms while only the right drawer
+   slides in/out behind the rail — preventing any duplicated rail sliding over the standalone rail. */
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-starting-style],
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-ending-style] {
 	translate: 0 0;
-	background-color: var(--faint);
+	opacity: 0.999;
 }
-[data-slot="pinned-zone"] [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
-	translate: 0.625rem 0;
-	background-color: var(--foreground);
+[data-slot="mobile-sidebar-drawer-clip"] {
+	clip-path: polygon(-14px 0, calc(100% + 32px) 0, calc(100% + 32px) 100%, 0 100%, 0 48px, -14px 48px);
+}
+[data-slot="mobile-sidebar-drawer"] {
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transform: translate3d(0, 0, 0);
+	opacity: 1;
+	transition:
+		transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-starting-style] [data-slot="mobile-sidebar-drawer"],
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-ending-style] [data-slot="mobile-sidebar-drawer"] {
+	transform: translate3d(-100%, 0, 0);
+	opacity: 0;
+}
+/* Counter-translate the mobile header toggle by +52px while the Sheet sits at -52px so the cycle
+   button stays pinned to the exact same screen coordinate on every frame. */
+[data-slot="mobile-sidebar-lead"] {
+	will-change: transform;
+	transform: translate3d(52px, 0, 0);
+	transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="mobile-sidebar-lead"][data-rail-state="open"] {
+	transform: translate3d(0, 0, 0);
+}
+[data-slot="sidebar-shell"][data-resizing],
+[data-slot="sidebar-list-shell"][data-resizing] {
+	transition: none;
+}
+[data-slot="group-bar"][data-lead-animated],
+[data-slot="title-bar"][data-lead-animated] {
+	transition: margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="group-bar"][data-resizing],
+[data-slot="title-bar"][data-resizing] {
+	transition: none;
+}
+[data-slot="lead-cluster"] {
+	display: grid;
+	grid-template-columns: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 80ms ease;
+}
+[data-slot="lead-cluster"][data-state="open"] {
+	grid-template-columns: 1fr;
+	opacity: 1;
+	transition:
+		grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 120ms ease 90ms;
+}
+[data-slot="lead-cluster"][data-resizing] {
+	transition: none;
+}
+[data-slot="lead-cluster"] > div {
+	min-width: 0;
+	overflow: hidden;
+}
+[data-slot="favorites-rail-inner"],
+[data-slot="sidebar-list-inner"],
+[data-slot="attention-drawer-inner"] {
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transition:
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="favorites-rail-inner"][data-state="closed"] {
+	opacity: 0;
+	transform: translate3d(-12px, 0, 0);
+}
+[data-slot="favorites-rail-inner"][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+/* Composited rail shells already translate the full 52px strip straight on the GPU;
+   keep the inner rail unscaled and untransformed so avatars stay crisp and never squish. */
+[data-slot="favorites-rail-shell"][data-rail-composited] > [data-slot="favorites-rail-inner"],
+[data-slot="favorites-rail-shell"][data-rail-mobile-sheet] > [data-slot="favorites-rail-inner"] {
+	transform: none;
+}
+[data-slot="favorites-rail-shell"][data-rail-composited] > [data-slot="favorites-rail-inner"][data-state="closed"] {
+	opacity: 1;
+}
+[data-slot="sidebar-list-inner"][data-state="closed"] {
+	opacity: 0;
+	transform: translate3d(-16px, 0, 0);
+}
+[data-slot="sidebar-list-inner"][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+[data-slot="sidebar-header-content"] {
+	transition: opacity 80ms ease;
+}
+[data-slot="sidebar-header-content"][data-state="closed"] {
+	opacity: 0;
+}
+[data-slot="sidebar-header-content"][data-state="open"] {
+	opacity: 1;
+	transition: opacity 120ms ease 90ms;
+}
+[data-slot="attention-drawer-shell"][data-state="closed"] {
+	width: 0px;
+}
+[data-slot="attention-drawer-shell"][data-state="open"] {
+	width: min(28rem, 44vw);
+}
+[data-slot="attention-drawer-inner"][data-state="closed"] {
+	opacity: 0;
+	transform: translate3d(16px, 0, 0);
+}
+[data-slot="attention-drawer-inner"][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	[data-last-user-anchor],
+	[data-slot="sticky-user-turn-control"],
+	[data-slot="message-scroller"][data-dock-overlay] > [data-slot="chat-scroll-button-offset"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-chrome"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-scrim"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-label-wrap"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-toggle-wrap"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-toggle-icon"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-peek"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-body"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"],
+	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"],
+	[data-slot="sidebar-shell"],
+	[data-slot="sidebar"][data-mobile="true"],
+	[data-slot="mobile-sidebar-lead"],
+	[data-slot="mobile-sidebar-drawer"],
+	[data-slot="favorites-rail-shell"],
+	[data-slot="sidebar-list-shell"],
+	[data-slot="favorites-rail-inner"],
+	[data-slot="sidebar-list-inner"],
+	[data-slot="sidebar-header-content"],
+	[data-slot="attention-drawer-shell"],
+	[data-slot="attention-drawer-inner"],
+	[data-slot="group-bar"][data-lead-animated],
+	[data-slot="title-bar"][data-lead-animated],
+	[data-slot="lead-cluster"] {
+		transition: none;
+	}
+	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],
+	[data-slot="spinner"], [data-slot="toast-icon"] .animate-spin,
+	[data-base-ui-portal] .data-open\:animate-in {
+		animation: none;
+	}
+	/* Queued stays solid. A working badge keeps its silhouette without pulsing. */
+	[data-slot="avatar-badge"][data-standing="working"] {
+		background-color: var(--bg);
+		border: 2px solid var(--muted-foreground);
+	}
+	[data-slot="skeleton"], [data-slot$="-skeleton"] {
+		animation: skeleton-wait 300ms steps(1, end) both;
+	}
+	[data-slot="toast"], [data-slot="toast-content"],
+	[data-slot="sheet-overlay"], [data-slot="sheet-content"],
+	[data-slot="message-scroller-button"], [data-slot="scroll-area-scrollbar"],
+	[data-slot="switch-thumb"], [data-slot="progress-indicator"],
+	[data-base-ui-portal] .data-open\:animate-in, [data-base-ui-portal] [data-glide],
+	[aria-expanded] > .transition-transform {
+		transition: none;
+	}
 }

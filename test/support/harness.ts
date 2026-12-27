@@ -127,7 +127,9 @@ const write = (file: string, content: string) => {
 };
 
 export async function harness(spec: { pine?: Record<string, unknown>; agents: Record<string, AgentSpec>; files?: Record<string, string>; model?: Record<string, unknown>; /** More models of the scripted server, beside "m". */ models?: Array<Record<string, unknown>>; mock?: any; mockOptions?: Record<string, unknown>; start?: boolean; /** Read the system's own log for what a sandbox refused (macOS). Off unless a test is about exactly that: see `begin`. */ systemLog?: boolean; /** Let pine ask at a start what this computer gives rise to (src/notices.ts). Off unless a test is about exactly that. */ notices?: boolean; /** Seed bundled MCP servers from examples/home/pine.json on start. Off unless a test is about exactly that. */ seedMcp?: boolean }): Promise<Harness> {
+	await using startup = new AsyncDisposableStack();
 	const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-test-")));
+	startup.defer(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 	const mock =
 		spec.mock ??
 		(await startMock({
@@ -138,6 +140,7 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 			},
 			...(spec.mockOptions ?? {}),
 		}));
+	if (spec.mock == null) startup.defer(() => mock.close());
 	write(
 		path.join(home, "models.json"),
 		JSON.stringify({ providers: { mock: { name: "Mock", baseUrl: mock.baseUrl, api: "openai-completions", apiKey: mock.apiKey ?? "sk-mock", models: [{ id: "m", name: "Mock", contextWindow: 128000, maxTokens: 4096, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...(spec.model ?? {}) }, ...(spec.models ?? []).map((m) => ({ name: String(m.id), contextWindow: 128000, maxTokens: 4096, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...m }))] } } }),
@@ -148,13 +151,15 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 	// run in auto mode, as an agent's would whose mode nobody chose. They are the tests' own (echo,
 	// sleep, a small server), and nothing from outside.
 	const mode = process.platform === "win32" && !sandboxAvailable() ? "auto" : "safe";
-	// And no agent introduces itself (src/hatch.ts): its note would change what the mock echoes.
-	// test/hatch.test.ts turns it on.
-	const defaults = { model: "mock/m", mode, introduce: false, thinking: "off", ...((spec.pine?.defaults as Record<string, unknown> | undefined) ?? {}) };
+	// And no agent introduces itself (src/hatch.ts) or auto-titles: their notes would change what the mock echoes.
+	// test/hatch.test.ts turns introduce on.
+	const defaults = { model: "mock/m", mode, introduce: false, chatTitles: false, thinking: "off", ...((spec.pine?.defaults as Record<string, unknown> | undefined) ?? {}) };
 	// For the question pine asks itself when a call needs something outside the sandbox: a
 	// test that is not about it gets the plain refusal, which is what it is about (test/access.test.ts asks for it).
 	const security = { askAccess: false, ...((spec.pine?.security as Record<string, unknown> | undefined) ?? {}) };
-	write(path.join(home, "pine.json"), JSON.stringify({ http: false, logLevel: "debug", ...(spec.pine ?? {}), defaults, security }, null, 2));
+	// Tests run offline and isolated: keep peer networking/Bonjour off unless a test turns it on.
+	const peers = { enabled: false, visible: false, ...((spec.pine?.peers as Record<string, unknown> | undefined) ?? {}) };
+	write(path.join(home, "pine.json"), JSON.stringify({ http: false, logLevel: "debug", ...(spec.pine ?? {}), defaults, security, peers }, null, 2));
 	for (const [rel, content] of Object.entries(spec.files ?? {})) write(path.join(home, rel), content);
 	for (const [id, a] of Object.entries(spec.agents)) {
 		const dir = path.join(home, "agents", id);
@@ -217,13 +222,13 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 		},
 		close: async () => {
 			open.delete(h);
-			await h.pine?.stop();
-			if (!spec.mock) await mock.close();
-			fs.rmSync(home, { recursive: true, force: true });
+			await cleanup.disposeAsync();
 		},
 	};
-	open.add(h);
+	startup.defer(() => h.pine?.stop());
 	if (spec.start !== false) h.pine = await begin();
+	const cleanup = startup.move();
+	open.add(h);
 	return h;
 }
 

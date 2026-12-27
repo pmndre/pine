@@ -1,28 +1,33 @@
 import { cn } from "cn";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import {
 	ChevronDownIcon,
 	ChevronRightIcon,
 	ChevronUpIcon,
 	KeyRoundIcon,
+	MessageCircleQuestionIcon,
 	TriangleAlertIcon,
 } from "lucide-react";
+import { ComposerDockShell } from "@/components/composer-dock-shell";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import {
 	COMPOSER_QUESTION_CARD_SCROLL,
+	DockedCardScroll,
 	FoldedQuestionBar,
 	QuestionCard,
 	QuestionsCard,
+	useHostedCard,
 } from "@/components/question-card";
 import { ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { Approval, AskedQuestion } from "./api.ts";
-import { ApprovalInlineContent, type ApprovalDecisionHandler, keyboardFree } from "./ApprovalDialog.tsx";
+import { type Approval, type AskedQuestion, media } from "./api.ts";
+import { APPROVAL_HOSTED, ApprovalInlineContent, type ApprovalDecisionHandler, keyboardFree } from "./ApprovalDialog.tsx";
 import { approvalHeadline, resolveApprovalDetails } from "./approval-view.ts";
 import { type ComposerDockItem, type Tab, store, useModel } from "./model.ts";
 import { questionAnswerSummary, questionNumbers } from "./questions.ts";
@@ -32,7 +37,7 @@ import { oneLine, plural } from "./text.ts";
 const MAX_VISIBLE_ROWS = 3;
 
 /** Scroll cap for an expanded choice or questionnaire inside a multi-item Accordion Rail row. */
-const RAIL_QUESTION_SCROLL = "flex max-h-[min(22rem,36dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+const RAIL_QUESTION_SCROLL = "flex max-h-[min(18rem,30dvh)] min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y";
 
 /** The fold chevron button in the top-right corner of a single docked card. */
 export function FoldButton({ label, onClick }: { label: string; onClick: () => void }) {
@@ -64,6 +69,16 @@ function approvalRowLabel(req: Approval): string {
 		return `Secret needed: ${names}`;
 	}
 	return oneLine(approvalHeadline(req));
+}
+
+function ApprovalMarks({ req }: { req: Approval }) {
+	return (
+		<>
+			<Badge variant="secondary" className="h-auto min-h-5 max-w-full py-0 whitespace-normal wrap-anywhere">{req.tool}</Badge>
+			{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+			{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
+		</>
+	);
 }
 
 /** Short muted preview shown on a collapsed rail row when the row is not expanded. */
@@ -119,9 +134,11 @@ export interface RailEntry {
 	questions?: {
 		task: number;
 		agent: string;
+		session?: string;
 		asked: AskedQuestion[];
 		numbers: number[];
 		outside?: boolean;
+		resolveMedia?: (path: string) => string | undefined;
 		draft?: { picked: number[][]; typed: (string | undefined)[]; item: number; focusCard?: boolean; nonce: number };
 	};
 }
@@ -132,6 +149,7 @@ export function ComposerRailView({
 	folded,
 	showAll,
 	isActive = true,
+	hideFold = false,
 	onToggleRow,
 	onFold,
 	onShowAll,
@@ -145,6 +163,8 @@ export function ComposerRailView({
 	folded: boolean;
 	showAll: boolean;
 	isActive?: boolean;
+	/** Hide per-card internal fold buttons when an outer `ComposerDockShell` provides the external toggle. */
+	hideFold?: boolean;
 	onToggleRow: (id: string) => void;
 	onFold: (fold: boolean) => void;
 	onShowAll: (showAll: boolean) => void;
@@ -153,6 +173,20 @@ export function ComposerRailView({
 	onDraftChange?: (task: number, picked: number[][], typed: (string | undefined)[], step: number) => void;
 	onSendQuestions?: (text: string) => void;
 }) {
+	const list = useRef<HTMLDivElement>(null);
+	const hasBlockingApproval = items.some((i) => i.kind === "approval" || i.kind === "token");
+	useHostedCard(hasBlockingApproval && (folded || (items.length > 1 && !expandedId)) ? APPROVAL_HOSTED : undefined);
+	// Reveal a newly expanded request without moving the transcript or taking focus from its fields.
+	useLayoutEffect(() => {
+		const rail = list.current?.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
+		const row = list.current?.querySelector("[data-rail-item][data-open]");
+		if (!rail || !row) return;
+		const bounds = rail.getBoundingClientRect();
+		const { top, bottom } = row.getBoundingClientRect();
+		if (top < bounds.top) rail.scrollTop += top - bounds.top;
+		else if (bottom > bounds.bottom) rail.scrollTop += Math.min(top - bounds.top, bottom - bounds.bottom);
+	}, [expandedId, folded, items.length, showAll]);
+
 	if (!items.length) return null;
 
 	// ---- 1. Folded into a single compact summary bar ------------------------------------------------
@@ -194,7 +228,7 @@ export function ComposerRailView({
 				size="xs"
 				data-slot="composer-rail-folded"
 				aria-expanded={false}
-				className="flex-nowrap cursor-pointer bg-card text-left hover:bg-muted/50"
+				className="shrink-0 flex-nowrap cursor-pointer bg-card text-left"
 				render={<button type="button" onClick={() => onFold(false)} />}
 			>
 				<ItemMedia variant="icon" className={isToken ? "text-destructive" : "text-warn"}>
@@ -207,9 +241,7 @@ export function ComposerRailView({
 								{items.length}
 							</Badge>
 						) : first.req ? (
-							<Badge variant="secondary" className="shrink-0">
-								{first.req.tool}
-							</Badge>
+							<Badge variant="secondary" className="max-w-1/2"><span className="truncate">{first.req.tool}</span></Badge>
 						) : null}
 						<span className="min-w-0 truncate">{title}</span>
 					</ItemTitle>
@@ -230,36 +262,35 @@ export function ComposerRailView({
 			const q = only.questions;
 			const start = q.draft && q.draft.item >= 0 && q.draft.item < q.asked.length ? q.draft.item : 0;
 			return (
-				<Card size="sm" data-slot="composer-question" className="min-h-0">
-					<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
-						<ScrollContent>
-							<CardContent>
-								<QuestionsCard
-									key={`${q.task}:${q.draft?.nonce ?? 0}`}
-									questions={q.asked}
-									numbers={q.numbers}
-									from={`${q.agent} asks`}
-									outside={q.outside}
-									autoFocus={
-										isActive &&
-										(q.draft?.focusCard !== undefined ? q.draft.focusCard : keyboardFree()) &&
-										Boolean(q.asked[start]?.options?.length || q.asked.length > 1)
-									}
-									initialPicked={q.draft?.picked}
-									initialTyped={q.draft?.typed}
-									initialItem={q.draft?.item}
-									fold={
-										<FoldButton
-											label={`Hide ${q.agent}'s ${q.asked.length > 1 ? "questions" : "question"}`}
-											onClick={() => onFold(true)}
-										/>
-									}
-									onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
-									onSend={(text) => onSendQuestions?.(text)}
-								/>
-							</CardContent>
-						</ScrollContent>
-					</ScrollArea>
+				<Card size="sm" data-slot="composer-question" className="min-h-0 shrink gap-0 py-0">
+					<DockedCardScroll.Provider value={COMPOSER_QUESTION_CARD_SCROLL}>
+						<QuestionsCard
+							key={`${q.task}:${q.draft?.nonce ?? 0}`}
+							questions={q.asked}
+							numbers={q.numbers}
+							from={`${q.agent} asks`}
+							outside={q.outside}
+							autoFocus={
+								isActive &&
+								(q.draft?.focusCard !== undefined ? q.draft.focusCard : keyboardFree()) &&
+								Boolean(q.asked[start]?.options?.length || q.asked.length > 1)
+							}
+							initialPicked={q.draft?.picked}
+							initialTyped={q.draft?.typed}
+							initialItem={q.draft?.item}
+							resolveMedia={q.resolveMedia ?? ((file) => media.workspace(q.agent, file, q.session))}
+							fold={
+								hideFold ? undefined : (
+									<FoldButton
+										label={`Hide ${q.agent}'s ${q.asked.length > 1 ? "questions" : "question"}`}
+										onClick={() => onFold(true)}
+									/>
+								)
+							}
+							onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
+							onSend={(text) => onSendQuestions?.(text)}
+						/>
+					</DockedCardScroll.Provider>
 				</Card>
 			);
 		}
@@ -267,23 +298,19 @@ export function ComposerRailView({
 			const req = only.req;
 			const options = (req.choices ?? []).map((label) => ({ label }));
 			return (
-				<Card size="sm" data-slot="composer-question" className="min-h-0">
-					<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
-						<ScrollContent>
-							<CardContent>
-								<QuestionCard
-									key={req.id}
-									question={req.summary}
-									from={`${req.agent} asks`}
-									options={options}
-									autoFocus={isActive && keyboardFree() && options.length > 0}
-									fold={<FoldButton label={`Hide ${req.agent}'s question`} onClick={() => onFold(true)} />}
-									onAnswer={(picked) => onAnswerChoice?.(req, picked)}
-									onNoAnswer={() => onDecide?.(req.id, false)}
-								/>
-							</CardContent>
-						</ScrollContent>
-					</ScrollArea>
+				<Card size="sm" data-slot="composer-question" className="min-h-0 shrink gap-0 py-0">
+					<DockedCardScroll.Provider value={COMPOSER_QUESTION_CARD_SCROLL}>
+						<QuestionCard
+							key={req.id}
+							question={req.summary}
+							from={`${req.agent} asks`}
+							options={options}
+							autoFocus={isActive && keyboardFree() && options.length > 0}
+							fold={hideFold ? undefined : <FoldButton label={`Hide ${req.agent}'s question`} onClick={() => onFold(true)} />}
+							onAnswer={(picked) => onAnswerChoice?.(req, picked)}
+							onNoAnswer={() => onDecide?.(req.id, false)}
+						/>
+					</DockedCardScroll.Provider>
 				</Card>
 			);
 		}
@@ -291,33 +318,25 @@ export function ComposerRailView({
 			const req = only.req;
 			const isToken = only.kind === "token";
 			return (
-				<Card size="sm" data-slot="composer-approval" data-tool={req.tool} className="min-h-0 gap-0 overflow-hidden py-0 select-text">
-					<div className="flex items-center gap-2 px-3 py-2">
+				<Card size="sm" data-slot="composer-approval" data-tool={req.tool} className="min-h-0 shrink gap-0 py-0 select-text">
+					<div className="flex shrink-0 items-center gap-2 px-3 py-2">
 						{isToken ? (
 							<KeyRoundIcon className="size-3.5 shrink-0 text-destructive" />
 						) : (
 							<TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />
 						)}
-						<span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-							{approvalRowLabel(req)}
-						</span>
-						<Badge variant="secondary" className="shrink-0">
-							{req.tool}
-						</Badge>
-						{req.critical ? (
-							<Badge variant="destructive" className="shrink-0" data-mark="critical">
-								critical
-							</Badge>
-						) : null}
-						{req.tainted ? (
-							<Badge variant="destructive" className="shrink-0" data-mark="tainted">
-								after outside content
-							</Badge>
-						) : null}
-						<FoldButton label={isToken ? "Hide secret input" : "Hide approval"} onClick={() => onFold(true)} />
+						<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+							<span className="min-w-0 flex-[1_1_10rem] truncate text-xs font-medium text-foreground">
+								{approvalRowLabel(req)}
+							</span>
+							<ApprovalMarks req={req} />
+						</div>
+						{hideFold ? null : (
+							<FoldButton label={isToken ? "Hide secret input" : "Hide approval"} onClick={() => onFold(true)} />
+						)}
 					</div>
-					<Separator />
-					<ApprovalInlineContent key={req.id} req={req} shortcuts={isActive} onDecide={onDecide} />
+					<Separator className="shrink-0" />
+					<ApprovalInlineContent key={req.id} req={req} autoFocus={isActive} onDecide={onDecide} />
 				</Card>
 			);
 		}
@@ -333,8 +352,8 @@ export function ComposerRailView({
 	const hiddenCount = items.length - visible.length;
 
 	return (
-		<Card size="sm" data-slot="composer-rail" className="min-h-0 gap-0 overflow-hidden py-0 select-text">
-			<div className="flex items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5">
+		<Card size="sm" data-slot="composer-rail" className="max-h-[clamp(10rem,100dvh-16rem,36rem)] min-h-0 shrink gap-0 py-0 select-text">
+			<div className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5">
 				<div className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
 					<TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />
 					<span className="truncate">Needs your input</span>
@@ -342,14 +361,16 @@ export function ComposerRailView({
 						{items.length}
 					</Badge>
 				</div>
-				<Button variant="ghost" size="xs" data-action="hide-all" onClick={() => onFold(true)}>
-					Hide all
-					<ChevronDownIcon data-icon="inline-end" />
-				</Button>
+				{hideFold ? null : (
+					<Button variant="ghost" size="xs" data-action="hide-all" onClick={() => onFold(true)}>
+						Hide all
+						<ChevronDownIcon data-icon="inline-end" />
+					</Button>
+				)}
 			</div>
 
-			<div role="list" className="flex flex-col divide-y">
-				{visible.map((entry) => {
+			<ScrollArea className="flex min-h-0 flex-1 flex-col">
+				<ScrollContent ref={list} role="list" className="divide-y">{visible.map((entry) => {
 					const isOpen = expandedId === entry.id;
 					const isQ = entry.kind === "questions" && entry.questions;
 					const isChoice = entry.kind === "choice" && entry.req;
@@ -386,56 +407,34 @@ export function ComposerRailView({
 								type="button"
 								aria-expanded={isOpen}
 								onClick={() => onToggleRow(entry.id)}
+								data-action-row
 								className={cn(
-									"flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/50",
-									isOpen && "bg-muted/30 font-medium",
+									"flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors",
+									isOpen && "bg-active-fill font-medium",
 								)}
 							>
 								<KindDot kind={entry.kind} />
-								<span className={cn("truncate text-foreground", isOpen ? "min-w-0 flex-1" : "max-w-[48%] shrink-0")}>
-									{label}
-								</span>
-								{isQ && q ? (
-									qDrafted > 0 ? (
-										<Badge variant="secondary" className="shrink-0 tabular-nums">
-											{qDrafted}/{q.asked.length} drafted
-										</Badge>
-									) : (
-										<Badge variant="secondary" className="shrink-0 tabular-nums">
-											{q.asked.length === 1 ? q.asked[0]?.header || "1 question" : `${q.asked.length} questions`}
-										</Badge>
-									)
-								) : isChoice ? (
-									<Badge variant="secondary" className="shrink-0">
-										choice
-									</Badge>
-								) : req ? (
-									<>
-										<Badge variant="secondary" className="shrink-0">
-											{req.tool}
-										</Badge>
-										{req.critical ? (
-											<Badge variant="destructive" className="shrink-0" data-mark="critical">
-												critical
-											</Badge>
-										) : null}
-										{req.tainted ? (
-											<Badge variant="destructive" className="shrink-0" data-mark="tainted">
-												after outside content
-											</Badge>
-										) : null}
-									</>
-								) : null}
-								{!isOpen && preview ? (
-									<span
-										className={cn(
-											"min-w-0 flex-1 truncate text-muted-foreground",
-											entry.kind === "approval" && "font-mono text-[11px]",
-										)}
-									>
-										{preview}
+								<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+									<span className={cn("min-w-0 truncate text-foreground", isOpen ? "flex-[1_1_8rem]" : "max-w-1/2")}>
+										{label}
 									</span>
-								) : null}
+									{isQ && q ? (
+										<Badge variant="secondary" className="max-w-full tabular-nums">
+											<span className="truncate">
+												{qDrafted > 0 ? `${qDrafted}/${q.asked.length} drafted` : q.asked.length === 1 ? q.asked[0]?.header || "1 question" : `${q.asked.length} questions`}
+											</span>
+										</Badge>
+									) : isChoice ? (
+										<Badge variant="secondary">choice</Badge>
+									) : req ? <ApprovalMarks req={req} /> : null}
+									{!isOpen && preview ? (
+										<span className="@container/preview min-w-0 flex-1">
+											<span className={cn("block truncate text-muted-foreground @max-[4rem]/preview:hidden", entry.kind === "approval" && "font-mono text-[11px]")}>
+												{preview}
+											</span>
+										</span>
+									) : null}
+								</span>
 								{isOpen ? (
 									<ChevronDownIcon className="ms-auto size-3.5 shrink-0 text-muted-foreground" />
 								) : (
@@ -447,61 +446,56 @@ export function ComposerRailView({
 								<>
 									<Separator />
 									{isQ && q ? (
-										<ScrollArea className={RAIL_QUESTION_SCROLL}>
-											<ScrollContent>
-												<CardContent className="py-3">
-													<QuestionsCard
-														key={`${q.task}:${q.draft?.nonce ?? 0}`}
-														questions={q.asked}
-														numbers={q.numbers}
-														from={`${q.agent} asks`}
-														outside={q.outside}
-														autoFocus={
-															isActive &&
-															(q.draft?.focusCard !== undefined ? q.draft.focusCard : keyboardFree()) &&
-															Boolean(q.asked[q.draft?.item ?? 0]?.options?.length || q.asked.length > 1)
-														}
-														initialPicked={q.draft?.picked}
-														initialTyped={q.draft?.typed}
-														initialItem={q.draft?.item}
-														onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
-														onSend={(text) => onSendQuestions?.(text)}
-													/>
-												</CardContent>
-											</ScrollContent>
-										</ScrollArea>
+										<DockedCardScroll.Provider value={RAIL_QUESTION_SCROLL}>
+											<QuestionsCard
+												key={`${q.task}:${q.draft?.nonce ?? 0}`}
+												questions={q.asked}
+												numbers={q.numbers}
+												from={`${q.agent} asks`}
+												outside={q.outside}
+												autoFocus={
+													isActive &&
+													(q.draft?.focusCard !== undefined ? q.draft.focusCard : keyboardFree()) &&
+													Boolean(q.asked[q.draft?.item ?? 0]?.options?.length || q.asked.length > 1)
+												}
+												initialPicked={q.draft?.picked}
+												initialTyped={q.draft?.typed}
+												initialItem={q.draft?.item}
+												resolveMedia={q.resolveMedia ?? ((file) => media.workspace(q.agent, file, q.session))}
+												onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
+												onSend={(text) => onSendQuestions?.(text)}
+											/>
+										</DockedCardScroll.Provider>
 									) : isChoice && req ? (
-										<ScrollArea className={RAIL_QUESTION_SCROLL}>
-											<ScrollContent>
-												<CardContent className="py-3">
-													<QuestionCard
-														key={req.id}
-														question={req.summary}
-														from={`${req.agent} asks`}
-														options={(req.choices ?? []).map((l) => ({ label: l }))}
-														autoFocus={isActive && keyboardFree() && Boolean(req.choices?.length)}
-														onAnswer={(picked) => onAnswerChoice?.(req, picked)}
-														onNoAnswer={() => onDecide?.(req.id, false)}
-													/>
-												</CardContent>
-											</ScrollContent>
-										</ScrollArea>
+										<DockedCardScroll.Provider value={RAIL_QUESTION_SCROLL}>
+											<QuestionCard
+												key={req.id}
+												question={req.summary}
+												from={`${req.agent} asks`}
+												options={(req.choices ?? []).map((l) => ({ label: l }))}
+												autoFocus={isActive && keyboardFree() && Boolean(req.choices?.length)}
+												onAnswer={(picked) => onAnswerChoice?.(req, picked)}
+												onNoAnswer={() => onDecide?.(req.id, false)}
+											/>
+										</DockedCardScroll.Provider>
 									) : req ? (
-										<ApprovalInlineContent key={req.id} req={req} shortcuts={isActive} onDecide={onDecide} />
+										<ApprovalInlineContent key={req.id} req={req} autoFocus={isActive} onDecide={onDecide} />
 									) : null}
 								</>
 							) : null}
 						</div>
 					);
-				})}
-			</div>
+				})}</ScrollContent>
+			</ScrollArea>
 
 			{items.length > MAX_VISIBLE_ROWS ? (
 				<button
 					type="button"
 					data-action="toggle-overflow"
+					data-action-row
+					aria-expanded={showAll}
 					onClick={() => onShowAll(!showAll)}
-					className="flex w-full items-center justify-between border-t bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+					className="flex w-full shrink-0 items-center justify-between border-t bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
 				>
 					<span>
 						{hiddenCount > 0
@@ -515,14 +509,103 @@ export function ComposerRailView({
 	);
 }
 
+/** Builds the quiet chrome label, dense 1-line summary, and accessible toggle text for `ComposerDockShell`. */
+function dockShellMeta(items: ReadonlyArray<RailEntry>): {
+	label: string;
+	summary: React.ReactNode;
+	toggleLabel: { collapse: string; expand: string };
+	stackCount: number;
+} {
+	const first = items[0];
+	let icon: React.ReactNode;
+	let badge: string | undefined;
+	let title = "";
+	let label = "";
+	let toggleLabel = { collapse: "Hide pending item", expand: "Show pending item" };
+
+	if (items.length === 1 && first?.kind === "questions" && first.questions) {
+		const { asked, draft, agent } = first.questions;
+		const idx = draft && draft.item >= 0 && draft.item < asked.length ? draft.item : 0;
+		const active = asked[idx] ?? asked[0];
+		icon = <MessageCircleQuestionIcon className="size-3.5 shrink-0 text-primary" />;
+		badge =
+			asked.length > 1
+				? `${idx + 1}/${asked.length}${active?.header ? ` · ${active.header}` : ""}`
+				: active?.header;
+		title = active ? oneLine(active.question) : `${agent} asks`;
+		label = asked.length > 1 ? `${agent} asks · ${idx + 1}/${asked.length}` : `${agent} asks`;
+		toggleLabel = {
+			collapse: `Hide ${agent}'s ${asked.length > 1 ? "questions" : "question"}`,
+			expand: `Show ${agent}'s ${asked.length > 1 ? "questions" : "question"}`,
+		};
+	} else if (items.length === 1 && first?.kind === "choice" && first.req) {
+		icon = <MessageCircleQuestionIcon className="size-3.5 shrink-0 text-primary" />;
+		badge = "choice";
+		title = oneLine(first.req.summary);
+		label = `${first.req.agent} asks`;
+		toggleLabel = {
+			collapse: `Hide ${first.req.agent}'s question`,
+			expand: `Show ${first.req.agent}'s question`,
+		};
+	} else if (items.length === 1 && first?.req) {
+		const isToken = first.kind === "token";
+		icon = isToken ? (
+			<KeyRoundIcon className="size-3.5 shrink-0 text-destructive" />
+		) : (
+			<TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />
+		);
+		badge = first.req.tool;
+		title = approvalRowLabel(first.req);
+		label = isToken ? `${first.req.agent} · secret` : `${first.req.agent} · approval`;
+		toggleLabel = isToken
+			? { collapse: "Hide secret input", expand: "Show secret input" }
+			: { collapse: "Hide approval", expand: "Show approval" };
+	} else {
+		icon = <TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />;
+		badge = String(items.length);
+		const names = items
+			.slice(0, 3)
+			.map((it) => (it.kind === "questions" ? "Questions" : it.req ? approvalRowLabel(it.req) : ""))
+			.filter(Boolean)
+			.join(" · ");
+		title = names ? names : `${plural(items.length, "item")} waiting for you`;
+		label = `${plural(items.length, "item")} waiting`;
+		toggleLabel = {
+			collapse: `Hide ${plural(items.length, "waiting item")}`,
+			expand: `Show ${plural(items.length, "waiting item")}`,
+		};
+	}
+
+	const summary = (
+		<>
+			{icon}
+			{badge ? (
+				<Badge variant="secondary" className="max-w-1/2 shrink-0 tabular-nums">
+					<span className="truncate">{badge}</span>
+				</Badge>
+			) : null}
+			<span className="min-w-0 flex-1 truncate font-medium text-foreground">{title}</span>
+		</>
+	);
+
+	return {
+		label,
+		summary,
+		toggleLabel,
+		stackCount: items.length,
+	};
+}
+
 /**
- * Store-connected inline dock above a conversation's composer.
- * Handles approvals, secret/token inputs, sign-in choices, and open questionnaires in one place.
+ * Store-connected dock anchored above a conversation's composer.
+ * Handles approvals, secret/token inputs, sign-in choices, and open questionnaires inside the
+ * generic 100% GPU `ComposerDockShell` when `scroller` is available.
  */
-export function ComposerDock({ tab }: { tab: Tab }) {
+export function ComposerDock({ tab, scroller }: { tab: Tab; scroller?: RefObject<HTMLDivElement | null> }) {
 	const s = useModel(store);
 	useModel(tab);
 	useModel(tab.draftModel);
+	const [shellDense, setShellDense] = useState(false);
 
 	const raw = s.dockItems(tab);
 	if (!raw.length) return null;
@@ -541,6 +624,7 @@ export function ComposerDock({ tab }: { tab: Tab }) {
 				questions: {
 					task: d.item.task,
 					agent: d.item.agent,
+					session: tab.session,
 					asked,
 					numbers: questionNumbers(turn?.t === "questions" ? turn.asked : d.item.asked, asked),
 					outside: s.taints.has(`${tab.agent}:${tab.session}`),
@@ -551,20 +635,55 @@ export function ComposerDock({ tab }: { tab: Tab }) {
 		return { id: d.id, kind: d.kind, req: d.item.req };
 	});
 
+	if (!scroller) {
+		return (
+			<ComposerRailView
+				items={entries}
+				expandedId={expandedId}
+				folded={tab.dockFolded}
+				showAll={tab.dockShowAll}
+				isActive={isActive}
+				onToggleRow={(id) => s.toggleDockItem(tab, id)}
+				onFold={(fold) => s.foldDock(tab, fold)}
+				onShowAll={(show) => s.setDockShowAll(tab, show)}
+				onDecide={(id, allow, always, values, persist) => void s.decide(id, allow, always, values, false, persist)}
+				onAnswerChoice={(req, picked) => void s.answer(req, picked)}
+				onDraftChange={(task, picked, typed, step) => s.setQuestionDraft(tab, task, picked, typed, step)}
+				onSendQuestions={(text) => void s.answerQuestions(tab, text)}
+			/>
+		);
+	}
+
+	const meta = dockShellMeta(entries);
+	const itemKey = entries.map((e) => e.id).join(",");
 	return (
-		<ComposerRailView
-			items={entries}
-			expandedId={expandedId}
-			folded={tab.dockFolded}
-			showAll={tab.dockShowAll}
-			isActive={isActive}
-			onToggleRow={(id) => s.toggleDockItem(tab, id)}
-			onFold={(fold) => s.foldDock(tab, fold)}
-			onShowAll={(show) => s.setDockShowAll(tab, show)}
-			onDecide={(id, allow, always, values, persist) => void s.decide(id, allow, always, values, false, persist)}
-			onAnswerChoice={(req, picked) => void s.answer(req, picked)}
-			onDraftChange={(task, picked, typed, step) => s.setQuestionDraft(tab, task, picked, typed, step)}
-			onSendQuestions={(text) => void s.answerQuestions(tab, text)}
-		/>
+		<ComposerDockShell
+			scroller={scroller}
+			resetKey={tab.key}
+			itemKey={itemKey}
+			label={meta.label}
+			summary={meta.summary}
+			toggleLabel={meta.toggleLabel}
+			stackCount={meta.stackCount}
+			externalFolded={tab.dockFolded}
+			onDenseChange={setShellDense}
+			onManualToggle={(collapsed) => s.foldDock(tab, collapsed)}
+		>
+			<ComposerRailView
+				items={entries}
+				expandedId={expandedId}
+				folded={false}
+				showAll={tab.dockShowAll}
+				isActive={isActive && !shellDense}
+				hideFold
+				onToggleRow={(id) => s.toggleDockItem(tab, id)}
+				onFold={(fold) => s.foldDock(tab, fold)}
+				onShowAll={(show) => s.setDockShowAll(tab, show)}
+				onDecide={(id, allow, always, values, persist) => void s.decide(id, allow, always, values, false, persist)}
+				onAnswerChoice={(req, picked) => void s.answer(req, picked)}
+				onDraftChange={(task, picked, typed, step) => s.setQuestionDraft(tab, task, picked, typed, step)}
+				onSendQuestions={(text) => void s.answerQuestions(tab, text)}
+			/>
+		</ComposerDockShell>
 	);
 }

@@ -1,4 +1,4 @@
-import { BellIcon, BellOffIcon, FolderPlusIcon, GitBranchIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, type LucideIcon, MessageSquarePlusIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { cn } from "cn";
@@ -11,7 +11,7 @@ import { ActivityRow, type CallingAgent } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { AgentPicker } from "@/components/agent-picker";
-import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
+import { HoverTooltip } from "@/components/hover-tooltip";
 import { LensBar } from "@/components/lens-bar";
 import { contextMenu } from "@/components/page-menu";
 import { SubscriptionPill } from "@/components/subscription-pill";
@@ -22,10 +22,10 @@ import { FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SORT_BY, SORT_LABE
 import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
-import { openSelectedWorktreeMenu } from "./rows.tsx";
+import { type MenuPoint, openSelectedWorktreeMenu } from "./rows.tsx";
 import { SidebarSearchField, SidebarSearchTrigger } from "./search.tsx";
 
-const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
+export const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 	{ value: "curved", label: "Curved rail" },
 	{ value: "tree", label: "Straight rail" },
 	{ value: "flush", label: "Flush" },
@@ -43,11 +43,13 @@ export function SidebarActivity({
 	calling,
 	onOpenCalling,
 	onClearUnread,
+	hintRight,
 	noDrag,
 }: {
 	calling: CallingAgent[];
 	onOpenCalling: (id: string) => void;
 	onClearUnread?: () => void;
+	hintRight?: boolean;
 	noDrag?: boolean;
 }) {
 	const s = store;
@@ -56,7 +58,7 @@ export function SidebarActivity({
 	const waiting = s.waitingForDaemon;
 	return (
 		<div ref={box} className={cn("flex min-w-0 flex-1 items-center justify-end", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
-			<ActivityRow calling={calling} onOpen={onOpenCalling} onClearUnread={onClearUnread} availableWidth={width} noDrag={noDrag} />
+			<ActivityRow sidebarHint={hintRight ? "outside" : "below"} calling={calling} onOpen={onOpenCalling} onClearUnread={onClearUnread} availableWidth={width} noDrag={noDrag} />
 		</div>
 	);
 }
@@ -67,11 +69,25 @@ export function SidebarActivity({
  */
 export function LensHeader() {
 	const s = store;
+	const folder = s.folderFilter;
 	return (
 		<>
-			<LensToolbar />
+			{s.selected.size && !s.editingAgent ? <SelectionBar /> : <LensToolbar />}
+			{folder ? (
+				<div data-slot="folder-filter-chip" className="flex items-center gap-1.5 rounded-md bg-sidebar-accent/60 px-2 py-1 text-xs text-sidebar-foreground">
+					<FolderIcon className="size-3.5 shrink-0 text-selection-mark" />
+					<span className="min-w-0 flex-1 truncate font-medium">{s.projectName(folder)}</span>
+					<button
+						type="button"
+						aria-label="Clear folder filter"
+						className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+						onClick={() => s.setFolderFilter(undefined)}
+					>
+						<XIcon className="size-3" />
+					</button>
+				</div>
+			) : null}
 			{s.searchVisible() ? <SidebarSearchField /> : null}
-			{s.selected.size ? <SelectionBar /> : null}
 		</>
 	);
 }
@@ -83,7 +99,6 @@ export function LensHeader() {
  */
 function LensToolbar() {
 	const s = store;
-	const canHover = useCanHover();
 	const { setOpenMobile } = useSidebar();
 	const [picking, setPicking] = useState(false);
 	const box = useRef<HTMLDivElement>(null);
@@ -110,10 +125,10 @@ function LensToolbar() {
 		setNext({ id, what });
 		setPicking(false);
 	};
-	const rowMenu = async (id: string) => {
-		const a = s.agent(id);
+	const rowMenu = async (id: string, where?: MenuPoint) => {
+		const a = s.sidebarAgent(id);
 		if (!a) return;
-		const picked = await contextMenu(agentItems(a));
+		const picked = await contextMenu(agentItems(a), where);
 		if (!picked) return;
 		if (picked === "rename" || picked === "color") return later(id, picked);
 		setPicking(false);
@@ -129,11 +144,12 @@ function LensToolbar() {
 	const { empty, unfilteredEmpty } = state();
 	const atDefault = s.viewAtDefault(lens);
 	const sort = s.sort();
+	const onlyInZones = lens === "all" ? s.onlyShowInZonesState() : undefined;
 	const waiting = s.waitingForDaemon;
 	return (
 		<SidebarMenu>
 			<SidebarMenuItem data-slot="lens-toolbar" className={cn("flex items-center gap-0.5", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
-				<div ref={box} className="relative flex min-w-0 flex-1 items-center">
+				<div ref={box} className="@container/scope relative flex min-w-0 flex-1 items-center">
 					{edited && edit?.what === "color" ? <AgentAvatarPicker agent={edited} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(edited.id, c)} onInitials={(i) => void s.initialsAgent(edited.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-12 size-6" />} /> : null}
 					{edited && renaming ? (
 						<div className="flex h-8 min-w-0 flex-1 items-center gap-1.5">
@@ -141,17 +157,20 @@ function LensToolbar() {
 							<AgentNameInput id={edited.id} className="h-8" onDone={(to) => ((focusPickerUntil = Date.now() + 3000), s.doneEditingAgent(), to && void s.renameAgent(edited.id, to))} />
 						</div>
 					) : (
-						<ButtonGroup className="w-full min-w-0 flex-1">
+						<ButtonGroup className="w-full min-w-20 flex-1">
 							<LensBar lens={lens} onChange={(next) => s.setLens(next)} />
 							<AgentPicker
 								variant="outline"
 								agents={s.agents}
+								peerAgents={s.peerAgents}
 								scope={s.scope}
 								standing={(id) => s.standing(id)}
+								tileStatus={(id) => s.agentTileStatus(id)}
 								onPick={pick}
 								onToggle={(id) => s.toggleScope(id)}
-								onMenu={(id) => void rowMenu(id)}
+								onMenu={rowMenu}
 								onNewAgent={() => ((s.newAgent = true), s.touch())}
+								onAddPeer={() => s.openSettings("pair")}
 								onContextMenu={sole ? (e) => (e.preventDefault(), void agentMenu(sole)) : undefined}
 								onClosed={closed}
 								returnFocus={!next}
@@ -162,17 +181,18 @@ function LensToolbar() {
 							</AgentPicker>
 						</ButtonGroup>
 					)}
+					{(sole?.subscriptions || sole?.schedules) && !renaming ? (
+						<SubscriptionPill
+							agent={sole.id}
+							count={sole.subscriptions ?? 0}
+							schedules={sole.schedules ?? 0}
+							paused={Boolean(sole.subscriptionsPaused)}
+							disabled={s.pausingSubscriptions.has(sole.id)}
+							onToggle={() => void s.setSubscriptionsPaused(sole.id, !sole.subscriptionsPaused)}
+							className={cn("mr-0.5 ml-1", sole.subscriptionsPaused ? "@max-[180px]/scope:hidden" : "@max-[148px]/scope:hidden")}
+						/>
+					) : null}
 				</div>
-				{sole?.subscriptions && !renaming ? (
-					<SubscriptionPill
-						agent={sole.id}
-						count={sole.subscriptions}
-						paused={Boolean(sole.subscriptionsPaused)}
-						disabled={s.pausingSubscriptions.has(sole.id)}
-						onToggle={() => void s.setSubscriptionsPaused(sole.id, !sole.subscriptionsPaused)}
-						className="mx-0.5"
-					/>
-				) : null}
 				<SidebarSearchTrigger />
 				<New />
 				<ViewMenu
@@ -198,7 +218,17 @@ function LensToolbar() {
 					count={counts}
 					onToggle={(f) => s.toggleLensFilter(f)}
 					layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
-					hoverPreviews={lens === "all" && canHover ? { checked: s.hoverPreviews, onChange: (next) => void s.setHoverPreviews(next) } : undefined}
+					onlyHere={
+						onlyInZones
+							? {
+									label: "Only show in zones",
+									checked: onlyInZones === "all" ? true : onlyInZones === "none" ? false : "mixed",
+									onChange: (next) => void s.setAllZonesOnlyHere(next),
+								}
+							: undefined
+					}
+					showArchive={lens === "all" ? { checked: s.showArchive, onChange: (next) => s.setShowArchive(next) } : undefined}
+					showEphemeral={lens === "all" ? { checked: s.showEphemeral, onChange: (next) => s.setShowEphemeral(next) } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}
 					disabled={empty && unfilteredEmpty && atDefault}
@@ -210,24 +240,27 @@ function LensToolbar() {
 
 /** The one agent shown, in the picker's list: what its menu has that the toolbar does not. */
 function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; onEdit: (what: AgentEdit) => void }) {
-	const s = store;
+	const icons: Record<string, LucideIcon> = {
+		new: MessageSquarePlusIcon, folder: FolderOpenIcon,
+		subscriptions: a.subscriptionsPaused ? PlayIcon : PauseIcon,
+		rename: PencilLineIcon, color: PaletteIcon, notify: a.notify === false ? BellIcon : BellOffIcon,
+		settings: SettingsIcon, peers: SettingsIcon, remove: Trash2Icon,
+	};
+	const run = (id: string) => {
+		if (id !== "rename" && id !== "color") close();
+		void agentPicked(a, id, onEdit);
+	};
 	return (
-		<CommandGroup forceMount heading={a.id}>
-			<CommandItem forceMount value="new group" data-agent-action="group" onSelect={() => (close(), void s.newGroup(a.id))}><FolderPlusIcon />New group…</CommandItem>
-			{a.subscriptions ? (
-				<CommandItem forceMount value={a.subscriptionsPaused ? "resume event subscriptions" : "pause event subscriptions"} data-agent-action="subscriptions" onSelect={() => (close(), void s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused))}>
-					{a.subscriptionsPaused ? <PlayIcon /> : <PauseIcon />}
-					{a.subscriptionsPaused ? "Resume event subscriptions" : "Pause event subscriptions"}
-				</CommandItem>
-			) : null}
-			<CommandItem forceMount value="rename" data-agent-action="rename" onSelect={() => onEdit("rename")}><PencilLineIcon />Rename…</CommandItem>
-			<CommandItem forceMount value="color" data-agent-action="color" onSelect={() => onEdit("color")}><PaletteIcon />Avatar…</CommandItem>
-			<CommandItem forceMount value={a.notify === false ? "turn on notifications unmute" : "mute notifications"} data-agent-action="notify" onSelect={() => (close(), void s.notifyAgent(a.id, a.notify === false))}>
-				{a.notify === false ? <BellIcon /> : <BellOffIcon />}
-				{a.notify === false ? "Turn on notifications" : "Mute notifications"}
-			</CommandItem>
-			<CommandItem forceMount value="agent settings" data-agent-action="settings" onSelect={() => (close(), s.openSettings("agents", a.id))}><SettingsIcon />Agent settings…</CommandItem>
-			{a.main ? null : <CommandItem forceMount value="remove" data-agent-action="remove" data-variant="destructive" onSelect={() => (close(), void s.removeAgent(a.id))}><Trash2Icon />Remove {a.id}…</CommandItem>}
+		<CommandGroup forceMount heading={a.id} className="wrap-anywhere">
+			{agentItems(a, true).map(({ id, label, separator, danger, enabled }) => {
+				if (separator) return null;
+				const Icon = icons[id];
+				return (
+					<CommandItem key={id} forceMount value={`action:${id}`} disabled={enabled === false} data-agent-action={id} data-variant={danger ? "destructive" : undefined} onSelect={() => run(id)}>
+						<Icon /><span className="min-w-0">{label}</span>
+					</CommandItem>
+				);
+			})}
 		</CommandGroup>
 	);
 }
@@ -235,7 +268,7 @@ function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; o
 /**
  * While conversations are selected (a click with ⌘ or Shift, or Select in a row's menu), the toolbar's place says how
  * many and has what is done to all of them: pin, remove, and the way out (also Escape). Moving them is a drag, or
- * Move to Group in the menu of any selected row.
+ * Move to Zone in the menu of any selected row.
  */
 function SelectionBar() {
 	const s = store;
@@ -254,8 +287,8 @@ function SelectionBar() {
 	}, [s]);
 	return (
 		<SidebarMenu>
-			<SidebarMenuItem data-slot="selection-bar" className="flex items-center gap-1">
-				<span data-slot="selection-count" className="min-w-0 flex-1 truncate px-2 font-medium">{`${entries.length} selected`}</span>
+			<SidebarMenuItem data-slot="selection-bar" className="flex items-center gap-0.5">
+				<span data-slot="selection-count" className={cn("min-w-0 flex-1 pl-1 font-medium whitespace-nowrap tabular-nums", allWorktrees && entries.length > 99 ? "text-xs" : "text-sm")}>{`${entries.length} selected`}</span>
 				{allWorktrees ? (
 					<HoverTooltip>
 						<TooltipTrigger render={<SidebarMenuButton data-selection-action="worktree" className="w-8 flex-none" aria-haspopup="menu" aria-label={entries.length === 1 ? "Worktree options" : `Worktree options for ${entries.length} worktrees`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void openSelectedWorktreeMenu({ x: at.left, y: at.bottom }); }} />}><GitBranchIcon /></TooltipTrigger>

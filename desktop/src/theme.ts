@@ -80,6 +80,67 @@ export function onColor(hex: string): string {
 	return contrast("#ffffff", hex) >= contrast("#141414", hex) ? "#ffffff" : "#141414";
 }
 
+// The renderer draws small labels on washes the editor theme doesn't have. Keep the theme's
+// ink if it reads there. Otherwise move it just far enough toward black or white.
+function mix(a: string, b: string, amount: number): string {
+	const end = channels(b);
+	return "#" + channels(a).map((v, i) => Math.round((v + (end[i] - v) * amount) * 255).toString(16).padStart(2, "0")).join("");
+}
+
+function readable(ink: string, fill: string, minimum = 4.5): string {
+	const end = contrast("#ffffff", fill) > contrast("#000000", fill) ? "#ffffff" : "#000000";
+	for (let i = 0; i < 20; i++) {
+		const color = mix(ink, end, i / 20);
+		if (contrast(color, fill) >= minimum) return color;
+	}
+	return end;
+}
+
+function controlColors(c: Look["colors"]): Record<string, string> {
+	const roles: Record<string, string> = {};
+	const raised = c.raised ?? c.bg;
+	if (c.brand && c["on-accent"]) {
+		roles["primary-foreground"] = readable(c["on-accent"], c.brand);
+		roles["primary-ink"] = readable(c.brand, mix(raised, c.brand, 0.18));
+	}
+	if (c.add) {
+		// Keep the action colour on the edge if no theme ink reads on a solid fill.
+		const inks = [c["on-accent"], c.sunk, c.bg, c.surface, c.text, raised].filter(Boolean);
+		const ink = inks.reduce((best, next) => contrast(next, c.add) > contrast(best, c.add) ? next : best);
+		if (contrast(ink, c.add) >= 4.5) {
+			roles["positive-on"] = ink;
+			roles["positive-shift"] = contrast(ink, c.bg) > contrast(ink, c.text) ? c.bg : c.text;
+		} else {
+			roles["positive-fill"] = c.surface ?? c.bg;
+			roles["positive-on"] = readable(c.text, c.surface ?? c.bg);
+			roles["positive-edge"] = c.add;
+			roles["positive-shift"] = raised;
+		}
+		roles["positive-ink"] = readable(c.add, mix(raised, c.add, 0.16));
+	}
+	if (c.bad) {
+		const inks = [c["on-accent"], c.sunk, c.bg, c.text].filter(Boolean);
+		const ink = inks.reduce((best, next) => (contrast(next, c.bad) > contrast(best, c.bad) ? next : best));
+		roles["destructive-foreground"] = readable(ink, c.bad);
+		roles["danger-ink"] = readable(c.bad, mix(raised, c.bad, 0.22));
+	}
+	if (c.warn) {
+		roles["on-warn"] = readable(c.bg, c.warn);
+		roles["warn-ink"] = readable(c.warn, mix(raised, c.warn, 0.16));
+	}
+	if (c.merged) roles["on-merged"] = readable(c.bg, c.merged);
+	// Check the strongest neutral press, so the label and icon stay readable on hover too.
+	const pressed = mix(raised, c.text, 0.26);
+	roles["active-ink"] = readable(c.text, pressed);
+	if (c.info) {
+		roles["hunk-ink"] = readable(c.info, mix(raised, c.info, 0.11));
+		roles["selection-mark"] = readable(c.info, pressed, 3);
+	}
+	if (c["text-muted"]) roles["muted-foreground"] = readable(c["text-muted"], raised);
+	if (c.faint) roles["control-edge"] = readable(c.faint, raised, 3.5);
+	return roles;
+}
+
 // ---- the root element -----------------------------------------------------------------------------------
 
 let look: Look | undefined;
@@ -89,7 +150,7 @@ let set: string[] = [];
 function draw(root: HTMLElement = document.documentElement): void {
 	for (const name of set) root.style.removeProperty(name);
 	set = [];
-	const colors = look?.colors ?? {};
+	const colors: Look["colors"] = look ? { ...look.colors, ...controlColors(look.colors) } : {};
 	for (const [k, v] of Object.entries(colors)) {
 		root.style.setProperty(`--${k}`, v);
 		set.push(`--${k}`);

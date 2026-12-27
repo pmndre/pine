@@ -41,12 +41,12 @@ Finder has none), and a packed app falls back to its own Node.
 
 ## The page in a browser
 
-`npm run dev:preview` serves the app's page at `http://localhost:<port>`, for an editor's preview
-pane or any browser, without the window. It is a tool for working on the app, not a way to use
-pine. The port is the checkout's own, from a hash of its path into 176 blocks of four ports between
-5200 and 5902 (`scripts/launch-json.mjs`), so that two worktrees rarely share one. `$PORT` wins.
-When the port is taken the preview refuses to start; `PORT=<another>` starts it. It ends, with its
-throwaway pine, when whatever started it is gone.
+`npm run dev:preview` serves the app's page at `http://localhost:<port>`, for any browser,
+without the window. It is a tool for working on the app, not a way to use pine. The port is the
+checkout's own, from a hash of its path into 176 blocks of four ports between 5200 and 5902
+(`scripts/ports.mjs`), so that two worktrees rarely share one. `$PORT` wins. When the port is taken
+the preview refuses to start; `PORT=<another>` starts it. It ends, with its throwaway pine, when
+whatever started it is gone.
 
 | How it is started | What it runs on |
 |---|---|
@@ -54,14 +54,8 @@ throwaway pine, when whatever started it is gone.
 | `npm run dev:preview -- --home <dir>` | That home. A running daemon is used; otherwise one is started that goes on after the preview. The preview never stops it and never removes the home |
 | `npm run dev:preview:home` | `--home ~/.pine`, at the port after the throwaway one's. A message is a real one, to your real agents |
 
-`.claude/launch.json` has an entry for each (`desktop-preview`, `desktop-preview-home`), so that
-Claude Code's preview pane starts the one you name. It is not in git: `npm install` in `desktop/`
-writes it with the checkout's ports, keeping entries of other names; `node
-desktop/scripts/launch-json.mjs` does it by hand. Run that after pulling, or when the pane lists no
-`desktop-preview`.
-
 The throwaway pine has no web browser and no real model: look at the agent's browser and real
-answers on `desktop-preview-home`.
+answers on `npm run dev:preview:home`.
 
 The preview's server (`scripts/preview.ts`) stands where the main process stands: it holds the
 token and makes every call for the page through the same module (`electron/daemon.ts`), with the
@@ -114,7 +108,7 @@ The Mac app is always signed with the hardened runtime. Whom for is set in the e
 | `APPLE_API_KEY` | An App Store Connect API key (`.p8`). With `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` the app is notarised, which a downloaded app needs to open |
 | `PINE_VERSION` | The version of the app and its pine. Default: `package.json`'s |
 
-The Release workflow (`.github/workflows/release.yml`, job `app`) does this for every release from
+The Release workflow (`.github/workflows/release.yml`, jobs `app-arm64` then `app-x64` via `release-mac.yml`) does this for every release from
 `main`, takes the five values from the environment `release` (without them it builds nothing and
 says so), and attaches disk images, zips and feeds. To rebuild a release's app:
 `gh workflow run release.yml -f version=<version>` from `main`. The helpers need the macOS 26 SDK.
@@ -177,12 +171,14 @@ Test stand-ins: `PINE_DESKTOP_SHELL`, `PINE_DESKTOP_STILL_RUNNING_MS`.
 ## Browser access
 
 What an owner sees of it is in [references/desktop.md](../references/desktop.md), "Browser access:
-a browser with no SSH to set up"; why it is built so, in [ADR 0004](../adr/0004-browser-access.md)
-and [ADR 0005](../adr/0005-pairing-from-nearby-devices.md). The code is `electron/access/`.
+a browser with no SSH to set up"; why it is built so, in [ADR 0004](../adr/0004-browser-access.md),
+[ADR 0005](../adr/0005-pairing-from-nearby-devices.md), and [ADR 0014](../adr/0014-native-access-transport.md).
+The host lives in `src/access/` (run by the daemon).
 
-- The access server is an SSH server on `ssh2` with two permissions (rule 10 in `AGENTS.md`): at
-  most 8 connections (`MAX_CONNECTIONS`), 20 seconds to authenticate (`AUTH_TIMEOUT_MS`), a device
-  name of at most 60 characters.
+- The access server runs `pine-access-v2` directly over WebRTC (`pine-control` + `pine-bulk`,
+  zero `ssh2`), authenticating paired and pairing Ed25519 keys mutually with at most 8 connections
+  (`MAX_CONNECTIONS`), 20 seconds to authenticate (`AUTH_TIMEOUT_MS`), and a device name of at most
+  60 characters.
 - The host key, the paired devices and a relay's password are in `access.bin`, sealed with
   Electron's safe storage; the switches, the service address and the relay's address and user name
   are in `prefs.json` (`access`).
@@ -207,13 +203,7 @@ desktop/
     terminal.ts, shell-hooks.ts  the owner's terminal and its hooks
     updates.ts, updater.ts  whether there is a newer app; the app's own update
     wsl.ts         pine in WSL on Windows: install, paths
-    access/        browser access, without Electron: server.ts (ssh2: the remote command answered
-                   with the service line, direct-tcpip to that port, nothing else), store.ts (host
-                   key, paired devices), pairing.ts (one-time code, requests without a code and
-                   their limits, the four digits), nearby.ts (Bonjour, `pine://pair`), peer.ts
-                   (WebRTC data channel, node-datachannel), host.ts (waits at the meeting service),
-                   control.ts (the switch, the address, what the page reads), stand-in.ts (tests:
-                   PINE_DESKTOP_ACCESS_STAND_IN)
+    access/        stand-in.ts (tests only: PINE_DESKTOP_ACCESS_STAND_IN); real access host lives in `src/access/`
   src/             the page (React)
     model.ts       what the page knows: tabs, conversations, live events
     api.ts         the control API, typed
@@ -245,7 +235,7 @@ desktop/
     index.css      the only stylesheet: tokens and base rules
     theme.ts       a theme made safe (`cleanLook`) and applied (`applyLook`); agent colors
     preview-bridge.ts  the bridge's stand-in, preview only
-  scripts/         build, dev, pack, smoke, preview, test runner, launch-json, leash, update-feed,
+  scripts/         build, dev, pack, smoke, preview, test runner, ports, leash, update-feed,
                    pine.sh / pine.cmd (the launchers), installer.nsh
   test/            the app from end to end through its real window; support/ (app.ts, window.ts,
                    daemon.ts)

@@ -5,19 +5,21 @@
 // is added through the route Settings > Models uses, so that the daemon chooses the agents' model as
 // it does there (`settleModel`). Pinecone (llama.cpp on 8080 with its MCP server on 8090) adds its
 // MCP server for all agents too, through the owner's own route for MCP servers.
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { FieldCard, FormCard } from "@/components/field-card";
 import { Pulse } from "@/components/pulse";
 import { type HostedCard, QuestionCard, useHostedCard } from "@/components/question-card";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { api, ApiError, type LocalServer } from "../api.ts";
+import { bridge } from "../bridge.ts";
 import { Model, store, useModel } from "../model.ts";
 import { errText } from "../text.ts";
 import type { SetupBranch, SetupContext } from "./types.ts";
 
 const WHICH = "Which server?";
 const OTHER = "Another address";
+const PING_URL = "https://github.com/pmndre/ping";
 /** What a server pine adds is called by the name it was found under; one given by its address is "local". */
 const TITLES: Record<string, string> = { ping: "Ping", pinecone: "Pinecone", llamacpp: "llama.cpp", ollama: "Ollama", lmstudio: "LM Studio" };
 
@@ -57,6 +59,7 @@ class Local extends Model {
 	}
 
 	choose(chosen: Chosen, ctx: SetupContext): void {
+		if (this.busy) return;
 		this.chosen = chosen;
 		this.error = undefined;
 		this.needs = undefined;
@@ -80,13 +83,17 @@ class Local extends Model {
 				for (let n = 2; taken.has(name); n++) name = `${c.id}-${n}`;
 				models = (await api.addModelServer({ name, url: c.url, key: c.key, context: c.context })).models;
 			}
+			// Back can leave this branch while the model server is answering.
+			if (this.chosen !== c) return;
 			if (c.mcp) await api.addMcp("pinecone", { url: c.mcp });
+			if (this.chosen !== c) return;
 			// Said once it is added: an address that answered nothing is no answer.
 			ctx.said(WHICH, c.answer);
 			this.added = models;
 			this.needs = undefined;
 			await ctx.changed();
 		} catch (e) {
+			if (this.chosen !== c) return;
 			// What it still needs, as the daemon says it (`locked`, `unsized`), never read from its words:
 			// a key it refused asks for the key again, with what it said.
 			const text = errText(e);
@@ -97,8 +104,10 @@ class Local extends Model {
 			} else if (data?.unsized) this.needs = "context";
 			else this.error = text;
 		} finally {
-			this.busy = false;
-			this.touch();
+			if (this.chosen === c) {
+				this.busy = false;
+				this.touch();
+			}
 		}
 	}
 
@@ -150,7 +159,7 @@ function idFor(url: string): string {
  * The card for one value the server needs: its address, its key (a secret field: never shown, and
  * sent straight to the daemon, never to a model), or the context of its models.
  */
-function AskCard({ title, about, field, label, help, secret, button, onSend, onBack }: {
+function AskCard({ title, about, field, label, help, secret, button, onSend, onBack, children }: {
 	title: string;
 	about: string;
 	field: "address" | "key" | "context";
@@ -160,11 +169,13 @@ function AskCard({ title, about, field, label, help, secret, button, onSend, onB
 	button: string;
 	onSend: (value: string) => void;
 	onBack: () => void;
+	children?: ReactNode;
 }) {
 	useModel(local);
 	useHostedCard(HOSTED[field]);
 	return (
 		<FieldCard
+			key={field}
 			data-card="setup-local"
 			title={title}
 			about={about}
@@ -174,10 +185,13 @@ function AskCard({ title, about, field, label, help, secret, button, onSend, onB
 			input={{ "data-setup": field }}
 			help={help}
 			button={button}
+			create={field === "address" || field === "context"}
 			busy={local.busy ? "Asking the server…" : undefined}
 			start={<Button size="sm" variant="ghost" data-action="back" onClick={onBack}>Back</Button>}
 			onSend={onSend}
-		/>
+		>
+			{children}
+		</FieldCard>
 	);
 }
 
@@ -188,16 +202,13 @@ function Card({ ctx }: { ctx: SetupContext }) {
 	useEffect(() => {
 		if (!local.found) void local.look();
 	}, []);
-	const back = () => {
-		local.stop();
-		ctx.back();
-	};
+	const back = ctx.back;
 	// Added, and pine chose no model by itself: the choice is the owner's, among the server's. Once a model answers, the engine goes on.
 	if (local.added && chosen && !local.busy && !local.needs && !local.error)
 		return (
 			<Item variant="outline" size="sm" data-slot="setup-local">
-				<ItemContent>
-					<ItemTitle>{chosen.title} is added</ItemTitle>
+				<ItemContent className="min-w-0 basis-44">
+					<ItemTitle className="line-clamp-none max-w-full">{chosen.title} is added</ItemTitle>
 					<ItemDescription className="line-clamp-none">Choose the model your agents run on.</ItemDescription>
 				</ItemContent>
 				<ItemActions>
@@ -238,11 +249,12 @@ function Card({ ctx }: { ctx: SetupContext }) {
 				onBack={back}
 			/>
 		);
-	if (local.typing || (found && !found.length) || (chosen && local.error))
+	if (local.typing || (found && !found.length) || (chosen && local.error)) {
+		const noneFound = !found?.length && !local.typing;
 		return (
 			<AskCard
-				title={found?.length || local.typing ? "The address of your model server" : `pine found no model server on ${where()}`}
-				about={found?.length || local.typing ? "A server that speaks OpenAI's API, as LM Studio, Ollama and llama.cpp do." : "pine checked the usual ports of llama.cpp (8080), Ollama (11434) and LM Studio (1234). If your server runs elsewhere, enter the address."}
+				title={noneFound ? `pine found no model server on ${where()}` : "The address of your model server"}
+				about={noneFound ? "pine checked the usual ports of Ping (7464), llama.cpp (8080), Ollama (11434) and LM Studio (1234). If your server runs elsewhere, enter the address." : "A server that speaks OpenAI's API, as Ping, LM Studio, Ollama and llama.cpp do."}
 				field="address"
 				label="Address"
 				help="For example http://127.0.0.1:8080"
@@ -252,14 +264,25 @@ function Card({ ctx }: { ctx: SetupContext }) {
 					local.choose({ id, title: TITLES[id] ?? url, url, answer: url }, ctx);
 				}}
 				onBack={back}
-			/>
+			>
+				{noneFound ? (
+					<p className="text-sm text-pretty text-muted-foreground select-text">
+						Want a minimal local LLM setup tailored to your system (minimum 6 GB RAM)? Try{" "}
+						<Button type="button" variant="link" className="h-auto p-0 align-baseline" onClick={() => void bridge.open(PING_URL)}>
+							Ping
+						</Button>
+						. Once it's installed, pine detects it here automatically.
+					</p>
+				) : null}
+			</AskCard>
 		);
+	}
 	if (!found || chosen)
 		return (
 			<FormCard
 				data-card="setup-local"
 				title={chosen ? `Adding ${chosen.title}` : `Looking for model servers on ${where()}`}
-				about={chosen ? "Asking the server which models it has…" : "llama.cpp, Ollama, LM Studio and Pinecone, on their usual ports…"}
+				about={chosen ? "Asking the server which models it has…" : "Ping, llama.cpp, Ollama, LM Studio and Pinecone, on their usual ports…"}
 				start={<Button size="sm" variant="ghost" onClick={back}>Back</Button>}
 				end={<Pulse label="Loading" />}
 			/>

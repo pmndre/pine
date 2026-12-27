@@ -2,6 +2,7 @@
 // in the terminal UI. One list, so that the three never differ.
 import { api } from "./api.ts";
 import { isPick, store, type Tab } from "./model.ts";
+import { canShareText, shareConversation } from "./share.ts";
 import { ago, errText, MODES, oneLine, plural, REASONING, short } from "./text.ts";
 
 export interface Command {
@@ -13,6 +14,8 @@ export interface Command {
 	keys?: string;
 	/** Needs a conversation in front. */
 	chat?: boolean;
+	/** Optional runtime availability check (hidden from palette/completions when false). */
+	available?: () => boolean;
 	run(args: string, tab: Tab | undefined): void | Promise<void>;
 }
 
@@ -20,6 +23,14 @@ const chat = (tab: Tab | undefined): Tab | undefined => (tab?.kind === "chat" ? 
 const menu = (name: string) => () => store.command(name);
 
 export const COMMANDS: Command[] = [
+	{
+		name: "ask",
+		title: "Quick ask",
+		about: "Ask the main agent a quick question in a new conversation",
+		hint: "[question]",
+		keys: "⌘J",
+		run: (args) => (args.trim() ? void store.submitQuickAsk(args) : store.openQuickAsk(true)),
+	},
 	{ name: "new", title: "New conversation", about: "A new conversation with this agent, in a new tab", hint: "[name]", keys: "⌘T", run: (args, tab) => (args.trim() && tab ? store.openTab(tab.agent, args.trim()) : store.newConversation()) },
 	{ name: "new-goal", title: "New goal", about: "Start a new conversation in Goal mode (runs until a judge confirms the goal is met)", run: () => store.openGoalDraft() },
 	{ name: "new-swarm", title: "New swarm", about: "Start a new conversation in Swarm mode (splits work across sub-agents on a board)", run: () => store.openSwarmDraft() },
@@ -50,17 +61,6 @@ export const COMMANDS: Command[] = [
 	{ name: "close-all", title: "Close all tabs", about: "Close all tabs, including the agent's main conversation. A tab waiting for your answer stays open", run: (_a, tab) => store.closeTabs("all", tab) },
 	{ name: "rename", title: "Rename conversation", about: "Give this conversation a new name", hint: "<name>", chat: true, run: (args, tab) => (chat(tab) ? (args.trim() ? store.rename(tab!.agent, tab!.session, args.trim()) : store.askRename(tab!)) : undefined) },
 	{ name: "pin", title: "Pin conversation", about: "Keep this conversation even when it goes unused", chat: true, run: (_a, tab) => (chat(tab) ? store.pin(tab!, true) : undefined) },
-	{
-		name: "group", title: "Move conversation to group", about: "Put this conversation, with the conversations branched from it, into a group of the agent's conversations, or take it out of one", hint: "[name | -]", chat: true,
-		run: (args, tab) => {
-			const t = chat(tab);
-			if (!t) return;
-			const name = args.trim();
-			const now = store.conversations.get(t.agent)?.find((c) => c.session === t.session)?.group;
-			if (!name) return store.askMoveToGroup(t.agent, t.session, now);
-			return store.moveToGroup(t.agent, t.session, name === "-" ? null : name);
-		},
-	},
 	{ name: "unpin", title: "Unpin conversation", about: "Let pine remove this conversation after it goes unused for a while", chat: true, run: (_a, tab) => (chat(tab) ? store.pin(tab!, false) : undefined) },
 	{ name: "reset", title: "Start over", about: "Forget this conversation and start fresh", chat: true, run: menu("reset") },
 	{
@@ -85,12 +85,12 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "code", title: "Code panel", about: "Agent, files, changes, tool output, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|output|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
+		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
 		run: (args) => {
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "base", "turn", "files", "output", "running", "board", "terminal", "browser", "design"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, output, running, board, terminal, browser, design.");
+			if (!["agent", "changes", "base", "turn", "files", "running", "board", "terminal", "browser", "design"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, running, board, terminal, browser, design.");
 			return store.command(`code-${word}`);
 		},
 	},
@@ -99,8 +99,8 @@ export const COMMANDS: Command[] = [
 	{
 		name: "design",
 		title: "Design",
-		about: "Visual HTML design canvas, in the code panel (`file`, `folder`, `~/path`, `off`)",
-		hint: "[workspace|off]",
+		about: "Visual HTML design canvas, in the code panel (`file`, `folder`, `~/path`, `fullscreen`, `off`)",
+		hint: "[workspace|fullscreen|off]",
 		keys: "⇧⌘U",
 		chat: true,
 		run: async (args, tab) => {
@@ -109,17 +109,48 @@ export const COMMANDS: Command[] = [
 			const raw = args.trim().replace(/^["']|["']$/g, "");
 			if (!raw) return store.command("design");
 			const lower = raw.toLowerCase();
+			if (lower === "fullscreen" || lower === "fs") {
+				if (store.shown("code") && store.codeView === "design" && store.designFullscreen) {
+					store.setDesignFullscreen(false);
+				} else {
+					store.setDesignFullscreen(true);
+				}
+				return;
+			}
 			if (lower === "off") {
 				if (store.shown("code") && store.codeView === "design") store.close("code");
 				void store.updateDesign(t, { open: false });
 				return;
 			}
 			const cleaned = raw.replace(/^@/, "");
-			await store.openDesign(t, cleaned);
+			let targetSlug = cleaned;
+			let targetScope: "session" | "agent" | undefined;
+			if (cleaned.startsWith("session:")) {
+				targetScope = "session";
+				targetSlug = cleaned.slice("session:".length);
+			} else if (cleaned.startsWith("agent:")) {
+				targetScope = "agent";
+				targetSlug = cleaned.slice("agent:".length);
+			} else {
+				const list = await api.designWorkspaces(t.agent, t.session).catch(() => ({ workspaces: [] }));
+				const match =
+					list.workspaces.find((w) => w.scope === "session" && w.slug === cleaned) ??
+					list.workspaces.find((w) => w.scope !== "session" && w.slug === cleaned);
+				if (match) targetScope = match.scope ?? "agent";
+			}
+			await store.openDesign(t, targetSlug, undefined, targetScope);
 		},
+	},
+	{
+		name: "design-fullscreen",
+		title: "Toggle Design fullscreen",
+		about: "Expand or restore the Design canvas to fill the window",
+		chat: true,
+		run: () => store.toggleDesignFullscreen(),
 	},
 	{ name: "view", title: "View", about: "All of pine at a glance in a panel on the right, drawn by the view in pine's views folder", keys: "⇧⌘O", run: menu("view") },
 	{ name: "goal", title: "Goal", about: "Keep the agent working until a goal is met", hint: "[objective|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? (args.trim() ? store.setGoal(tab!, args) : store.askGoal(tab!)) : undefined) },
+	{ name: "btw", title: "Side question", about: "Ask a quick question without steering, pausing a goal, or adding to the conversation", hint: "<question>", keys: "⌘↩", chat: true, run: (args, tab) => (chat(tab) ? store.askBtw(tab!, args) : undefined) },
 	{ name: "swarm", title: "Swarm", about: "Have the agent lead a job. Sub-agents work through it on the board, and the answer is checked", hint: "[what is to be done|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? store.setSwarm(tab!, args) : undefined) },
 	{ name: "stop", title: "Stop", about: "Stop what the agent is doing", keys: "⌘.", run: (_a, tab) => (tab?.busy ? store.stop(tab) : store.flash("Nothing is running.")) },
 	{
@@ -161,7 +192,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "voice", title: "Dictate the message", about: "Speak the message instead of typing it. Speech is recognised on this computer", hint: "[language, for example de-DE]", keys: "⌃R", chat: true,
+		name: "voice", title: "Dictate the message", about: "Speak the message instead of typing it. Speech is recognised on this device", hint: "[language, for example de-DE]", keys: "⌃R", chat: true,
 		run: (args) => {
 			if (args.trim()) store.voiceLanguage = args.trim();
 			return store.command("voice");
@@ -284,6 +315,16 @@ export const COMMANDS: Command[] = [
 			if (!/\bcopy\b/.test(args)) return store.exportConversation(t, full);
 			const text = await store.attempt(() => store.markdownOf(t, full));
 			if (text) (await navigator.clipboard.writeText(text), store.flash("Copied the conversation as Markdown."));
+		},
+	},
+	{
+		name: "share", title: "Share conversation", about: "Share this conversation through your device's share sheet", hint: "[full]", chat: true,
+		available: () => canShareText(),
+		run: async (args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			if (!canShareText()) return store.flash("Native share is not available on this device. Use /export instead.");
+			await shareConversation(t.agent, t.session, /\bfull\b/.test(args));
 		},
 	},
 	{

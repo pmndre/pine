@@ -29,6 +29,8 @@ export interface Job {
 	parent?: number;
 	depth: number;
 	label: string;
+	model?: string;
+	thinking?: string;
 	from: From;
 	doing: Doing;
 	/** The tool it is in, while it is in one. */
@@ -135,6 +137,7 @@ export interface BoardRow {
 		state: "open" | "waiting" | "taken" | "blocked" | "done" | "failed";
 		after: number[];
 		run?: number;
+		holder?: string;
 		/** Who posted it (an agent's id, or "owner"), when (the daemon's clock), and since when it stands as it does. */
 		by: string;
 		created: number;
@@ -142,6 +145,7 @@ export interface BoardRow {
 		/** How many notes are about it, whether it asked something ("open") and was answered, and whether it carries outside content. */
 		notes: number;
 		asked?: "open" | "answered";
+		progress?: { current: number; total?: number; etaSec?: number; updatedAt: number };
 		outside: boolean;
 	}>;
 }
@@ -273,6 +277,7 @@ export class World {
 		this.stations = new Map([["you", { id: "you", kind: "you", name: "you", count: 0 }]]);
 		this.rooms.clear();
 		this.talks.clear();
+		this.talkIds.clear();
 		this.talked.clear();
 		this.roomed = false;
 		this.schedules = [];
@@ -299,6 +304,8 @@ export class World {
 		const ids = new Set(list.map((a) => a.id));
 		this.places = new Map(list.map((a) => [a.id, { id: a.id, main: a.main, color: a.color, mode: a.mode, description: a.description }]));
 		for (const [id, j] of this.jobs) if (!ids.has(j.agent)) this.jobs.delete(id);
+		for (const [key, talk] of this.talks) if (!ids.has(talk.agent)) this.talks.delete(key);
+		for (const agent of this.talked) if (!ids.has(agent)) this.talked.delete(agent);
 		this.touch();
 	}
 
@@ -380,7 +387,6 @@ export class World {
 		return undefined;
 	}
 
-	/** Every schedule, as the daemon lists them. What the page saw fire is kept. */
 	/** The boards as the daemon lists them. Only what a number or one of three words can say is kept. */
 	setBoards(list: unknown): void {
 		const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
@@ -403,17 +409,29 @@ export class World {
 						state: t.state === "open" && t.waits === true ? ("waiting" as const) : (t.state as BoardRow["tasks"][number]["state"]),
 						after: (Array.isArray(t.after) ? t.after : []).filter((a: unknown): a is number => typeof a === "number").slice(0, 20),
 						...(typeof t.run === "number" ? { run: t.run } : {}),
+						...(typeof t.holder === "string" && t.holder ? { holder: t.holder.slice(0, 80) } : {}),
 						by: typeof t.by === "string" ? t.by.slice(0, 80) : "",
 						created: n(t.created),
 						updated: n(t.updated),
 						notes: Math.min(999, n(t.notes)),
 						...(t.asked === "open" || t.asked === "answered" ? { asked: t.asked } : {}),
+						...(t.progress && typeof t.progress === "object" && typeof t.progress.current === "number" && Number.isFinite(t.progress.current) && t.progress.current >= 0
+							? {
+									progress: {
+										current: t.progress.current,
+										...(typeof t.progress.total === "number" && Number.isFinite(t.progress.total) && t.progress.total > 0 ? { total: t.progress.total } : {}),
+										...(typeof t.progress.etaSec === "number" && Number.isFinite(t.progress.etaSec) && t.progress.etaSec >= 0 ? { etaSec: Math.round(t.progress.etaSec) } : {}),
+										updatedAt: n(t.progress.updatedAt),
+									},
+								}
+							: {}),
 						outside: t.outside === true,
 					})),
 			}));
 		this.touch();
 	}
 
+	/** Every schedule, as the daemon lists them. What the page saw fire is kept. */
 	setSchedules(list: Array<{ name: string; scope: string; when?: string; next?: number }>): void {
 		const last = new Map(this.schedules.map((s) => [`${s.name}@${s.scope}`, s.last]));
 		this.schedules = list.filter((s) => typeof s.name === "string").map((s) => ({ name: s.name, scope: String(s.scope ?? "global"), when: typeof s.when === "string" ? s.when : undefined, next: typeof s.next === "number" ? s.next : undefined, last: last.get(`${s.name}@${s.scope}`) }));
@@ -433,7 +451,7 @@ export class World {
 	 * Recent tasks, as `/tasks` lists them, newest first: the work that was there before the view
 	 * opened. What the live events already said about a task is kept.
 	 */
-	seed(tasks: Array<{ id: number; agent: string; session: string; kind: string; prompt: string; status: string; created: number; started?: number; finished?: number; parent?: number; depth: number; error?: string; event?: number; meta: { label?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; root?: number; stats?: { tools: string[] }; asked?: Array<{ when?: number }>; steered?: number } }>): void {
+	seed(tasks: Array<{ id: number; agent: string; session: string; kind: string; prompt: string; status: string; created: number; started?: number; finished?: number; parent?: number; depth: number; error?: string; event?: number; meta: { label?: string; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; chain?: string[]; from?: { agent: string; session: string; label?: string }; root?: number; stats?: { tools: string[] }; asked?: Array<{ when?: number }>; steered?: number } }>): void {
 		for (const t of [...tasks].sort((a, b) => a.id - b.id)) {
 			if (this.jobs.has(t.id) || t.status === "pending") continue;
 			const parent = t.parent !== undefined ? this.jobs.get(t.parent) : undefined;
@@ -448,6 +466,8 @@ export class World {
 				parent: t.parent,
 				depth: t.depth,
 				label: label(t.meta.label || t.prompt.replace(/^\[(?:task from agent|message from [^\]]+) [^\]]*\]\s*/, "")),
+				model: t.meta.used?.model ?? t.meta.model,
+				thinking: t.meta.used?.thinking ?? t.meta.thinking,
 				from: this.fromOf(t.kind, t.agent, t.prompt, t.parent, t.event, t.depth, t.meta.chain, t.meta.from),
 				doing,
 				waitingOn: [],
@@ -621,6 +641,8 @@ export class World {
 				parent: p.parent,
 				depth: p.depth ?? 0,
 				label: label(p.label || String(p.prompt ?? "").replace(/^\[(task from agent|answer to task)[^\]]*\]\s*/, "")),
+				model: typeof p.model === "string" ? p.model : undefined,
+				thinking: typeof p.thinking === "string" ? p.thinking : undefined,
 				from,
 				doing: "thinking",
 				waitingOn: [],
@@ -761,10 +783,12 @@ export class World {
 	prune(now = this.now): void {
 		this.pulses = this.pulses.filter((x) => now - x.at < KEEP_PULSE_MS);
 		this.trail = this.trail.filter((x) => now - x.at < KEEP_MS).slice(-1000);
-		const ended = [...this.jobs.values()].filter((j) => j.finished !== undefined).sort((a, b) => a.finished! - b.finished!);
-		for (const j of ended) if (now - j.finished! > KEEP_MS) this.jobs.delete(j.id);
+		for (const j of this.jobs.values()) if (j.finished !== undefined && now - j.finished > KEEP_MS) this.jobs.delete(j.id);
 		const over = this.jobs.size - KEEP_JOBS;
-		if (over > 0) for (const j of ended.slice(0, over)) this.jobs.delete(j.id);
+		if (over > 0) {
+			const ended = [...this.jobs.values()].filter((j) => j.finished !== undefined).sort((a, b) => a.finished! - b.finished!);
+			for (const j of ended.slice(0, over)) this.jobs.delete(j.id);
+		}
 	}
 
 	// ---- what the lenses ask -------------------------------------------------------------------------

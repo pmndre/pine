@@ -4,13 +4,22 @@
 // only what is drawn or played.
 import Foundation
 
+private let PEER_PREFIX = #"(?:/peers/proxy/[^/]+)?"#
+private let AGENT_PATH = "\(PEER_PREFIX)/agents/[^/]+"
+
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-public let MEDIA = [#"/media/tool/[^/]+"#, #"/tasks/\d+/images/\d+"#, #"/agents/[^/]+/image"#, #"/agents/[^/]+/browser/frame"#, #"/home/media"#]
+public let MEDIA = [
+	"\(PEER_PREFIX)/media/tool/[^/]+",
+	"\(PEER_PREFIX)/tasks/\\d+/images/\\d+",
+	"\(AGENT_PATH)/image",
+	"\(AGENT_PATH)/browser/frame",
+	"\(AGENT_PATH)/design/asset",
+	"/home/media",
+]
 
 /** Whether a request of the page is asked of the daemon at all; any other is answered 404 "not found" without leaving the phone. */
 public func mediaAsked(method: String, path: String, search: String) -> Bool {
-	let unsafe = (path + search).unicodeScalars.contains { $0.properties.isWhitespace || $0.properties.generalCategory == .control }
-	return method == "GET" && MEDIA.contains { wholeMatch($0, path) != nil } && (search.isEmpty || search.hasPrefix("?")) && !unsafe
+	method == "GET" && MEDIA.contains { wholeMatch($0, path) != nil } && (search.isEmpty || search.hasPrefix("?")) && !unsafeText(path + search)
 }
 
 /**
@@ -42,6 +51,8 @@ public final class MediaBody: @unchecked Sendable {
 		self.source = source
 		self.closing = close
 	}
+
+	deinit { close() }
 
 	/** A body of these bytes. */
 	static func of(_ bytes: [UInt8]) -> MediaBody {
@@ -91,7 +102,7 @@ public struct MediaAnswer: Sendable {
 	public let body: MediaBody
 }
 
-private func plain(_ status: Int, _ text: String, _ extra: [String: String] = [:]) -> MediaAnswer {
+func plain(_ status: Int, _ text: String, _ extra: [String: String] = [:]) -> MediaAnswer {
 	MediaAnswer(status: status, headers: ["content-type": "text/plain; charset=utf-8"].merging(extra) { $1 }, body: .of(Array(text.utf8)))
 }
 
@@ -122,7 +133,7 @@ func byteRange(_ header: String, total: Int) -> Asked {
 }
 
 /** A `Range` header that is one plain range of bytes, as it is passed on to the daemon; nil for anything else, which is never written into a request. */
-private func plainRange(_ header: String?) -> String? {
+func plainRange(_ header: String?) -> String? {
 	guard let header else { return nil }
 	let trimmed = header.trimmingCharacters(in: .whitespaces)
 	return wholeMatch(#"bytes=[0-9]{0,15}-[0-9]{0,15}"#, trimmed) != nil && trimmed != "bytes=-" ? trimmed : nil
@@ -137,7 +148,10 @@ private func plainRange(_ header: String?) -> String? {
  * here then.
  */
 public func mediaFromDaemon(_ daemon: Daemon?, method: String, path: String, search: String, range: String? = nil) async -> MediaAnswer {
-	guard let daemon, mediaAsked(method: method, path: path, search: search) else { return plain(404, "not found") }
+	if let remote = daemon as? RemoteService, let native = remote.native {
+		return await native.media(method: method, path: path, search: search, range: range)
+	}
+	guard !Task.isCancelled, let daemon, mediaAsked(method: method, path: path, search: search) else { return plain(404, "not found") }
 	let conn: Duplex
 	do {
 		conn = try await daemon.open()
@@ -146,17 +160,17 @@ public func mediaFromDaemon(_ daemon: Daemon?, method: String, path: String, sea
 	}
 	let close: @Sendable () -> Void = { conn.close() }
 	do {
-		// `send` of Daemon.swift, with the range: only a plain one, so nothing else enters the request.
-		var request = "GET \(path + search) HTTP/1.1\r\nHost: \(daemon.end.hostHeader)\r\nAuthorization: Bearer \(daemon.token)\r\nConnection: close\r\n"
-		if let asked = plainRange(range) { request += "Range: \(asked)\r\n" }
-		try await conn.write(Array((request + "\r\n").utf8))
+		try Task.checkCancellation()
+		let range = plainRange(range)
+		try await send(daemon, conn, method: "GET", url: path + search, range: range)
 		let reader = Reader(conn)
 		let head = try await readHead(reader)
 		let type = head.headers["content-type"] ?? "application/octet-stream"
 		if head.status == 416 {
 			close()
-			let said = head.headers["content-range"].flatMap { wholeMatch(#"bytes \*/[0-9]{1,15}"#, $0) != nil ? $0 : nil }
-			return plain(416, "not there", said.map { ["content-range": $0] } ?? [:])
+			var headers = ["accept-ranges": "bytes"]
+			if let said = head.headers["content-range"], wholeMatch(#"bytes \*/[0-9]{1,15}"#, said) != nil { headers["content-range"] = said }
+			return plain(416, "not there", headers)
 		}
 		let status = mediaShown(status: head.status, contentType: head.headers["content-type"])
 		if status != 200 {
@@ -181,7 +195,7 @@ public func mediaFromDaemon(_ daemon: Daemon?, method: String, path: String, sea
 			return MediaAnswer(status: 200, headers: mediaHeaders(contentType: type, contentLength: length), body: MediaBody(source: body.next, close: close))
 		}
 		// A player asks for parts: it is told that it may, and how long the whole is.
-		var total = length.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.flatMap { $0 >= 0 ? $0 : nil }
+		var total = head.chunked ? nil : head.length
 		var whole: [UInt8]?
 		if range != nil, total == nil {
 			let all = try await body.all()
@@ -200,7 +214,7 @@ public func mediaFromDaemon(_ daemon: Daemon?, method: String, path: String, sea
 			return MediaAnswer(status: 200, headers: headers, body: MediaBody(source: body.next, close: close))
 		case .none:
 			close()
-			return plain(416, "not there", ["content-range": "bytes */\(total ?? 0)"])
+			return plain(416, "not there", ["accept-ranges": "bytes", "content-range": "bytes */\(total ?? 0)"])
 		case .part(let part):
 			headers["content-range"] = "bytes \(part.lowerBound)-\(part.upperBound)/\(total ?? 0)"
 			headers["content-length"] = String(part.count)

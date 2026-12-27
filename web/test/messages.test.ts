@@ -69,10 +69,10 @@ test("a message from any window but the page's frame is ignored, and nothing is 
 test("a method that is not on the list is refused, whatever its name", async () => {
 	const { parentOfFrame, frame, calls } = setUp();
 	const said = heard(frame);
-	for (const [id, method] of [[1, "eval"], [2, "constructor"], [3, "__proto__"], [4, "toString"], [5, "on"], [6, "voiceStart"]] as const) parentOfFrame.postMessage({ pine: "call", id, method, args: [] }, "*");
-	await until(() => said.length >= 6);
+	for (const [id, method] of [[1, "eval"], [2, "constructor"], [3, "__proto__"], [4, "toString"], [5, "on"], [6, "voiceStart"], [7, "speak"]] as const) parentOfFrame.postMessage({ pine: "call", id, method, args: [] }, "*");
+	await until(() => said.length >= 7);
 	assert.deepEqual(calls, []);
-	assert.equal(said.length, 6);
+	assert.equal(said.length, 7);
 	for (const reply of said) assert.ok(typeof reply.error === "string" && reply.error.length > 0 && !("value" in reply), `refused with an error and no value: ${JSON.stringify(reply)}`);
 });
 
@@ -102,6 +102,45 @@ test("arguments that are not what a method takes are refused before the bridge s
 		["renameHost", [{}, "name"]],
 		["renameHost", ["me@box", "x".repeat(300)]],
 		["state", ["more"]],
+		["share", [null]],
+		["share", [{ filePaths: ["/etc/passwd"] }]],
+		["share", [{ url: "javascript:alert(1)" }]],
+		["share", [{ download: { url: "https://evil.example/a", name: "a.txt" } }]],
+		["share", [{ download: { url: "/x HTTP/1.1\r\nX: 1", name: "a.txt" } }]],
+		["guestSharePost", []],
+		["guestSharePost", [""]],
+		["guestSharePost", ["   "]],
+		["guestSharePost", ["x".repeat(8193)]],
+		["guestSharePost", ["hi", 42]],
+		["guestSharePost", ["hi", "n".repeat(61)]],
+		["guestSharePost", ["hi", "name", "extra"]],
+		["guestSharePost", ["", "name", ["task:1:0"]]],
+		["guestSharePost", ["", "name", ["share:../escape.png"]]],
+		["guestShareUpload", []],
+		["guestShareUpload", [""]],
+		["guestShareUpload", [42]],
+		["guestShareUpload", ["a", "extra"]],
+		["guestShareAsk", []],
+		["guestShareAsk", ["dev"]],
+		["guestShareAsk", ["", "hi"]],
+		["guestShareAsk", ["dev", "   "]],
+		["guestShareAsk", ["a".repeat(65), "hi"]],
+		["guestShareAsk", ["dev", "x".repeat(8193)]],
+		["guestShareAsk", ["dev", "hi", 42]],
+		["guestShareAsk", ["dev", "hi", "name", "g".repeat(65)]],
+		["guestShareAsk", ["dev", "hi", "name", "g1", "extra"]],
+		["guestShareTyping", []],
+		["guestShareTyping", ["yes"]],
+		["guestShareTyping", [true, 42]],
+		["guestShareTyping", [true, "n".repeat(61)]],
+		["guestShareTyping", [true, "a", "extra"]],
+		["guestShareSeen", []],
+		["guestShareSeen", [0]],
+		["guestShareSeen", [-5]],
+		["guestShareSeen", ["12"]],
+		["guestShareSeen", [12, 42]],
+		["guestShareSeen", [12, "n".repeat(61)]],
+		["guestShareSeen", [12, "a", "extra"]],
 	];
 	bad.forEach(([method, args], id) => parentOfFrame.postMessage({ pine: "call", id, method, args }, "*"));
 	parentOfFrame.postMessage({ pine: "call", id: 99, method: "call" }, "*");
@@ -137,6 +176,7 @@ test("the page has no machine of its own and refuses what only the desktop app d
 	const { page, calls } = setUp();
 	await assert.rejects(page.termOpen("a", undefined, 80, 24));
 	await assert.rejects(page.voiceStart());
+	await assert.rejects(page.speak("hi"));
 	await assert.rejects(page.restart());
 	assert.deepEqual(calls, []);
 });

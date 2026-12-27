@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { classify } from "../src/actions.ts";
-import { asksAtEnd, boardName, Boards, JOB_NOTE_CHARS, MAX_REWORK, NOTE_CHARS, TASK_CHARS, verdictOf } from "../src/boards.ts";
+import { asksAtEnd, boardName, Boards, formatEta, formatProgress, JOB_NOTE_CHARS, MAX_REWORK, normalizeProgress, NOTE_CHARS, progressPercent, sameProgress, TASK_CHARS, verdictOf } from "../src/boards.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
@@ -833,3 +833,63 @@ test("boards: board_remove scopes, approvals, sub-agent/untrusted refusal and st
 	stop = true;
 	await h.close();
 });
+
+test("boards: progress normalization, formatting, transferClaim, lifecycle, scrub and SQLite migration", () => {
+	assert.throws(() => normalizeProgress(null));
+	assert.throws(() => normalizeProgress({ current: -1 }));
+	assert.throws(() => normalizeProgress({ current: Number.NaN }));
+	const norm = normalizeProgress({ current: 42, total: 100, unit: "  frames\n", label: "Rendering\tpass 2", etaSec: 18.4 }, 1234);
+	assert.deepEqual(norm, { current: 42, total: 100, unit: "frames", label: "Rendering pass 2", etaSec: 18, updatedAt: 1234 });
+	assert.equal(progressPercent(norm!), 42);
+	assert.equal(formatEta(18), "18s");
+	assert.equal(formatEta(125), "2m 5s");
+	assert.equal(formatEta(3660), "1h 1m");
+	assert.equal(formatProgress(norm!), "42/100 frames · 42% · Rendering pass 2 · ETA 18s");
+	assert.equal(sameProgress(norm, { ...norm!, updatedAt: 9999 }), true);
+	assert.equal(sameProgress(norm, { ...norm!, current: 43 }), false);
+
+	// Migration: pre-existing board_items table without `progress` column migrates cleanly.
+	const db = new DatabaseSync(":memory:");
+	db.exec(`
+		CREATE TABLE boards (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, agent TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+		CREATE TABLE board_items (id INTEGER PRIMARY KEY AUTOINCREMENT, board INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT, state TEXT NOT NULL DEFAULT 'open', by TEXT NOT NULL, holder TEXT, run INTEGER, sub INTEGER NOT NULL DEFAULT 0, result TEXT, after TEXT, about INTEGER, trust TEXT NOT NULL DEFAULT 'owner', tainted TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+	`);
+	const boards = new Boards(db);
+	const events: string[] = [];
+	boards.onChange = (_b, what) => void events.push(what);
+	const b = boards.ensure("local", "main", "main", "");
+	const task = boards.post(b, { kind: "task", text: "render video", by: "main", trust: "owner" });
+	const claimed = boards.claim(b, { id: task.id, holder: "main", run: 10 });
+	assert.equal(typeof claimed, "object");
+
+	// Only holder run can update progress when `run` is passed.
+	assert.throws(() => boards.setProgress(task.id, { current: 5, total: 10, updatedAt: 1000 }, { run: 99 }));
+	const updated = boards.setProgress(task.id, { current: 5, total: 10, unit: "steps", label: "secret-step-123", updatedAt: 1000 }, { run: 10 });
+	assert.equal(updated.progress?.current, 5);
+	assert.equal(updated.progress?.total, 10);
+	assert.equal(events.at(-1), "progress");
+
+	// Scrub redacts secrets inside progress label/unit too.
+	boards.scrub("secret-step-123");
+	assert.equal(boards.item(task.id)!.progress?.label, "[redacted]");
+
+	// transferClaim hands ownership to the next run cleanly.
+	assert.equal(boards.transferClaim(task.id, 11), true);
+	assert.equal(boards.item(task.id)!.run, 11);
+	boards.setProgress(task.id, { current: 8, total: 10, updatedAt: 1001 }, { run: 11 });
+	assert.equal(boards.item(task.id)!.progress?.current, 8);
+
+	// Settling as failed preserves progress; reopen clears progress; settling as done clears progress.
+	boards.settle(task.id, "failed", "boom", { run: 11 });
+	assert.equal(boards.item(task.id)!.progress?.current, 8);
+	boards.reopen(task.id);
+	assert.equal(boards.item(task.id)!.progress, undefined);
+	boards.claim(b, { id: task.id, holder: "main", run: 12 });
+	boards.setProgress(task.id, { current: 9, total: 10, updatedAt: 1002 }, { run: 12 });
+	boards.settle(task.id, "done", "ok", { run: 12 });
+	assert.equal(boards.item(task.id)!.progress, undefined);
+	const ctx = {} as any;
+	assert.equal(classify("board_progress", {}, ctx).cls, "look");
+	assert.equal(classify("board_progress", { board: "shared" }, ctx).cls, "local");
+});
+

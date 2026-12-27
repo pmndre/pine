@@ -1,22 +1,31 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import { gzipSync } from "node:zlib";
+import { createWebSocketStream, WebSocketServer } from "ws";
 import { type AcpLimit, modelsOf, readAcp, cannotRun as acpCannot } from "./acp.ts";
 import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acpInstall, OFFERED as ACP_OFFERED, remove as acpRemove, usersOf as acpUsers } from "./acp-install.ts";
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
+import { exportAgentBundle, exportAgentBundleZipEntries, inspectAgentExport, previewExportAgentBundle } from "./agent-bundle.ts";
+import { addCatalog, CatalogNotFoundError, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } from "./agent-catalog.ts";
+import { advanceCatalogBase, inspectCatalogSync, stageUpstreamBundle } from "./catalog-sync.ts";
+import { cloneP2PCatalogAgent, invokeP2PCatalogAgent, listP2PCatalogs, type P2PSourceKind, refreshP2PCatalogs } from "./p2p-catalog.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
+import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
 import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
 import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
-import { type Approvals, timingSafeEqual } from "./security.ts";
+import { type Approvals, isInside, realish, timingSafeEqual } from "./security.ts";
 import { parsePermissionRule } from "./permissions.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer, updateServer } from "./mcp-config.ts";
 import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
-import { isDesignPreset, type DesignPreset } from "./design.ts";
+import { formatDesignRefsNote, isDesignPreset, isDesignScope, readDesignChips, type DesignPreset, type DesignScope } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import {
 	bundleWorkspaceFrame,
@@ -30,6 +39,7 @@ import {
 	importDesignFile,
 	importDesignFolder,
 	listDesignWorkspaces,
+	moveDesignWorkspace,
 	readDesignWorkspace,
 	readWorkspaceAsset,
 	renameDesignFrame,
@@ -41,12 +51,22 @@ import { writeZip } from "./zip.ts";
 import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
+import type { PeerManager } from "./peers.ts";
+import type { DaemonAccess } from "./access/daemon.ts";
+import { parseAccessChange } from "./access/prefs.ts";
+import { resolveMeetService } from "./peer-pairing.ts";
+import { webrtcAvailable } from "./peer-transport.ts";
+import type { ShareManager } from "./shares.ts";
+import type { RemoteShareManager } from "./remote-shares.ts";
+import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
+import { PeerError } from "./peer-protocol.ts";
+import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
 import { readReferences } from "./references.ts";
 import type { Scheduler } from "./timers.ts";
 import type { PineEvent } from "./types.ts";
-import { errText, type Logger, matchesAny, topicMatches } from "./util.ts";
+import { errText, expandHome, type Logger, matchesAny } from "./util.ts";
 import { inRepo } from "./worktrees.ts";
 
 const MAX_BODY = 1024 * 1024;
@@ -54,6 +74,25 @@ const MAX_BODY = 1024 * 1024;
 const MAX_HELD = 2000;
 /** Buffered bytes allowed on a live SSE socket before disconnecting a stalled client. */
 const MAX_SSE_BUFFER = 4 * 1024 * 1024;
+
+function drainOrClose(res: http.ServerResponse): Promise<void> {
+	return new Promise((resolve) => {
+		if (res.destroyed || res.writableEnded || !res.writableNeedDrain) return resolve();
+		const done = () => {
+			res.off("drain", done);
+			res.off("close", done);
+			resolve();
+		};
+		res.once("drain", done);
+		res.once("close", done);
+	});
+}
+
+function disposition(name: string, fallback: string): string {
+	const clean = path.basename(name).replace(/[\r\n\0]/g, "") || fallback;
+	const ascii = clean.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^_+|_+$/g, "") || fallback;
+	return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`;
+}
 
 class HttpError extends Error {
 	status: number;
@@ -100,6 +139,7 @@ export class HttpServer {
 	private log: Logger;
 	private token: string;
 	private server?: http.Server;
+	private wss?: WebSocketServer;
 	private hits = new Map<string, number[]>();
 	/** What an install or a new question to an ACP program is at, by the program's id, for `GET /acp`. */
 	private acpBusy = new Map<string, AcpProgress>();
@@ -114,13 +154,27 @@ export class HttpServer {
 	port = 0;
 
 	private sources?: SourceHost;
+	private schedules?: Scheduler;
+	private peers?: PeerManager;
+	private push?: PushService;
+	private access?: DaemonAccess;
+	private shares?: ShareManager;
+	private remoteShares?: RemoteShareManager;
 	private notices?: Notices;
+	private thumbs: MediaThumbs;
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; access?: DaemonAccess; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
+		this.thumbs = new MediaThumbs(deps.cfg.dataDir);
 		this.sources = deps.sources;
+		this.schedules = deps.schedules;
+		this.peers = deps.peers;
+		this.push = deps.push;
+		this.access = deps.access;
+		this.shares = deps.shares;
+		this.remoteShares = deps.remoteShares;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner, tidy: deps.tidy });
 		this.cfg = deps.cfg;
 		this.bus = deps.bus;
@@ -137,6 +191,29 @@ export class HttpServer {
 		this.server = http.createServer((req, res) => void this.handle(req, res));
 		this.server.requestTimeout = 30_000;
 		this.server.headersTimeout = 10_000;
+		this.wss = new WebSocketServer({ noServer: true });
+		this.server.on("upgrade", (req, socket, head) => {
+			try {
+				const url = new URL(req.url ?? "/", "http://pine.local");
+				if (url.pathname !== "/peers/stdio" || !this.peers) {
+					socket.destroy();
+					return;
+				}
+				this.guardBrowser(req);
+				const auth = req.headers.authorization ?? "";
+				if (!auth.startsWith("Bearer ") || !timingSafeEqual(auth.slice(7), this.token)) {
+					socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+					socket.destroy();
+					return;
+				}
+				this.wss!.handleUpgrade(req, socket, head, (ws) => {
+					const stream = createWebSocketStream(ws);
+					void this.peers!.acceptStream(stream, { sshOwner: true });
+				});
+			} catch {
+				socket.destroy();
+			}
+		});
 		await new Promise<void>((resolve, reject) => {
 			this.server!.once("error", reject);
 			this.server!.listen(port, host, resolve);
@@ -152,18 +229,36 @@ export class HttpServer {
 		this.acpSignIns.stopAll();
 		this.owner.stop();
 		this.hits.clear();
-		this.server?.closeAllConnections?.();
-		await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
+		this.wss?.close();
+		this.wss = undefined;
+		const server = this.server;
+		if (!server) return;
+		await new Promise<void>((resolve) => {
+			server.close(() => resolve());
+			server.closeAllConnections();
+		});
 	}
 
 	private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+		const acceptsGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] ?? ""));
 		const send = (status: number, body: unknown) => {
-			if (res.headersSent) return;
+			if (res.headersSent || res.destroyed) return;
+			const json = JSON.stringify(body);
+			// Compress larger JSON payloads (e.g. /tasks histories) when the client accepts gzip.
+			if (acceptsGzip && json.length >= 4096) {
+				const gz = gzipSync(json, { level: 1 });
+				res.writeHead(status, { "content-type": "application/json", "content-encoding": "gzip", "content-length": gz.length, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+				res.end(gz);
+				return;
+			}
 			res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-			res.end(JSON.stringify(body));
+			res.end(json);
 		};
-		const sendPicture = (p: { mime: string; bytes: Buffer } | undefined) => {
+		const sendPicture = async (p: { mime: string; bytes: Buffer } | undefined, widthRaw?: string | null) => {
 			if (!p) return send(404, { error: "no such picture" });
+			const width = parseThumbWidth(widthRaw);
+			if (width) p = await this.thumbs.variant(p, width);
+			if (res.headersSent || res.destroyed) return;
 			const headers = { "content-type": p.mime, "accept-ranges": "bytes", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 			// A player that seeks in a sound or a video asks for a part of it. Over a slow road (the
 			// phone's SSH channel) sending the whole file again for each seek is what makes it stall.
@@ -182,12 +277,11 @@ export class HttpServer {
 			res.end(p.bytes);
 		};
 		const sendDownload = async (plan: DownloadPlan) => {
-			const clean = path.basename(plan.name).replace(/[\r\n\0]/g, "") || "download";
-			const ascii = clean.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^_+|_+$/g, "") || "download";
+			if (res.destroyed) return;
 			res.setTimeout(0);
 			res.writeHead(200, {
 				"content-type": plan.kind === "zip" ? "application/zip" : "application/octet-stream",
-				"content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`,
+				"content-disposition": disposition(plan.name, "download"),
 				"cache-control": "no-store",
 				"x-content-type-options": "nosniff",
 				...(plan.kind === "file" ? { "content-length": plan.size } : {}),
@@ -199,40 +293,19 @@ export class HttpServer {
 			res.once("close", onClose);
 			try {
 				if (plan.kind === "file") {
-					await new Promise<void>((resolve, reject) => {
-						const stream = fs.createReadStream(plan.path);
-						const stop = () => {
-							stream.destroy();
-							resolve();
-						};
-						gone.signal.addEventListener("abort", stop, { once: true });
-						stream.on("error", (err) => {
-							gone.signal.removeEventListener("abort", stop);
-							reject(err);
-						});
-						res.once("finish", () => {
-							gone.signal.removeEventListener("abort", stop);
-							resolve();
-						});
-						stream.pipe(res);
-					});
+					if (plan.size) {
+						const stream = fs.createReadStream(plan.path, { end: plan.size - 1 });
+						await pipeline(stream, res, { end: false, signal: gone.signal });
+						if (stream.bytesRead !== plan.size) res.destroy();
+					}
+					if (!res.destroyed) res.end();
 					return;
 				}
 				await writeZip(
 					plan.entries,
 					async (chunk) => {
 						if (gone.signal.aborted || res.destroyed) throw new Error("download aborted");
-						if (!res.write(chunk)) {
-							await new Promise<void>((resolve) => {
-								const done = () => {
-									res.off("drain", done);
-									res.off("close", done);
-									resolve();
-								};
-								res.once("drain", done);
-								res.once("close", done);
-							});
-						}
+						if (!res.write(chunk)) await drainOrClose(res);
 					},
 					gone.signal,
 				);
@@ -283,6 +356,111 @@ export class HttpServer {
 			const auth = req.headers.authorization ?? "";
 			if (!auth.startsWith("Bearer ") || !timingSafeEqual(auth.slice(7), this.token)) throw new HttpError(401, "missing or wrong bearer token");
 
+			// Owner-authenticated Control API proxy over a paired peer's PeerChannel (`/peers/proxy/<name>/...`).
+			if (parts[0] === "peers" && parts[1] === "proxy" && parts.length >= 3) {
+				if (!this.peers) throw new HttpError(404, "peers unavailable");
+				if (method !== "GET" && method !== "POST" && method !== "HEAD") throw new HttpError(405, "method not allowed");
+				const peerName = parts[2];
+				const prefix = `/peers/proxy/${encodeURIComponent(peerName)}`;
+				const rawPathname = url.pathname;
+				const subPathname = rawPathname.startsWith(prefix) ? rawPathname.slice(prefix.length) || "/" : `/${parts.slice(3).map(encodeURIComponent).join("/")}`;
+				const gone = new AbortController();
+				res.once("close", () => {
+					if (!res.writableEnded) gone.abort();
+				});
+				const mapPeerErr = (err: unknown): never => {
+					if (err instanceof PeerError) {
+						const code = err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : err.code === "rate_limited" ? 429 : err.code === "bad_request" ? 400 : 502;
+						throw new HttpError(code, err.message);
+					}
+					throw err;
+				};
+				try {
+					if (method === "GET" && subPathname === "/_info") {
+						res.setTimeout(0);
+						return send(200, await this.peers.proxyControlInfo(peerName, gone.signal));
+					}
+					if (method === "GET" && subPathname === "/events/stream") {
+						res.setTimeout(0);
+						const lastEventId = typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"] : undefined;
+						let headersSent = false;
+						await this.peers.proxyControlSse(
+							peerName,
+							subPathname + url.search,
+							lastEventId,
+							(chunk) => {
+								if (res.destroyed || res.writableEnded) return;
+								if (!headersSent) {
+									headersSent = true;
+									res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
+								}
+								res.write(chunk);
+							},
+							() => {
+								if (!res.destroyed && !res.writableEnded) res.end();
+							},
+							gone.signal,
+						);
+						if (!headersSent && !res.destroyed && !res.writableEnded) {
+							headersSent = true;
+							res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
+							res.write(": ok\n\n");
+						}
+						return;
+					}
+					res.setTimeout(0);
+					const body = method === "POST" ? await this.raw(req, 64 * MAX_BODY) : undefined;
+					const fwdHeaders: Record<string, string> = {};
+					for (const h of ["content-type", "range", "accept"] as const) {
+						const v = req.headers[h];
+						if (typeof v === "string") fwdHeaders[h] = v;
+					}
+					const out = await this.peers.proxyControlHttpStream(
+						peerName,
+						{ method, path: subPathname + url.search, headers: fwdHeaders, body },
+						gone.signal,
+					);
+					if (res.destroyed) {
+						out.close();
+						return;
+					}
+					const proxyHeaders: Record<string, string> = { "cache-control": "no-store" };
+					let contentType = "";
+					for (const [k, v] of Object.entries(out.headers)) {
+						const lower = k.toLowerCase();
+						if (lower === "content-type") contentType = v;
+						proxyHeaders[lower] = v;
+					}
+					// Older peers forwarded the upstream gzip content-length alongside a decompressed JSON body.
+					// Omit content-length on JSON so Node uses chunked framing instead of truncating the body,
+					// while keeping exact lengths intact for media, Range requests, and file downloads.
+					if (/^application\/(?:[^;\s]+\+)?json(?:\s*;|$)/i.test(contentType.trim())) {
+						delete proxyHeaders["content-length"];
+					}
+					res.writeHead(out.status, proxyHeaders);
+					if (method === "HEAD") {
+						out.close();
+						res.end();
+						return;
+					}
+					try {
+						for await (const chunk of out.chunks) {
+							if (gone.signal.aborted || res.destroyed) break;
+							if (!res.write(chunk)) await drainOrClose(res);
+						}
+						if (!res.writableEnded && !res.destroyed) res.end();
+					} catch (err) {
+						if (!gone.signal.aborted && !res.destroyed) {
+							this.log.error("peer proxy stream failed", err);
+							res.destroy();
+						}
+					}
+					return;
+				} catch (err) {
+					mapPeerErr(err);
+				}
+			}
+
 			if (method === "GET") {
 				const q = url.searchParams;
 				const num = (k: string) => (q.has(k) ? Number(q.get(k)) : undefined);
@@ -297,7 +475,7 @@ export class HttpServer {
 				if (url.pathname === "/releases/latest") return send(200, { release: await latestRelease(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
 				if (url.pathname === "/releases/media") {
 					const target = q.get("url") ?? "";
-					return sendPicture(await releaseMedia(this.cfg.home, target));
+					return sendPicture(await releaseMedia(this.cfg.home, target), q.get("w"));
 				}
 				if (url.pathname === "/agents") {
 					// (`modelProblem` only where there is one: why that agent's model cannot answer.)
@@ -306,10 +484,11 @@ export class HttpServer {
 					const onboarded = this.manager.onboarded();
 					return send(200, Object.values(this.cfg.agents).map((a) => {
 						const subs = this.sources?.subscriptionSummary(a.id);
-						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(subs?.paused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
+						const scheds = this.schedules?.countFor(a.id) ?? 0;
+						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(scheds ? { schedules: scheds } : {}), ...(subs?.paused || a.subscriptionsPaused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
 					}));
 				}
-				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
+				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, after: num("after"), before: num("before"), limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, q.get("all") === "1" ? await this.manager.catalogModels() : await this.manager.availableModels());
 				// Agent Client Protocol: the programs installed, and what the registry offers (read only when asked).
 				if (url.pathname === "/acp") {
@@ -320,7 +499,17 @@ export class HttpServer {
 				if (url.pathname === "/acp/available") return send(200, await acpAvailable(this.cfg.home, q.get("any") === "1"));
 				if (url.pathname === "/mcp") return send(200, listServers(this.cfg));
 				if (url.pathname === "/sources") return send(200, this.sources?.list() ?? []);
-				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
+				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabsWithTitles());
+				if (url.pathname === "/ui/sidebar") return send(200, this.manager.uiSidebar());
+				if (url.pathname === "/ui/push/info") {
+					if (!this.push) throw new HttpError(404, "push unavailable");
+					return send(200, this.push.info());
+				}
+				if (url.pathname === "/access/state") {
+					if (!this.access) throw new HttpError(404, "remote access unavailable");
+					return send(200, await this.access.state());
+				}
+				if (url.pathname === "/zones") return send(200, this.manager.zonesState());
 				if (url.pathname === "/boards") return send(200, this.manager.boardList());
 				if (url.pathname === "/work") return send(200, this.manager.workList());
 				if (url.pathname === "/worktrees") return send(200, await this.manager.listWorktrees());
@@ -343,30 +532,32 @@ export class HttpServer {
 					const file = this.manager.mediaFile(q.get("target") ?? "");
 					return file ? send(200, { path: file }) : send(404, { error: "not found" });
 				}
-				if (parts[0] === "media" && parts[1] === "tool" && parts.length === 3) return sendPicture(this.manager.toolImage(parts[2]));
-				if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) return sendPicture(this.manager.taskImage(Number(parts[1]), Number(parts[3])));
+				if (parts[0] === "media" && parts[1] === "tool" && parts.length === 3) return sendPicture(this.manager.toolImage(parts[2]), q.get("w"));
+				if (parts[0] === "media" && parts[1] === "share" && parts.length === 3) return sendPicture(this.shares?.readShareMedia(parts[2]), q.get("w"));
+				if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) return sendPicture(this.manager.taskImage(Number(parts[1]), Number(parts[3])), q.get("w"));
 				if (parts[0] === "agents" && parts.length >= 3) {
 					const agentId = parts[1];
 					const sub = parts[2];
 					const session = q.get("session") ?? "main";
-					if (sub === "image" && parts.length === 3) return sendPicture(this.manager.workspaceImage(agentId, q.get("path") ?? "", q.get("session") ?? undefined));
+					if (sub === "image" && parts.length === 3) return sendPicture(this.manager.workspaceImage(agentId, q.get("path") ?? "", q.get("session") ?? undefined), q.get("w"));
 					const needAgent = () => {
 						if (!this.cfg.agents[agentId]) throw new HttpError(404, "no such agent");
 						return agentId;
 					};
 					if (parts.length === 3) {
 						if (sub === "sources") return send(200, this.sources?.available(needAgent(), session) ?? []);
-						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1" }));
-						if (sub === "groups") return send(200, this.manager.groupList(needAgent()));
+						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1", generatedTitles: true }));
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {
 							const folder = this.manager.folderOf(needAgent(), session);
-							return send(200, { folder, ...(folder && inRepo(folder) ? { repo: true } : {}), workspace: this.cfg.agents[agentId].workspace });
+							const needsBypass = this.manager.folderNeedsBypass(agentId, folder);
+							return send(200, { folder, ...(folder && inRepo(folder) ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}), workspace: this.cfg.agents[agentId].workspace });
 						}
 						if (sub === "model") return send(200, await this.manager.sessionModelInfo(needAgent(), session));
 						if (sub === "thinking") return send(200, this.manager.sessionThinkingInfo(needAgent(), session));
 						if (sub === "mode") return send(200, this.manager.sessionModeInfo(needAgent(), session));
 						if (sub === "browser") return send(200, await this.manager.browserState(needAgent(), session));
+						if (sub === "computer") return send(200, await this.manager.computerState(needAgent(), session));
 						if (sub === "programs") return send(200, this.manager.programsOf(needAgent(), session));
 						if (sub === "quota") {
 							const quota = await this.manager.quotaOf(needAgent(), session);
@@ -382,9 +573,14 @@ export class HttpServer {
 						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
 						if (sub === "folders") return send(200, this.manager.folders(needAgent(), q.get("in") || undefined));
+						if (sub === "export") return send(200, await inspectAgentExport(this.cfg, needAgent()));
 					} else if (parts.length === 4) {
 						if (sub === "browser" && parts[3] === "frame") {
 							const bytes = await this.manager.browserFrame(needAgent(), session);
+							return sendPicture(bytes ? { mime: "image/jpeg", bytes } : undefined);
+						}
+						if (sub === "computer" && parts[3] === "frame") {
+							const bytes = await this.manager.computerFrame(needAgent(), session);
 							return sendPicture(bytes ? { mime: "image/jpeg", bytes } : undefined);
 						}
 						if (sub === "view" && (parts[3] === "turn" || parts[3] === "turndiff")) {
@@ -406,13 +602,29 @@ export class HttpServer {
 							return send(200, found);
 						}
 						if (sub === "design") {
-							const designsRoot = this.manager.designsDir(needAgent());
-							if (!designsRoot) throw new HttpError(404, "no such agent");
-							if (parts[3] === "workspaces") return send(200, { root: designsRoot, workspaces: listDesignWorkspaces(designsRoot) });
+							const agentId = needAgent();
+							const rawSess = q.get("session")?.trim() || undefined;
+							const rawScope = q.get("scope")?.trim();
+							const scope: DesignScope = isDesignScope(rawScope) ? rawScope : "agent";
+							const agentRoot = this.manager.designsDir(agentId, undefined, "agent");
+							if (!agentRoot) throw new HttpError(404, "no such agent");
+							const sessionRoot = rawSess ? this.manager.designsDir(agentId, rawSess, "session") : undefined;
+							const designsRoot = scope === "session" ? sessionRoot : agentRoot;
+							if (parts[3] === "workspaces") {
+								const sessList = sessionRoot ? listDesignWorkspaces(sessionRoot, "session") : [];
+								const agentList = listDesignWorkspaces(agentRoot, "agent");
+								return send(200, {
+									root: agentRoot,
+									...(sessionRoot ? { sessionRoot } : {}),
+									agentRoot,
+									workspaces: [...sessList, ...agentList],
+								});
+							}
+							if (!designsRoot) throw new HttpError(400, "session required for session-scoped designs");
 							if (parts[3] === "workspace") {
 								const ws = readDesignWorkspace(designsRoot, q.get("name") ?? "");
 								if (!ws) throw new HttpError(404, "no such design workspace");
-								return send(200, { workspace: ws });
+								return send(200, { workspace: { ...ws, scope } });
 							}
 							if (parts[3] === "bundle") {
 								const bundled = bundleWorkspaceFrame(designsRoot, q.get("workspace") ?? "", q.get("file") ?? "");
@@ -428,14 +640,12 @@ export class HttpServer {
 								if (!exported) throw new HttpError(404, "no such design file");
 								return send(200, exported);
 							}
-							if (parts[3] === "asset") {
-								return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""));
-							}
+							if (parts[3] === "asset") return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""), q.get("w"));
 						}
 					}
 				}
 				// pine's home for the owner's file browser: a folder, a file. What holds a secret is listed, never shown.
-				if (parts[0] === "home" && parts[1] === "media" && parts.length === 2) return sendPicture(this.manager.homeMedia(q.get("path") ?? ""));
+				if (parts[0] === "home" && parts[1] === "media" && parts.length === 2) return sendPicture(this.manager.homeMedia(q.get("path") ?? ""), q.get("w"));
 				if (parts[0] === "home" && parts.length === 2 && (parts[1] === "tree" || parts[1] === "file")) {
 					const rel = q.get("path") ?? "";
 					const found = parts[1] === "tree" ? homeTree(this.cfg.home, rel) : homeFile(homePlaces(this.cfg), rel, q.has("max") ? Math.max(1, Math.min(MAX_EDIT, Math.floor(num("max") || 0))) : undefined);
@@ -460,6 +670,108 @@ export class HttpServer {
 				if (url.pathname === "/state") return send(200, this.state.list(q.get("key") ?? "#"));
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
 				if (url.pathname === "/permissions") return send(200, this.manager.permissionsList());
+				if (url.pathname === "/peers") {
+					if (!this.peers) throw new HttpError(404, "peers unavailable");
+					return send(200, { ...this.peers.status(), remoteAgents: this.peers.allRemoteAgents() });
+				}
+				if (url.pathname === "/shares") {
+					if (!this.shares) throw new HttpError(404, "shares unavailable");
+					const agent = q.get("agent") || undefined;
+					const session = q.get("session") || undefined;
+					return send(200, {
+						enabled: Boolean(this.cfg.peers.enabled),
+						webrtc: webrtcAvailable(),
+						service: resolveMeetService(this.cfg.peers.service),
+						shares: this.shares.list(agent || session ? { agent, session } : undefined),
+						remote: this.remoteShares?.list() ?? [],
+						...(this.remoteShares ? { displayName: this.remoteShares.displayName() } : {}),
+					});
+				}
+				if (parts[0] === "shares" && parts[1] === "remote" && parts[2]) {
+					if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+					if (parts.length === 3) {
+						const item = this.remoteShares.get(parts[2]);
+						if (!item) throw new HttpError(404, "live reference not found");
+						return send(200, item);
+					}
+					if (parts.length === 4 && parts[3] === "media") {
+						const ref = q.get("ref") ?? "";
+						if (!ref) throw new HttpError(400, "ref required");
+						res.setTimeout(0);
+						const reqWidth = parseThumbWidth(q.get("w"));
+						try {
+							const pic = await this.remoteShares.fetchMedia(parts[2], ref, reqWidth);
+							return sendPicture(pic, reqWidth ? null : q.get("w"));
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (parts.length === 5 && parts[3] === "a2a" && parts[4] === "card") {
+						res.setTimeout(0);
+						const agent = q.get("agent")?.trim() || undefined;
+						try {
+							return send(200, await this.remoteShares.a2aCards(parts[2], agent));
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+				}
+				if (url.pathname === "/peers/nearby") {
+					if (!this.peers) throw new HttpError(404, "peers unavailable");
+					const waitParam = num("wait");
+					const waitMs = waitParam !== undefined ? Math.max(0, Math.min(3000, waitParam)) : 800;
+					return send(200, { peers: await this.peers.scanNearby(waitMs) });
+				}
+				if (url.pathname === "/peers/chats") {
+					if (!this.peers) throw new HttpError(404, "peers unavailable");
+					const pinned = new Set(this.manager.pinned());
+					const zoneByKey = new Map<string, string>();
+					for (const z of this.manager.zones()) for (const m of z.members) if (!zoneByKey.has(m)) zoneByKey.set(m, z.id);
+					const archivedMap = this.manager.archived();
+					const chats = this.peers.listDirectChats().map((c) => {
+						const key = `${c.target}:${c.session}`;
+						const zone = zoneByKey.get(key);
+						const archived = archivedMap[key];
+						return { ...c, pinned: pinned.has(key), ...(zone ? { zone } : {}), ...(archived !== undefined ? { archived } : {}) };
+					});
+					return send(200, { chats });
+				}
+				if (url.pathname === "/peers/chat") {
+					if (!this.peers) throw new HttpError(404, "peers unavailable");
+					const peer = q.get("peer") ?? "";
+					const agent = q.get("agent") ?? "";
+					const session = q.get("session") ?? "";
+					if (!peer || !agent || !session) throw new HttpError(400, "peer, agent, and session required");
+					return send(200, await this.peers.syncDirectChat(peer, agent, session));
+				}
+				if (url.pathname === "/catalogs") return send(200, { catalogs: listCatalogs(this.cfg) });
+				if (url.pathname === "/catalogs/p2p") {
+					return send(200, listP2PCatalogs(this.peers, this.remoteShares));
+				}
+				if (parts[0] === "catalogs" && parts[1] === "agents" && parts[3] === "status" && parts.length === 4) {
+					const filesParam = q.get("files");
+					const files = filesParam ? filesParam.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+					try {
+						const status = await inspectCatalogSync(this.cfg, parts[2], {
+							refresh: q.get("refresh") === "1" || q.get("refresh") === "true",
+							includeDiff: q.get("diff") === "1" || q.get("diff") === "true",
+							includeContents: q.get("contents") === "1" || q.get("contents") === "true",
+							...(files?.length ? { files } : {}),
+						});
+						return send(200, status);
+					} catch (e) {
+						if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+						throw new HttpError(400, errText(e));
+					}
+				}
 				if (url.pathname === "/questions") {
 					const state = q.get("status") ?? "open";
 					if (!["open", "answered", "cancelled", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled" or "all"');
@@ -470,15 +782,46 @@ export class HttpServer {
 				throw new HttpError(404, "not found");
 			}
 
+			if (method === "PATCH") {
+				if (parts[0] === "catalogs" && parts.length === 2) {
+					const body = (await this.json(req, MAX_BODY)) as any;
+					if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled (boolean) required");
+					try {
+						return send(200, { catalog: setCatalogEnabled(this.cfg, parts[1], body.enabled) });
+					} catch (e) {
+						if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+						throw new HttpError(400, errText(e));
+					}
+				}
+				throw new HttpError(405, "method not allowed");
+			}
+
+			if (method === "DELETE") {
+				if (parts[0] === "catalogs" && parts.length === 2) {
+					try {
+						return send(200, removeCatalog(this.cfg, parts[1]));
+					} catch (e) {
+						if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+						throw new HttpError(400, errText(e));
+					}
+				}
+				throw new HttpError(405, "method not allowed");
+			}
+
 			if (method !== "POST") throw new HttpError(405, "method not allowed");
 			// A message may carry attached files; everything else stays small.
 			const isPrompt = parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3;
+			const isPeerChat = url.pathname === "/peers/chat";
+			const isShareUpload = url.pathname === "/shares/remote/upload";
+			const isShareA2ASend =
+				(parts[0] === "shares" && parts[1] === "remote" && parts.length === 5 && parts[3] === "a2a" && parts[4] === "send") ||
+				url.pathname === "/catalogs/p2p/invoke";
 			// (So does a file's text from an editor or imported design file: room for JSON/base64.)
 			const isFile =
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
 				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
-			const body = (await this.json(req, isPrompt || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
+			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isShareA2ASend || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
 			if (url.pathname === "/images/fetch") {
@@ -505,18 +848,199 @@ export class HttpServer {
 				const e = this.bus.publish(body.topic, body.payload ?? null, { source: "api", trust: body.trust === "untrusted" ? "untrusted" : "owner" });
 				return send(202, { id: e.id });
 			}
-			if (parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3) {
+			if (isPrompt) {
+				if (body.wait !== false && body.cancelOnDisconnect && res.destroyed) return;
 				const quotes = body.quotes === undefined ? undefined : readQuotes(body.quotes);
 				if (typeof quotes === "string") throw new HttpError(400, quotes);
 				const references = body.references === undefined ? undefined : readReferences(body.references);
 				if (typeof references === "string") throw new HttpError(400, references);
-				// A message may be files, quotes, or conversation references alone.
-				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
+				const designChips = body.designChips === undefined ? undefined : readDesignChips(body.designChips);
+				if (typeof designChips === "string") throw new HttpError(400, designChips);
+				// A message may be files, quotes, conversation references, or design chips that contribute prompt text.
+				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !(designChips?.length && formatDesignRefsNote(designChips)) && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
+				const sessionName = typeof body.session === "string" && body.session ? body.session : "main";
+				let target: PromptTarget | undefined;
+				if (body.target && typeof body.target === "object") {
+					const t = body.target as Record<string, unknown>;
+					if (t.kind === "room") target = { kind: "room" };
+					else if (t.kind === "local-agent" && typeof t.agent === "string" && t.agent.trim()) target = { kind: "local-agent", agent: t.agent.trim() };
+					else if (t.kind === "guest-agent" && typeof t.grantId === "string" && t.grantId.trim() && typeof t.agent === "string" && t.agent.trim()) {
+						target = { kind: "guest-agent", grantId: t.grantId.trim(), agent: t.agent.trim() };
+					} else throw new HttpError(400, "invalid prompt target");
+				}
+				let cleanPrompt = body.prompt;
+				let directMention = false;
+				const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+				const roomGuests = this.shares?.roomGuestAgents(parts[1], sessionName) ?? [];
+				if (!target && body.prompt.trimStart().startsWith("@")) {
+					const matchedGuest = matchRoomAgent(body.prompt, roomGuests);
+					if (matchedGuest && (matchedGuest.body || hasAttachments) && matchedGuest.agent.grantId) {
+						target = { kind: "guest-agent", grantId: matchedGuest.agent.grantId, agent: matchedGuest.agent.id };
+						cleanPrompt = matchedGuest.body || "See attached image.";
+					} else {
+						const localHandles = Object.keys(this.cfg.agents);
+						const matchedLocal = parseAddressedMention(body.prompt, localHandles);
+						if (matchedLocal && (matchedLocal.body || hasAttachments)) {
+							if (matchedLocal.handle !== parts[1]) {
+								target = { kind: "local-agent", agent: matchedLocal.handle };
+								cleanPrompt = matchedLocal.body || "See attached image.";
+							} else {
+								cleanPrompt = matchedLocal.body || "See attached image.";
+								directMention = true;
+							}
+						}
+					}
+				} else if (target?.kind === "local-agent" && target.agent === parts[1]) {
+					const matchedSelf = parseAddressedMention(body.prompt, [parts[1]]);
+					if (matchedSelf?.body) cleanPrompt = matchedSelf.body;
+					directMention = true;
+					target = undefined;
+				} else if (target?.kind === "local-agent") {
+					const matched = parseAddressedMention(body.prompt, [target.agent]);
+					if (matched?.body) cleanPrompt = matched.body;
+					else if (hasAttachments && !cleanPrompt.trim()) cleanPrompt = "See attached image.";
+				} else if (target?.kind === "guest-agent") {
+					const gt = target;
+					const g = roomGuests.find((a) => a.grantId === gt.grantId && a.id === gt.agent);
+					if (g) {
+						const matched = matchRoomAgent(body.prompt, [g]);
+						if (matched?.body) cleanPrompt = matched.body;
+						else if (hasAttachments && !cleanPrompt.trim()) cleanPrompt = "See attached image.";
+					}
+				}
+
+				const inSharedChat = Boolean(this.shares?.hasChatGuests(parts[1], sessionName));
+				if (inSharedChat) this.shares?.setHostTyping(parts[1], sessionName, false);
+				const speaker = os.hostname().replace(/\.local$/i, "");
+				const mentionedHandles = extractMentionedHandles(body.prompt);
+				// Admit any local host agents the owner explicitly @-mentioned in a shared room (including secondary mentions like "@main and @deepseek ...").
+				if (inSharedChat && mentionedHandles.length) {
+					const localIds = Object.keys(this.cfg.agents);
+					for (const h of mentionedHandles) {
+						const base = h.split(":")[0].toLowerCase();
+						const match = localIds.find((id) => id.toLowerCase() === base);
+						if (match && match !== parts[1]) this.shares?.allowHostAgentInRoom(parts[1], sessionName, match);
+					}
+				}
+				// When the owner @-mentions multiple agents in one sentence (e.g. "@main and @pine-social play tic tac toe"), keep the full sentence intact so the primary agent sees the complete instruction.
+				if (mentionedHandles.length > 1) cleanPrompt = body.prompt;
+				const roomGen = inSharedChat ? this.manager.resetRoomChain(parts[1], sessionName) : undefined;
+
+				if (target) {
+					const task = this.manager.submitAddressedTurn({
+						agent: parts[1],
+						session: sessionName,
+						prompt: cleanPrompt,
+						shown: body.prompt,
+						target,
+						...(hasAttachments ? { attachments: body.attachments } : {}),
+					});
+					// After this primary addressed target finishes, honor any @mentions in its reply (bounded agent-to-agent hops) plus any remaining secondary @mentions from the owner's prompt (deduped).
+					if (inSharedChat && target.kind !== "room") {
+						const excludeKey =
+							target.kind === "local-agent"
+								? `host::${target.agent}`
+								: `guest:${target.grantId}:${target.agent}`;
+						const speakerName =
+							target.kind === "local-agent"
+								? `${target.agent} (${speaker}'s agent)`
+								: `${target.agent} (${roomGuests.find((g) => g.grantId === target.grantId && g.id === target.agent)?.ownerName ?? "remote"}'s agent)`;
+						const sourceTrust: "owner" | "untrusted" = target.kind === "local-agent" ? "owner" : "untrusted";
+						const grantId = target.kind === "guest-agent" ? target.grantId : undefined;
+						void this.manager.wait(task.id).then(
+							(res) => {
+								const chained =
+									res.status === "done" && res.text
+										? this.manager.chainRoomAgentReply({
+												agent: parts[1],
+												session: sessionName,
+												text: res.text,
+												speakerKey: excludeKey,
+												speakerName,
+												sourceTrust,
+												grantId,
+												generation: roomGen,
+											})
+										: new Set<string>();
+								const excludeKeys = new Set<string>([excludeKey, ...chained]);
+								this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, {
+									speaker,
+									onlyMentioned: true,
+									excludeKeys,
+									generation: roomGen,
+								});
+							},
+							() => {},
+						);
+					}
+					if (target.kind === "room" || body.wait === false) return send(202, { task: task.id });
+					res.setTimeout(0);
+					return send(200, await this.manager.wait(task.id));
+				}
+
+				// Recognize mid-sentence @<own-agent> mentions (e.g. "hey @main your move") as direct mentions too.
+				if (inSharedChat && !directMention) {
+					const ownLower = parts[1].toLowerCase();
+					const mentioned = mentionedHandles.map((h) => h.toLowerCase());
+					if (mentioned.some((h) => h === ownLower || h.startsWith(`${ownLower}:`))) {
+						directMention = true;
+					}
+				}
+
+				const ambient = inSharedChat && !directMention;
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
-				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, via: body.via === "app" ? "app" : undefined });
+				const task = this.manager.submit({ agent: parts[1], prompt: cleanPrompt, shown: cleanPrompt !== body.prompt ? body.prompt : undefined, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined, ...(ambient ? { ambient: true } : {}), ...(directMention ? { directMention: true } : {}) });
+				if (inSharedChat) {
+					const ownKey = `host::${parts[1]}`;
+					if (directMention) {
+						// Multi-@mention (e.g. "@main and @pine-social you two play tic tac toe, @deepseek bake a cookie"):
+						// honor @mentions in `main`'s reply first (passing `main`'s move), then wake any remaining secondary @mentions from the owner's prompt once.
+						void this.manager.wait(task.id).then(
+							(res) => {
+								const chained =
+									res.status === "done" && res.text
+										? this.manager.chainRoomAgentReply({
+												agent: parts[1],
+												session: sessionName,
+												text: res.text,
+												speakerKey: ownKey,
+												speakerName: `${parts[1]} (${speaker}'s agent)`,
+												sourceTrust: "owner",
+												generation: roomGen,
+											})
+										: new Set<string>();
+								this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, {
+									speaker,
+									onlyMentioned: true,
+									excludeKeys: chained,
+									generation: roomGen,
+								});
+							},
+							() => {},
+						);
+					} else {
+						// Plain room message (or mid-sentence @mention of another room agent): fan out now, and if `main` decides to speak and @-mentions another room agent, chain that too.
+						this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker, generation: roomGen });
+						void this.manager.wait(task.id).then(
+							(res) => {
+								if (res.status !== "done" || !res.text) return;
+								this.manager.chainRoomAgentReply({
+									agent: parts[1],
+									session: sessionName,
+									text: res.text,
+									speakerKey: ownKey,
+									speakerName: `${parts[1]} (${speaker}'s agent)`,
+									sourceTrust: "owner",
+									generation: roomGen,
+								});
+							},
+							() => {},
+						);
+					}
+				}
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
-				res.once("close", () => !res.writableEnded && body.cancelOnDisconnect && this.manager.cancel(task.id));
+				if (body.cancelOnDisconnect) res.once("close", () => !res.writableEnded && this.manager.cancel(task.id));
 				return send(200, await this.manager.wait(task.id));
 			}
 			// The Pine app: a command of an answer that the owner ran in their terminal is still running, or has ended.
@@ -628,6 +1152,315 @@ export class HttpServer {
 				const made = await this.manager.addAgent(spec);
 				return send(200, { id: made.id, workspace: made.workspace });
 			}
+			// Decentralized Git/local/ARD agent & plugin catalogs.
+			if (url.pathname === "/catalogs") {
+				if (typeof body.source !== "string" || !body.source.trim()) throw new HttpError(400, "source required");
+				if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
+				if (body.name !== undefined && typeof body.name !== "string") throw new HttpError(400, "name must be a string");
+				if (body.format !== undefined && body.format !== "marketplace" && body.format !== "ard") {
+					throw new HttpError(400, 'format must be "marketplace" or "ard"');
+				}
+				if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be a boolean");
+				if (body.refresh !== undefined && typeof body.refresh !== "boolean") throw new HttpError(400, "refresh must be a boolean");
+				try {
+					const catalog = await addCatalog(this.cfg, {
+						...(typeof body.id === "string" && body.id.trim() ? { id: body.id.trim() } : {}),
+						...(typeof body.name === "string" && body.name.trim() ? { name: body.name.trim() } : {}),
+						...(body.format === "marketplace" || body.format === "ard" ? { format: body.format } : {}),
+						source: body.source.trim(),
+						...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+						refresh: body.refresh === true,
+					});
+					return send(200, { catalog });
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[1] === "p2p" && parts.length === 3) {
+				const peerErrorToHttp = (err: unknown): never => {
+					if (err instanceof PeerError) {
+						const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+						throw new HttpError(status, err.message);
+					}
+					throw new HttpError(400, errText(err));
+				};
+				const parseKind = (raw: unknown): P2PSourceKind => {
+					if (raw === "peer" || raw === "share") return raw;
+					throw new HttpError(400, 'sourceKind must be "peer" or "share"');
+				};
+				if (parts[2] === "refresh") {
+					if (body.sourceKind !== undefined && body.sourceKind !== "peer" && body.sourceKind !== "share") {
+						throw new HttpError(400, 'sourceKind must be "peer" or "share"');
+					}
+					if (body.sourceId !== undefined && typeof body.sourceId !== "string") {
+						throw new HttpError(400, "sourceId must be a string");
+					}
+					res.setTimeout(0);
+					try {
+						const snap = await refreshP2PCatalogs(this.peers, this.remoteShares, {
+							...(body.sourceKind ? { sourceKind: body.sourceKind as P2PSourceKind } : {}),
+							...(typeof body.sourceId === "string" && body.sourceId.trim() ? { sourceId: body.sourceId.trim() } : {}),
+						});
+						return send(200, snap);
+					} catch (e) {
+						return peerErrorToHttp(e);
+					}
+				}
+				if (parts[2] === "invoke") {
+					const sourceKind = parseKind(body.sourceKind);
+					if (typeof body.sourceId !== "string" || !body.sourceId.trim()) throw new HttpError(400, "sourceId required");
+					if (typeof body.agentId !== "string" || !body.agentId.trim()) throw new HttpError(400, "agentId required");
+					if (body.prompt !== undefined && typeof body.prompt !== "string") throw new HttpError(400, "prompt must be a string");
+					res.setTimeout(0);
+					try {
+						const invoked = await invokeP2PCatalogAgent(this.peers, this.remoteShares, {
+							sourceKind,
+							sourceId: body.sourceId.trim(),
+							agentId: body.agentId.trim(),
+							...(typeof body.prompt === "string" ? { prompt: body.prompt } : {}),
+							...(body.message && typeof body.message === "object" ? { message: body.message } : {}),
+							...(body.configuration && typeof body.configuration === "object" ? { configuration: body.configuration } : {}),
+						});
+						return send(200, invoked);
+					} catch (e) {
+						return peerErrorToHttp(e);
+					}
+				}
+				if (parts[2] === "clone") {
+					const sourceKind = parseKind(body.sourceKind);
+					if (typeof body.sourceId !== "string" || !body.sourceId.trim()) throw new HttpError(400, "sourceId required");
+					if (typeof body.agentId !== "string" || !body.agentId.trim()) throw new HttpError(400, "agentId required");
+					if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
+					if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
+					if (
+						body.env !== undefined &&
+						(!body.env || typeof body.env !== "object" || Array.isArray(body.env) || Object.values(body.env).some((v: unknown) => typeof v !== "string"))
+					) {
+						throw new HttpError(400, "env must be an object of string values");
+					}
+					const dryRun = body.dryRun === true;
+					const env = !dryRun && body.env ? (body.env as Record<string, string>) : undefined;
+					res.setTimeout(0);
+					try {
+						const cloned = await cloneP2PCatalogAgent(this.cfg, this.peers, this.remoteShares, this.manager, {
+							sourceKind,
+							sourceId: body.sourceId.trim(),
+							agentId: body.agentId.trim(),
+							...(typeof body.id === "string" && body.id.trim() ? { id: body.id.trim() } : {}),
+							dryRun,
+							...(env ? { env } : {}),
+						});
+						return send(200, cloned);
+					} catch (e) {
+						return peerErrorToHttp(e);
+					}
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "enabled" && parts.length === 3) {
+				if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled (boolean) required");
+				try {
+					return send(200, { catalog: setCatalogEnabled(this.cfg, parts[1], body.enabled) });
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "remove" && parts.length === 3) {
+				try {
+					return send(200, removeCatalog(this.cfg, parts[1]));
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "refresh" && parts.length === 3) {
+				try {
+					return send(200, { catalog: await refreshCatalog(this.cfg, parts[1]) });
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "install" && parts.length === 3) {
+				if (typeof body.plugin !== "string" || !body.plugin.trim()) throw new HttpError(400, "plugin required");
+				if (body.mode !== undefined && body.mode !== "agent" && body.mode !== "attach") {
+					throw new HttpError(400, 'mode must be "agent" or "attach"');
+				}
+				if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
+				if (body.agentId !== undefined && typeof body.agentId !== "string") throw new HttpError(400, "agentId must be a string");
+				if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
+				if (body.env !== undefined && (!body.env || typeof body.env !== "object" || Array.isArray(body.env) || Object.values(body.env).some((v: unknown) => typeof v !== "string"))) {
+					throw new HttpError(400, "env must be an object of string values");
+				}
+				const dryRun = body.dryRun === true;
+				const env = !dryRun && body.env ? (body.env as Record<string, string>) : undefined;
+				try {
+					const installed = await this.manager.installCatalogPlugin(parts[1], body.plugin.trim(), {
+						...(body.mode ? { mode: body.mode } : {}),
+						...(typeof body.id === "string" && body.id.trim() ? { id: body.id.trim() } : {}),
+						...(typeof body.agentId === "string" && body.agentId.trim() ? { agentId: body.agentId.trim() } : {}),
+						dryRun,
+						...(env ? { env } : {}),
+					});
+					return send(200, installed);
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[1] === "agents" && parts[3] === "sync-base" && parts.length === 4) {
+				if (body.refresh !== undefined && typeof body.refresh !== "boolean") throw new HttpError(400, "refresh must be a boolean");
+				if (body.syncSkills !== undefined && typeof body.syncSkills !== "boolean") throw new HttpError(400, "syncSkills must be a boolean");
+				try {
+					const res = await advanceCatalogBase(this.cfg, parts[2], {
+						refresh: body.refresh === true,
+						syncSkills: body.syncSkills === true,
+					});
+					if (res.skillsUpdated) this.manager.agentsChanged(parts[2]);
+					return send(200, res);
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[1] === "agents" && parts[3] === "stage-upstream" && parts.length === 4) {
+				if (typeof body.outDir !== "string" || !body.outDir.trim()) throw new HttpError(400, "outDir required");
+				if (body.includeLocal !== undefined && typeof body.includeLocal !== "boolean") throw new HttpError(400, "includeLocal must be a boolean");
+				if (body.files !== undefined && (!Array.isArray(body.files) || body.files.some((v: unknown) => typeof v !== "string"))) {
+					throw new HttpError(400, "files must be an array of strings");
+				}
+				try {
+					const res = await stageUpstreamBundle(this.cfg, parts[2], body.outDir.trim(), {
+						includeLocal: body.includeLocal !== false,
+						...(Array.isArray(body.files) && body.files.length ? { files: body.files } : {}),
+					});
+					return send(200, res);
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			// Import an Agent Plugins 1.1.0 bundle (preview when dryRun: true, live-reloaded agent when false).
+			if (url.pathname === "/agents/import") {
+				if (typeof body.source !== "string" || !body.source.trim()) throw new HttpError(400, "source required");
+				if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
+				if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
+				if (body.env !== undefined && (!body.env || typeof body.env !== "object" || Array.isArray(body.env) || Object.values(body.env).some((v: unknown) => typeof v !== "string"))) {
+					throw new HttpError(400, "env must be an object of string values");
+				}
+				const dryRun = body.dryRun === true;
+				const env = !dryRun && body.env ? (body.env as Record<string, string>) : undefined;
+				const targetId = typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined;
+				try {
+					const imported = await this.manager.importAgent(body.source.trim(), { ...(targetId ? { id: targetId } : {}), dryRun, ...(env ? { env } : {}) });
+					return send(200, {
+						id: imported.id,
+						...(imported.description ? { description: imported.description } : {}),
+						...(imported.version ? { version: imported.version } : {}),
+						workspace: imported.workspace,
+						skills: imported.skills,
+						mcpServers: imported.mcpServers,
+						requiredEnv: imported.requiredEnv,
+						missingEnv: imported.missingEnv,
+						automations: imported.disabledItems,
+						disabledItems: imported.disabledItems,
+						dryRun: imported.dryRun,
+					});
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+			}
+			// Export an existing agent as a secret-free Agent Plugins 1.1.0 ZIP archive or folder (or preview when dryRun: true).
+			if (parts[0] === "agents" && parts[2] === "export" && parts.length === 3) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const format = body.format === undefined ? (body.outDir !== undefined ? "dir" : "zip") : body.format;
+				if (format !== "zip" && format !== "dir") throw new HttpError(400, 'format must be "zip" or "dir"');
+				if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
+				if (body.include !== undefined && (!Array.isArray(body.include) || body.include.some((x: unknown) => typeof x !== "string"))) {
+					throw new HttpError(400, "include must be an array of relative workspace paths");
+				}
+				if (body.includeSoul !== undefined && typeof body.includeSoul !== "boolean") {
+					throw new HttpError(400, "includeSoul must be a boolean");
+				}
+				if (body.includeTools !== undefined && typeof body.includeTools !== "boolean") {
+					throw new HttpError(400, "includeTools must be a boolean");
+				}
+				if (body.includeMemory !== undefined && typeof body.includeMemory !== "boolean") {
+					throw new HttpError(400, "includeMemory must be a boolean");
+				}
+				if (body.includeAutomations !== undefined && typeof body.includeAutomations !== "boolean") {
+					throw new HttpError(400, "includeAutomations must be a boolean");
+				}
+				if (body.includeDefaults !== undefined && typeof body.includeDefaults !== "boolean") {
+					throw new HttpError(400, "includeDefaults must be a boolean");
+				}
+				if (body.skills !== undefined && (!Array.isArray(body.skills) || body.skills.some((x: unknown) => typeof x !== "string"))) {
+					throw new HttpError(400, "skills must be an array of skill names");
+				}
+				if (body.mcpServers !== undefined && (!Array.isArray(body.mcpServers) || body.mcpServers.some((x: unknown) => typeof x !== "string"))) {
+					throw new HttpError(400, "mcpServers must be an array of MCP server names");
+				}
+				let automationsFilter: { sources?: string[]; routes?: string[]; schedules?: string[] } | undefined;
+				if (body.automations !== undefined) {
+					if (!body.automations || typeof body.automations !== "object" || Array.isArray(body.automations)) {
+						throw new HttpError(400, "automations must be an object with optional sources/routes/schedules arrays");
+					}
+					const a = body.automations as Record<string, unknown>;
+					for (const k of ["sources", "routes", "schedules"] as const) {
+						if (a[k] !== undefined && (!Array.isArray(a[k]) || (a[k] as unknown[]).some((x) => typeof x !== "string"))) {
+							throw new HttpError(400, `automations.${k} must be an array of strings`);
+						}
+					}
+					automationsFilter = {
+						...(Array.isArray(a.sources) ? { sources: a.sources as string[] } : {}),
+						...(Array.isArray(a.routes) ? { routes: a.routes as string[] } : {}),
+						...(Array.isArray(a.schedules) ? { schedules: a.schedules as string[] } : {}),
+					};
+				}
+				if (body.version !== undefined && typeof body.version !== "string") {
+					throw new HttpError(400, "version must be a semver string");
+				}
+				const opts = {
+					...(Array.isArray(body.include) ? { include: body.include as string[] } : {}),
+					includeSoul: body.includeSoul !== false,
+					includeTools: body.includeTools !== false,
+					includeMemory: body.includeMemory === true,
+					includeAutomations: body.includeAutomations !== false,
+					includeDefaults: body.includeDefaults !== false,
+					...(Array.isArray(body.skills) ? { skills: body.skills as string[] } : {}),
+					...(Array.isArray(body.mcpServers) ? { mcpServers: body.mcpServers as string[] } : {}),
+					...(automationsFilter ? { automations: automationsFilter } : {}),
+					...(typeof body.version === "string" ? { version: body.version } : {}),
+				};
+				if (body.dryRun === true) {
+					try {
+						return send(200, await previewExportAgentBundle(this.cfg, parts[1], opts));
+					} catch (e) {
+						throw new HttpError(400, errText(e));
+					}
+				}
+				if (format === "zip") {
+					try {
+						const packed = await exportAgentBundleZipEntries(this.cfg, parts[1], opts);
+						const totalBytes = packed.entries.reduce((sum, entry) => sum + (entry.data?.length ?? 0), 0);
+						return await sendDownload({ kind: "zip", name: packed.filename, entries: packed.entries, totalBytes });
+					} catch (e) {
+						throw new HttpError(400, errText(e));
+					}
+				}
+				if (typeof body.outDir !== "string" || !body.outDir.trim() || body.outDir.includes("\0")) {
+					throw new HttpError(400, 'outDir required for directory export (or pass format: "zip")');
+				}
+				const resolvedOut = path.resolve(expandHome(body.outDir.trim()));
+				if (isInside(realish(this.cfg.home), realish(resolvedOut))) {
+					throw new HttpError(400, "cannot export into pine's home directory");
+				}
+				try {
+					return send(200, await exportAgentBundle(this.cfg, parts[1], resolvedOut, opts));
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+			}
 			// (An address of its own, and the agent's name once more in the body: "/agents/<id>/remove" removes a conversation.)
 			if (parts[0] === "agents" && parts[2] === "erase" && parts.length === 3) {
 				if (body.agent !== parts[1]) throw new HttpError(400, `to remove the agent ${parts[1]} with everything it has, send { "agent": "${parts[1]}" }`);
@@ -692,11 +1525,14 @@ export class HttpServer {
 				}
 			}
 			if (parts[0] === "agents" && parts[2] === "subscriptions" && parts.length === 3) {
-				if (!this.sources) throw new HttpError(404, "not found");
+				if (!this.sources && !this.schedules) throw new HttpError(404, "not found");
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				if (typeof body.paused !== "boolean") throw new HttpError(400, "paused (boolean) required");
-				const res = await this.sources.setSubscriptionsPaused(parts[1], body.paused);
-				return send(200, { subscriptions: res.count, subscriptionsPaused: res.paused });
+				const res = this.sources
+					? await this.sources.setSubscriptionsPaused(parts[1], body.paused)
+					: { count: 0, paused: this.schedules!.setPausedStandalone(parts[1], body.paused) };
+				const scheds = this.schedules?.countFor(parts[1]) ?? 0;
+				return send(200, { subscriptions: res.count, ...(scheds ? { schedules: scheds } : {}), subscriptionsPaused: res.paused });
 			}
 			if (parts[0] === "agents" && (parts[2] === "subscribe" || parts[2] === "unsubscribe") && parts.length === 3) {
 				if (!this.sources) throw new HttpError(404, "not found");
@@ -731,35 +1567,150 @@ export class HttpServer {
 			}
 			// The tabs a UI has open, kept so that it opens with the same ones next time.
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
-			if (parts[0] === "agents" && parts[2] === "folder" && parts.length === 3) {
-				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+			// Durable owner sidebar configuration synced across devices (colors, folder names, pins, zone views, group/sort).
+			if (url.pathname === "/ui/sidebar") return send(200, this.manager.saveUiSidebar(body));
+			// Daemon-owned Remote Access (ADR 0014): owner-only control-API mutations (Rule 1 / Rule 10).
+			if (parts[0] === "access" && parts.length === 2) {
+				if (!this.access) throw new HttpError(404, "remote access unavailable");
 				try {
-					const r = await this.manager.setFolder(parts[1], String(body.session ?? "main"), typeof body.folder === "string" && body.folder ? body.folder : null);
-					return send(200, { ...r, ...(r.folder && inRepo(r.folder) ? { repo: true } : {}) });
+					if (parts[1] === "set") return send(200, await this.access.set(parseAccessChange(body)));
+					if (parts[1] === "pair") return send(200, await this.access.openPairing());
+					if (parts[1] === "cancel") {
+						await this.access.cancelPairing();
+						return send(200, { ok: true });
+					}
+					if (parts[1] === "test-pair") {
+						const svc = typeof body.service === "string" ? body.service : "";
+						const opened = svc ? await this.access.testPairing(svc) : undefined;
+						return send(200, { pairing: opened ?? null });
+					}
+					if (parts[1] === "answer") {
+						await this.access.answer(
+							body.yes === true,
+							typeof body.id === "string" ? body.id.slice(0, 64) : undefined,
+							typeof body.digits === "string" ? body.digits.slice(0, 8) : undefined,
+						);
+						return send(200, { ok: true });
+					}
+					if (parts[1] === "remove") {
+						if (typeof body.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id)) {
+							throw new HttpError(400, "That device is not in the list.");
+						}
+						const removed = await this.access.remove(body.id);
+						return send(200, { ok: true, removed });
+					}
+					if (parts[1] === "migrate") {
+						const result = await this.access.migrate({
+							prefs: body.prefs,
+							vaultJson: typeof body.vaultJson === "string" ? body.vaultJson : undefined,
+						});
+						return send(200, result);
+					}
 				} catch (e) {
-					throw new HttpError(409, errText(e));
+					if (e instanceof HttpError) throw e;
+					throw new HttpError(400, errText(e));
 				}
 			}
-			// Groups of conversations: a conversation put into one or out of it, and a group made, renamed,
-			// removed (with the conversations in it) or the list sorted. The owner's hand, like a pin.
-			if (parts[0] === "agents" && (parts[2] === "group" || parts[2] === "groups") && parts.length === 3) {
-				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
-				const m = this.manager;
-				const id = parts[1];
+			// Mobile push notification registration, focus heartbeats, and E2E inline actions.
+			if (parts[0] === "ui" && parts[1] === "push" && parts.length === 3) {
+				if (!this.push) throw new HttpError(404, "push unavailable");
+				try {
+					if (parts[2] === "device") {
+						const info = this.push.registerDevice({
+							deviceId: body.deviceId,
+							platform: body.platform,
+							token: body.token,
+							pushKey: body.pushKey,
+							apnsEnv: body.apnsEnv,
+							liveActivities: body.liveActivities,
+							liveStartToken: body.liveStartToken,
+							service: body.service,
+							name: body.name,
+						});
+						return send(200, { ok: true, ...info });
+					}
+					if (parts[2] === "live-token") {
+						const updated = this.push.setLiveToken(String(body.deviceId ?? ""), String(body.conversation ?? ""), body.token === null || body.token === undefined ? null : String(body.token));
+						return send(200, { ok: true, updated });
+					}
+					if (parts[2] === "remove") {
+						const removed = this.push.removeDevice(String(body.deviceId ?? ""));
+						return send(200, { ok: true, removed });
+					}
+					if (parts[2] === "focus") {
+						this.push.setFocus(typeof body.clientId === "string" ? body.clientId : "desktop", body.focused === true);
+						return send(200, { ok: true });
+					}
+					if (parts[2] === "action") {
+						const result = this.push.executeAction({
+							deviceId: String(body.deviceId ?? ""),
+							sealed: String(body.sealed ?? ""),
+							machineId: typeof body.machineId === "string" ? body.machineId : undefined,
+						});
+						return send(result.status, result);
+					}
+					if (parts[2] === "test") {
+						const result = await this.push.sendTest(typeof body.deviceId === "string" && body.deviceId ? body.deviceId : undefined);
+						return send(200, { ok: true, ...result });
+					}
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+			}
+			// Custom cross-agent sidebar zones (generalizing Pinned): owner's hand only.
+			if (url.pathname === "/zones") {
 				const text = (v: unknown, what: string) => {
 					if (typeof v !== "string" || !v.trim()) throw new HttpError(400, what);
 					return v;
 				};
+				const parseMembers = (v: unknown): Array<{ agent: string; session: string }> => {
+					if (!Array.isArray(v)) throw new HttpError(400, "items: array of { agent, session }");
+					return v.map((item) => {
+						if (!item || typeof item !== "object") throw new HttpError(400, "items: each entry needs agent and session");
+						const r = item as Record<string, unknown>;
+						return { agent: text(r.agent, "agent: the agent's id"), session: text(r.session, "session: the conversation's name") };
+					});
+				};
 				try {
-					if (parts[2] === "group") return send(200, m.setGroup(id, text(body.session, "session: the conversation's name"), typeof body.group === "string" ? body.group : null));
-					if (body.action === "add") return send(200, m.addGroup(id, text(body.name, "name: the group's name")));
-					if (body.action === "rename") return send(200, m.renameGroup(id, text(body.name, "name: the group's name"), text(body.to, "to: the group's new name")));
-					if (body.action === "remove") return send(200, await m.removeGroup(id, text(body.name, "name: the group's name")));
-					if (body.action === "order") return send(200, m.setGroupOrder(id, body.to));
+					if (body.action === "add") {
+						const members = body.items !== undefined ? parseMembers(body.items) : undefined;
+						return send(200, this.manager.addZone(typeof body.name === "string" ? body.name : undefined, { ...(typeof body.onlyHere === "boolean" ? { onlyHere: body.onlyHere } : {}), ...(typeof body.icon === "string" ? { icon: body.icon } : {}), ...(members ? { members } : {}) }));
+					}
+					if (body.action === "rename") return send(200, this.manager.renameZone(text(body.id, "id: the zone's id"), text(body.to, "to: the zone's new name")));
+					if (body.action === "icon") {
+						if (body.icon !== null && body.icon !== undefined && typeof body.icon !== "string") throw new HttpError(400, "icon: a single emoji, or empty/null to clear");
+						return send(200, this.manager.setZoneIcon(text(body.id, "id: the zone's id"), body.icon ?? null));
+					}
+					if (body.action === "only-here") return send(200, this.manager.setZoneOnlyHere(text(body.id, "id: the zone's id"), body.onlyHere !== false));
+					if (body.action === "move") {
+						if (typeof body.to !== "number" || !Number.isFinite(body.to)) throw new HttpError(400, "to: target index");
+						return send(200, this.manager.moveZone(text(body.id, "id: the zone's id"), body.to));
+					}
+					if (body.action === "remove") return send(200, this.manager.removeZone(text(body.id, "id: the zone's id")));
+					if (body.action === "set") {
+						const items = parseMembers(body.items);
+						const zoneId = typeof body.zone === "string" && body.zone.trim() ? body.zone.trim() : null;
+						return send(200, this.manager.setZone(items, zoneId));
+					}
+					if (body.action === "archive") {
+						const items = parseMembers(body.items);
+						return send(200, this.manager.archiveSessions(items, body.archived !== false));
+					}
 				} catch (e) {
 					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
 				}
-				throw new HttpError(400, 'action: "add", "rename", "remove" or "order"');
+				throw new HttpError(400, 'action: "add", "rename", "icon", "only-here", "move", "remove", "set" or "archive"');
+			}
+			if (parts[0] === "agents" && parts[2] === "folder" && parts.length === 3) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				try {
+					const r = await this.manager.setFolder(parts[1], String(body.session ?? "main"), typeof body.folder === "string" && body.folder ? body.folder : null);
+					const needsBypass = this.manager.folderNeedsBypass(parts[1], r.folder);
+					return send(200, { ...r, ...(r.folder && inRepo(r.folder) ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}) });
+				} catch (e) {
+					if (e && typeof e === "object" && (e as { needsBypass?: boolean }).needsBypass) return send(409, { error: errText(e), needsBypass: true });
+					throw new HttpError(409, errText(e));
+				}
 			}
 			if (parts[0] === "agents" && parts[2] === "bookmarks" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
@@ -776,7 +1727,8 @@ export class HttpServer {
 				throw new HttpError(400, 'action: "add" or "remove"');
 			}
 			if (parts[0] === "agents" && ["remove", "rename", "pin", "move"].includes(parts[2]) && parts.length === 3) {
-				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const peerPin = parts[2] === "pin" && /^[^:@~\s]+@[^:@~\s]+$/.test(parts[1]);
+				if (!this.cfg.agents[parts[1]] && !peerPin) throw new HttpError(404, "no such agent");
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				try {
 					// The owner hands a conversation to another agent (`to`): no agent has a tool for it.
@@ -789,6 +1741,18 @@ export class HttpServer {
 					return send(200, await this.manager.removeSession(parts[1], body.session));
 				} catch (e) {
 					throw new HttpError(409, errText(e));
+				}
+			}
+			// On-demand title regeneration: owner-only via the control API.
+			if (parts[0] === "agents" && parts[2] === "title" && parts[3] === "regenerate" && parts.length === 4) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
+				try {
+					res.setTimeout(0);
+					return send(200, await this.manager.regenerateChatTitle(parts[1], body.session));
+				} catch (e) {
+					if (e instanceof HttpError) throw e;
+					throw new HttpError(400, errText(e));
 				}
 			}
 			// Goal mode & swarms: the owner's to start, pause, resume and clear; no tool reaches them.
@@ -808,6 +1772,36 @@ export class HttpServer {
 					throw new HttpError(400, errText(e));
 				}
 			}
+			// Ephemeral side questions (/btw): answered from the conversation snapshot without steering, pausing a goal, or mutating history.
+			if (parts[0] === "agents" && parts[2] === "btw" && parts.length === 3) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const session = String(body.session ?? "main");
+				if (typeof body.question !== "string" || !body.question.trim()) throw new HttpError(400, "question required");
+				const wait = body.wait !== false;
+				let started: { id: string; promise: Promise<{ id: string; answer: string; model?: string }> };
+				try {
+					const gone = wait ? new AbortController() : undefined;
+					if (gone) res.once("close", () => res.writableEnded || gone.abort());
+					started = this.manager.btw.start(parts[1], session, body.question, gone?.signal);
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+				if (!wait) {
+					// Errors are reported on the SSE stream (`agent/<id>/btw` phase: "error").
+					void started.promise.catch(() => {});
+					return send(202, { id: started.id });
+				}
+				try {
+					return send(200, await started.promise);
+				} catch (e) {
+					throw new HttpError(500, errText(e));
+				}
+			}
+			if (parts[0] === "agents" && parts[2] === "btw" && parts[3] === "cancel" && parts.length === 4) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+				return send(200, { cancelled: this.manager.btw.cancel(body.id) });
+			}
 			// What the owner does in a conversation's browser, in a UI that shows it: clicks and keys, or an address.
 			// Only here: no agent has a tool for it, and the browser's own server checks every piece.
 			if (parts[0] === "agents" && parts[2] === "browser" && (parts[3] === "input" || parts[3] === "open" || parts[3] === "inspect") && parts.length === 4) {
@@ -818,16 +1812,28 @@ export class HttpServer {
 				if (typeof body.url !== "string" || !body.url.trim()) throw new HttpError(400, "url required");
 				return send(200, await this.manager.browserOpen(parts[1], session, body.url));
 			}
+			// Owner-only: bring the currently previewed app window to the front on the host computer.
+			if (parts[0] === "agents" && parts[2] === "computer" && parts[3] === "focus" && parts.length === 4) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const session = String(body.session ?? "main");
+				return send(200, { ok: await this.manager.computerFocus(parts[1], session) });
+			}
 			// Conversation Design pane state synced between the owner's UI and the daemon (so the agent knows what is open/selected/pinned).
 			if (parts[0] === "agents" && parts[2] === "design" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				const session = String(body.session ?? "main");
 				return send(200, this.manager.setDesign(parts[1], session, body, "owner"));
 			}
-			// Design workspace and frame CRUD + file/folder import under `agents/<id>/designs/`.
+			// Design workspace and frame CRUD + file/folder import and scope moves.
 			if (parts[0] === "agents" && parts[2] === "design" && parts.length >= 4) {
-				const designsRoot = this.manager.designsDir(parts[1]);
+				const agentId = parts[1];
+				if (!this.manager.designsDir(agentId)) throw new HttpError(404, "no such agent");
+				const session = typeof body.session === "string" && body.session.trim() ? body.session.trim() : undefined;
+				const scope: DesignScope = isDesignScope(body.scope) ? body.scope : "agent";
+				const designsRoot = this.manager.designsDir(agentId, session, scope);
 				if (!designsRoot) throw new HttpError(404, "no such agent");
+				if (scope === "session" && !session) throw new HttpError(400, "session required for session-scoped designs");
+				const withScope = <T extends { slug: string }>(ws: T) => ({ ...ws, scope });
 				try {
 					if (parts[3] === "workspace" && parts.length === 4) {
 						const preset = isDesignPreset(body.preset) ? (body.preset as DesignPreset) : undefined;
@@ -837,32 +1843,42 @@ export class HttpServer {
 							preset,
 							blank: body.blank !== false,
 						});
-						return send(200, { workspace: ws });
+						return send(200, { workspace: withScope(ws) });
 					}
 					if (parts[3] === "workspace" && parts[4] === "rename" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.name !== "string") throw new HttpError(400, "workspace and name required");
-						return send(200, { workspace: await renameDesignWorkspace(designsRoot, body.workspace, body.name) });
+						return send(200, { workspace: withScope(await renameDesignWorkspace(designsRoot, body.workspace, body.name)) });
 					}
 					if (parts[3] === "workspace" && parts[4] === "delete" && parts.length === 5) {
 						if (typeof body.workspace !== "string") throw new HttpError(400, "workspace required");
 						await deleteDesignWorkspace(designsRoot, body.workspace);
 						return send(200, { ok: true });
 					}
+					if (parts[3] === "workspace" && parts[4] === "move-scope" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || !isDesignScope(body.toScope)) throw new HttpError(400, "workspace and toScope required");
+						if (!session) throw new HttpError(400, "session required to move workspace scope");
+						const destRoot = this.manager.designsDir(agentId, session, body.toScope);
+						if (!destRoot) throw new HttpError(404, "no such agent");
+						const moved = await moveDesignWorkspace(designsRoot, body.workspace, destRoot, { destScope: body.toScope });
+						const cur = this.manager.designOf(agentId, session);
+						if (cur.workspace === body.workspace && (cur.scope ?? "agent") === scope) {
+							this.manager.setDesign(agentId, session, { workspace: moved.slug, scope: body.toScope }, "owner");
+						}
+						return send(200, { workspace: moved });
+					}
 					if (parts[3] === "workspace" && parts[4] === "layout" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || !Array.isArray(body.frames)) throw new HttpError(400, "workspace and frames required");
-						return send(200, { workspace: await updateWorkspaceLayout(designsRoot, body.workspace, body.frames) });
+						return send(200, { workspace: withScope(await updateWorkspaceLayout(designsRoot, body.workspace, body.frames)) });
 					}
 					if (parts[3] === "frame" && parts[4] === "create" && parts.length === 5) {
 						if (typeof body.workspace !== "string") throw new HttpError(400, "workspace required");
 						const preset = isDesignPreset(body.preset) ? (body.preset as DesignPreset) : undefined;
-						return send(
-							200,
-							await createDesignFrame(designsRoot, body.workspace, {
-								title: typeof body.title === "string" ? body.title : undefined,
-								preset,
-								file: typeof body.file === "string" ? body.file : undefined,
-							}),
-						);
+						const created = await createDesignFrame(designsRoot, body.workspace, {
+							title: typeof body.title === "string" ? body.title : undefined,
+							preset,
+							file: typeof body.file === "string" ? body.file : undefined,
+						});
+						return send(200, { ...created, workspace: withScope(created.workspace) });
 					}
 					if (parts[3] === "frame" && parts[4] === "write" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string" || typeof body.text !== "string") {
@@ -872,36 +1888,36 @@ export class HttpServer {
 					}
 					if (parts[3] === "frame" && parts[4] === "duplicate" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");
-						return send(200, await duplicateDesignFrame(designsRoot, body.workspace, body.file));
+						const dup = await duplicateDesignFrame(designsRoot, body.workspace, body.file);
+						return send(200, { ...dup, workspace: withScope(dup.workspace) });
 					}
 					if (parts[3] === "frame" && parts[4] === "rename" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string" || typeof body.to !== "string") {
 							throw new HttpError(400, "workspace, file, and to required");
 						}
-						return send(200, await renameDesignFrame(designsRoot, body.workspace, body.file, body.to));
+						const ren = await renameDesignFrame(designsRoot, body.workspace, body.file, body.to);
+						return send(200, { ...ren, workspace: withScope(ren.workspace) });
 					}
 					if (parts[3] === "frame" && parts[4] === "delete" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");
-						return send(200, { workspace: await deleteDesignFrame(designsRoot, body.workspace, body.file) });
+						return send(200, { workspace: withScope(await deleteDesignFrame(designsRoot, body.workspace, body.file)) });
 					}
 					if (parts[3] === "import-file" && parts.length === 4) {
 						if (typeof body.name !== "string" || typeof body.data !== "string") throw new HttpError(400, "name and data required");
 						const bytes = body.encoding === "base64" ? Buffer.from(body.data, "base64") : Buffer.from(body.data, "utf8");
-						return send(
-							200,
-							await importDesignFile(designsRoot, {
-								workspace: typeof body.workspace === "string" ? body.workspace : undefined,
-								name: body.name,
-								bytes,
-								width: typeof body.width === "number" ? body.width : undefined,
-								height: typeof body.height === "number" ? body.height : undefined,
-							}),
-						);
+						const imp = await importDesignFile(designsRoot, {
+							workspace: typeof body.workspace === "string" ? body.workspace : undefined,
+							name: body.name,
+							bytes,
+							width: typeof body.width === "number" ? body.width : undefined,
+							height: typeof body.height === "number" ? body.height : undefined,
+						});
+						return send(200, { ...imp, workspace: withScope(imp.workspace) });
 					}
 					if (parts[3] === "import-folder" && parts.length === 4) {
 						if (typeof body.sourceDir !== "string" || !body.sourceDir.trim()) throw new HttpError(400, "sourceDir required");
 						const ws = await importDesignFolder(designsRoot, body.sourceDir.trim(), typeof body.name === "string" ? body.name : undefined);
-						return send(200, { workspace: ws });
+						return send(200, { workspace: withScope(ws) });
 					}
 					if (parts[3] === "export" && parts.length === 4) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");
@@ -920,12 +1936,10 @@ export class HttpServer {
 								signal: gone.signal,
 							});
 							if (!rendered) throw new HttpError(404, "no such design file");
-							if (res.writableEnded) return;
-							const clean = path.basename(rendered.name).replace(/[\r\n\0]/g, "") || `design.${body.format}`;
-							const ascii = clean.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^_+|_+$/g, "") || `design.${body.format}`;
+							if (res.writableEnded || res.destroyed) return;
 							res.writeHead(200, {
 								"content-type": rendered.mime,
-								"content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`,
+								"content-disposition": disposition(rendered.name, `design.${body.format}`),
 								"content-length": rendered.bytes.length,
 								"cache-control": "no-store",
 								"x-content-type-options": "nosniff",
@@ -1017,7 +2031,7 @@ export class HttpServer {
 			if ((parts[0] === "boards" && parts.length === 3) || (parts[0] === "agents" && parts[2] === "boards" && parts[3] === "post" && parts.length === 4)) {
 				try {
 					if (parts[0] === "agents") return send(200, this.manager.boardPost({ agent: parts[1], session: typeof body.session === "string" ? body.session : "main" }, body));
-					if (parts[1] === "items") return send(200, this.manager.boardAct(Number(parts[2]), body.action, body.text));
+					if (parts[1] === "items") return send(200, this.manager.boardAct(Number(parts[2]), body.action, body.text, body));
 					if (parts[2] === "post") return send(200, this.manager.boardPost({ board: Number(parts[1]) }, body));
 					if (parts[2] === "remove") return send(200, this.manager.boardRemove(Number(parts[1])));
 				} catch (e) {
@@ -1076,10 +2090,348 @@ export class HttpServer {
 				this.state.set(body.key, body.value ?? null, { source: "api", trust: "owner" });
 				return send(200, { ok: true });
 			}
+			if (parts[0] === "shares") {
+				if (!this.shares || !this.peers) throw new HttpError(404, "shares unavailable");
+				try {
+					if (url.pathname === "/shares/invite") {
+						const role = body.role === undefined ? "viewer" : isShareRole(body.role) ? body.role : undefined;
+						if (!role) throw new HttpError(400, 'role must be "viewer" or "chat"');
+						if (typeof body.agent !== "string" || !body.agent) throw new HttpError(400, "agent required");
+						const session = typeof body.session === "string" ? body.session : "";
+						if (!session) throw new HttpError(400, "session required");
+						const host = this.peers.ensureMeetHostForShares();
+						const invite = this.shares.createInvite(body.agent, session, { ...host, role, create: true });
+						return send(200, invite);
+					}
+					if (url.pathname === "/shares/agent/remove") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.targetAgent !== "string") {
+							throw new HttpError(400, "agent, session, and targetAgent required");
+						}
+						const ok = this.shares.removeRoomAgent(body.agent, body.session, {
+							targetAgent: body.targetAgent,
+							...(typeof body.grantId === "string" && body.grantId ? { grantId: body.grantId } : {}),
+						});
+						return send(200, { ok });
+					}
+					if (url.pathname === "/shares/typing") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						this.shares.setHostTyping(body.agent, body.session, Boolean(body.active));
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/seen") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.taskId !== "number") {
+							throw new HttpError(400, "agent, session, and taskId required");
+						}
+						this.shares.setHostSeen(body.agent, body.session, body.taskId);
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/invite/revoke") {
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { ok: this.shares.revokeInvite(body.id) });
+					}
+					if (url.pathname === "/shares/grant/revoke") {
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { ok: this.shares.revokeGrant(body.id) });
+					}
+					if (url.pathname === "/shares/stop") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						return send(200, { ok: true, ...this.shares.stopConversation(body.agent, body.session) });
+					}
+					if (url.pathname === "/shares/remote/redeem") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.link !== "string" || !body.link.trim()) throw new HttpError(400, "link required");
+						res.setTimeout(0);
+						const item = await this.remoteShares.redeem(body.link, {
+							...(typeof body.displayName === "string" && body.displayName.trim() ? { displayName: body.displayName } : {}),
+						});
+						return send(200, item);
+					}
+					if (url.pathname === "/shares/remote/connect") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						res.setTimeout(0);
+						return send(200, await this.remoteShares.connect(body.id));
+					}
+					if (url.pathname === "/shares/remote/upload") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.data !== "string" || !body.data) {
+							throw new HttpError(400, "id and base64 data required");
+						}
+						res.setTimeout(0);
+						const bytes = Buffer.from(body.data, "base64");
+						return send(200, await this.remoteShares.uploadMedia(body.id, bytes));
+					}
+					if (url.pathname === "/shares/remote/send") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						const text = typeof body.text === "string" ? body.text.trim() : "";
+						const mediaRefs = Array.isArray(body.media)
+							? body.media.filter((m: unknown): m is string => typeof m === "string" && m.startsWith("share:")).slice(0, 4)
+							: undefined;
+						if (typeof body.id !== "string" || (!text && !mediaRefs?.length)) throw new HttpError(400, "id and text or media required");
+						res.setTimeout(0);
+						return send(200, await this.remoteShares.post(body.id, text, mediaRefs));
+					}
+					if (url.pathname === "/shares/remote/ask") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.agent !== "string" || !body.agent.trim() || typeof body.text !== "string" || !body.text.trim()) {
+							throw new HttpError(400, "id, agent, and text required");
+						}
+						if (body.wait === false) {
+							void this.remoteShares
+								.askRoomAgent(body.id, body.agent.trim(), body.text.trim(), {
+									...(typeof body.grantId === "string" && body.grantId.trim() ? { grantId: body.grantId.trim() } : {}),
+								})
+								.catch((err) => this.remoteShares?.reportAsyncError(body.id, `@${body.agent.trim()}`, err));
+							return send(202, { ok: true });
+						}
+						res.setTimeout(0);
+						return send(
+							200,
+							await this.remoteShares.askRoomAgent(body.id, body.agent.trim(), body.text.trim(), {
+								...(typeof body.grantId === "string" && body.grantId.trim() ? { grantId: body.grantId.trim() } : {}),
+							}),
+						);
+					}
+					if (url.pathname === "/shares/remote/run-local") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.agent !== "string" || !body.agent.trim() || typeof body.text !== "string" || !body.text.trim()) {
+							throw new HttpError(400, "id, agent, and text required");
+						}
+						if (body.wait === false) {
+							await this.remoteShares.startLocalAgent(body.id, body.agent.trim(), body.text.trim());
+							return send(202, { ok: true });
+						}
+						res.setTimeout(0);
+						return send(200, await this.remoteShares.runLocalAgent(body.id, body.agent.trim(), body.text.trim()));
+					}
+					if (url.pathname === "/shares/remote/leave") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { ok: this.remoteShares.leave(body.id) });
+					}
+					if (url.pathname === "/shares/remote/profile") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.displayName !== "string" || !body.displayName.trim()) throw new HttpError(400, "displayName required");
+						return send(200, { displayName: this.remoteShares.setDisplayName(body.displayName) });
+					}
+					if (url.pathname === "/shares/remote/typing") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						this.remoteShares.sendTyping(body.id, Boolean(body.active));
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/remote/seen") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.taskId !== "number") throw new HttpError(400, "id and taskId required");
+						this.remoteShares.sendSeen(body.id, body.taskId);
+						return send(200, { ok: true });
+					}
+					if (parts[1] === "remote" && parts[2] && parts[3] === "a2a" && parts.length === 5) {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						const remoteId = parts[2];
+						if (parts[4] === "send") {
+							if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "a2a send payload required");
+							res.setTimeout(0);
+							return send(200, await this.remoteShares.a2aSend(remoteId, body));
+						}
+						if (parts[4] === "get") {
+							if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+							res.setTimeout(0);
+							return send(
+								200,
+								await this.remoteShares.a2aGet(
+									remoteId,
+									body.id.trim(),
+									typeof body.historyLength === "number" ? body.historyLength : undefined,
+								),
+							);
+						}
+						if (parts[4] === "cancel") {
+							if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+							res.setTimeout(0);
+							return send(200, await this.remoteShares.a2aCancel(remoteId, body.id.trim()));
+						}
+					}
+				} catch (err) {
+					if (err instanceof PeerError) {
+						const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+						throw new HttpError(status, err.message);
+					}
+					throw err;
+				}
+			}
+			if (parts[0] === "peers") {
+				if (!this.peers) throw new HttpError(404, "peers unavailable");
+				if (url.pathname === "/peers/settings") {
+					this.peers.setSettings({
+						...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+						...(typeof body.visible === "boolean" ? { visible: body.visible } : {}),
+						...(typeof body.service === "string" ? { service: body.service } : {}),
+					});
+					return send(200, { ...this.peers.status(), remoteAgents: this.peers.allRemoteAgents() });
+				}
+				if (url.pathname === "/peers/add") {
+					if (typeof body.name !== "string" || typeof body.sshHost !== "string") throw new HttpError(400, "name and sshHost required");
+					res.setTimeout(0);
+					const peer = await this.peers.addSsh({
+						name: body.name,
+						host: body.sshHost,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
+						rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
+						files: typeof body.files === "boolean" ? body.files : undefined,
+					});
+					return send(200, { peer });
+				}
+				if (url.pathname === "/peers/invite") {
+					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					const invite = this.peers.createInvite({
+						name: body.name,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
+						rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
+						files: typeof body.files === "boolean" ? body.files : undefined,
+					});
+					return send(200, { invite });
+				}
+				if (url.pathname === "/peers/invite/revoke") {
+					if (typeof body.id !== "string") throw new HttpError(400, "id required");
+					return send(200, { revoked: this.peers.revokeInvite(body.id) });
+				}
+				if (url.pathname === "/peers/join") {
+					if (typeof body.link !== "string") throw new HttpError(400, "link required");
+					res.setTimeout(0);
+					const peer = await this.peers.joinInvite({
+						link: body.link,
+						name: typeof body.name === "string" ? body.name : undefined,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
+						rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
+						files: typeof body.files === "boolean" ? body.files : undefined,
+					});
+					return send(200, { peer });
+				}
+				if (url.pathname === "/peers/update") {
+					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					const peer = this.peers.updatePeer(body.name, {
+						...(typeof body.rename === "string" && body.rename ? { name: body.rename } : {}),
+						...(body.trust === "owner" || body.trust === "untrusted" ? { trust: body.trust } : {}),
+						...(Array.isArray(body.agents) ? { agents: body.agents.map(String) } : {}),
+						...(body.approval === "auto" || body.approval === "ask" ? { approval: body.approval } : {}),
+						...(typeof body.rateLimit === "number" ? { rateLimit: body.rateLimit } : {}),
+						...(typeof body.files === "boolean" ? { files: body.files } : {}),
+						...(typeof body.sshHost === "string" ? { sshHost: body.sshHost } : {}),
+					});
+					return send(200, { peer });
+				}
+				if (url.pathname === "/peers/remove") {
+					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					return send(200, { removed: this.peers.removePeer(body.name) });
+				}
+				if (url.pathname === "/peers/refresh") {
+					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					res.setTimeout(0);
+					const agents = await this.peers.refreshCatalog(body.name);
+					return send(200, { agents });
+				}
+				if (url.pathname === "/peers/nearby/pair") {
+					if (typeof body.peerId !== "string") throw new HttpError(400, "peerId required");
+					res.setTimeout(0);
+					const resPair = await this.peers.pairNearby({
+						peerId: body.peerId,
+						name: typeof body.name === "string" ? body.name : undefined,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+						service: typeof body.service === "string" ? body.service : undefined,
+						nonce: typeof body.nonce === "string" ? body.nonce : undefined,
+					});
+					return send(200, resPair);
+				}
+				if (url.pathname === "/peers/nearby/cancel") {
+					if (typeof body.peerId !== "string") throw new HttpError(400, "peerId required");
+					return send(200, { cancelled: this.peers.cancelNearby(body.peerId) });
+				}
+				if (url.pathname === "/peers/nearby/answer") {
+					if (typeof body.id !== "string" || typeof body.allow !== "boolean") throw new HttpError(400, "id and allow required");
+					const ans = this.peers.answerNearby(body.id, body.allow, {
+						name: typeof body.name === "string" ? body.name : undefined,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+					});
+					if (!ans.ok) throw new HttpError(400, ans.error);
+					return send(200, ans);
+				}
+				if (url.pathname === "/peers/chat") {
+					if (typeof body.peer !== "string" || typeof body.agent !== "string") throw new HttpError(400, "peer and agent required");
+					const text = typeof body.text === "string" ? body.text : "";
+					const rawFiles = Array.isArray(body.attachments) ? body.attachments : [];
+					if (!text.trim() && !rawFiles.length) throw new HttpError(400, "text or attachments required");
+					const peerRec = this.peers.get(body.peer);
+					if (rawFiles.length && (!peerRec || !peerRec.files)) throw new HttpError(403, `file handoff is disabled for peer "${body.peer}"`);
+					const files = rawFiles.map((f: any) => ({ from: String(f?.name ?? "file"), data: Buffer.from(String(f?.data ?? ""), "base64") }));
+					const session = typeof body.session === "string" ? body.session : "";
+					const title = typeof body.title === "string" ? body.title : undefined;
+					const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined;
+					const thinking = typeof body.thinking === "string" && body.thinking.trim() ? body.thinking.trim() : undefined;
+					const mode = typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : undefined;
+					if (body.wait === false) {
+						const started = this.peers.startDirectChat(body.peer, body.agent, session, text, {
+							title,
+							files: files.length ? files : undefined,
+							model,
+							thinking,
+							mode,
+						});
+						started.done.catch(() => {});
+						return send(202, { session: started.session, user: started.user, status: "running" });
+					}
+					res.setTimeout(0);
+					const gone = new AbortController();
+					res.once("close", () => !res.writableEnded && gone.abort());
+					const out = await this.peers.sendDirectChat(body.peer, body.agent, session, text, {
+						title,
+						files: files.length ? files : undefined,
+						signal: gone.signal,
+						model,
+						thinking,
+						mode,
+					});
+					return send(200, { user: out.user, reply: out.reply, files: out.files.map((f) => ({ name: f.from, size: f.data.length })) });
+				}
+				if (url.pathname === "/peers/chat/cancel") {
+					if (typeof body.peer !== "string" || typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "peer, agent, and session required");
+					return send(200, { cancelled: this.peers.cancelDirectChat(body.peer, body.agent, body.session) });
+				}
+				if (url.pathname === "/peers/chat/delete") {
+					if (typeof body.peer !== "string" || typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "peer, agent, and session required");
+					const deleted = this.peers.deleteDirectChat(body.peer, body.agent, body.session);
+					if (deleted) {
+						const target = `${body.agent}@${body.peer}`;
+						this.manager.pinSession(target, body.session, false);
+						this.manager.setZone([{ agent: target, session: body.session }], null);
+						this.manager.archiveSessions([{ agent: target, session: body.session }], false);
+					}
+					return send(200, { deleted });
+				}
+			}
 			throw new HttpError(404, "not found");
 		} catch (e) {
 			if (e instanceof Refusal) return send(e.status, { error: e.message, ...e.more });
 			if (e instanceof DownloadError) return send(e.status, { error: e.message });
+			if (e instanceof PeerError) {
+				const map: Record<PeerError["code"], number> = {
+					bad_request: 400,
+					forbidden: 403,
+					denied: 403,
+					rate_limited: 429,
+					offline: 503,
+					internal: 500,
+				};
+				return send(map[e.code] ?? 500, { error: e.message, code: e.code });
+			}
 			const status = e instanceof HttpError ? e.status : /unknown agent|too many queued|does not accept|invalid topic|invalid state key|busy|is not defined in models.json|mode must be one of|at most 10 files|larger than 20 MB|inbox folder|can attach files|usable server name|MCP server needs|not a valid URL|must use https|reasoning level must be/.test(errText(e)) ? 400 : 500;
 			if (status === 500) this.log.error("http request failed", e);
 			send(status, { error: status === 500 ? "internal error" : errText(e) });
@@ -1248,87 +2600,60 @@ export class HttpServer {
 		const after = q.has("after") ? cursor(q.get("after")) : cursor(Array.isArray(header) ? header[0] : header);
 		if (q.has("after") && after === undefined) throw new HttpError(400, `after must be an event id, a whole number 0 or more: got ${JSON.stringify(q.get("after"))}`);
 		const withIds = after !== undefined || flag("ids");
+		const frame = (e: PineEvent) => `${withIds && e.id ? `id: ${e.id}\n` : ""}data: ${JSON.stringify(e)}\n\n`;
+		// Replay only what was stored at subscription time. New events, stored or not, share one queue so they stay in order.
+		const bounds = after === undefined ? undefined : this.bus.bounds();
+		let replaying = after !== undefined && bounds !== undefined && after < bounds.max;
+		const held: Buffer[] = [];
+		let heldBytes = 0;
 		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 		res.write(": connected\n\n");
-
-		let closed = false;
-		let wake: (() => void) | undefined;
-		const gone = () => closed || res.destroyed || res.writableEnded;
-		const cleanup = () => {
-			if (closed) return;
-			closed = true;
-			off();
-			clearInterval(ping);
-			wake?.();
-		};
-		const end = () => {
-			cleanup();
-			if (!res.writableEnded) res.end();
-		};
-		let lastId = 0;
-		/** Writes one event unless it was sent already (or is not stored and only stored ones are asked for); false when the socket is full. */
-		const send = (e: PineEvent) => {
-			if (e.id ? after !== undefined && e.id <= lastId : persistedOnly) return true;
-			if (e.id) lastId = e.id;
-			return res.write(`${withIds && e.id ? `id: ${e.id}\n` : ""}data: ${JSON.stringify(e)}\n\n`);
-		};
-		const drained = () =>
-			new Promise<void>((resolve) => {
-				if (gone()) return resolve();
-				const done = () => {
-					res.off("drain", done);
-					wake = undefined;
-					resolve();
-				};
-				wake = done;
-				res.on("drain", done);
-			});
-		const put = async (e: PineEvent) => {
-			if (!send(e)) await drained();
-		};
-
-		// Subscribed before the replay: what comes live meanwhile waits in `held`, and goes out after it, past what was replayed.
-		let replaying = after !== undefined;
-		const held: PineEvent[] = [];
-		const off = this.bus.subscribe("#", (e) => {
-			if (closed || !topicMatches(pattern, e.topic)) return;
+		const gone = () => res.destroyed || res.writableEnded;
+		const off = this.bus.subscribe(pattern, (e) => {
+			if (gone() || (persistedOnly && !e.id)) return;
 			if (!replaying) {
-				if (!send(e) && res.writableLength > MAX_SSE_BUFFER) end();
+				// Let Node finish writing accepted frames. The socket timeout still cuts off a stalled reader.
+				if (!res.write(frame(e)) && res.writableLength > MAX_SSE_BUFFER) res.end();
 				return;
 			}
-			// A client that cannot keep up with the replay is let go, and comes back from the last id it has.
-			if (held.length >= MAX_HELD) return end();
-			held.push(e);
+			const chunk = Buffer.from(frame(e));
+			heldBytes += chunk.length;
+			// As with replay pages, one event can exceed the byte limit on its own.
+			if (held.length >= MAX_HELD || (held.length && heldBytes > MAX_SSE_BUFFER)) return void res.end();
+			held.push(chunk);
 		}, "http-stream");
-		const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
-		req.on("close", cleanup);
-		res.on("close", cleanup);
-		if (after === undefined) return;
+		const ping = setInterval(() => {
+			if (!gone() && !res.writableNeedDrain) res.write(": ping\n\n");
+		}, 20_000);
+		res.setTimeout(60_000, () => res.destroy());
+		res.once("close", () => {
+			off();
+			clearInterval(ping);
+			held.length = 0;
+		});
+		if (!bounds || after === undefined || !replaying) return;
 
 		void (async () => {
-			const bounds = this.bus.bounds();
-			// An id from before the log was cleared, or from another pine, would hide every event to come.
-			lastId = Math.min(after, bounds?.max ?? 0);
-			if (bounds && after < bounds.min - 1) res.write(": gap\n\n");
-			for (let at = lastId; ; ) {
-				if (gone()) return;
-				const page = this.bus.replayPage(at, pattern);
+			if (after < bounds.min - 1) res.write(": gap\n\n");
+			for (let at = after; !gone(); ) {
+				const page = this.bus.replayPage(at, pattern, 500, bounds.max);
 				for (const e of page.events) {
 					if (gone()) return;
-					await put(e);
+					if (!res.write(frame(e))) await drainOrClose(res);
 				}
 				if (page.done) break;
 				at = page.cursor;
 				await new Promise((r) => setImmediate(r));
 			}
-			while (held.length) {
-				if (gone()) return;
-				await put(held.shift()!);
+			while (held.length && !gone()) {
+				const chunk = held.shift()!;
+				heldBytes -= chunk.length;
+				if (!res.write(chunk)) await drainOrClose(res);
 			}
 			replaying = false;
 		})().catch((e) => {
 			this.log.warn("event stream replay failed", errText(e));
-			end();
+			res.destroy();
 		});
 	}
 }

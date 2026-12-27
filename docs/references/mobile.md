@@ -15,7 +15,7 @@ Releases live at <https://github.com/pmndre/pine/releases/latest>.
 
 ## The phone's key
 
-On first launch, the app generates one **Ed25519** SSH key on the device (encrypted with Android Keystore on Android; device-only Keychain on iOS; never included in backups and never exported). View, copy, or share the public key in **Settings > Environments** ("This device's key").
+On first launch, the app generates one **Ed25519** SSH key on the device (encrypted with Android Keystore on Android; device-only Keychain on iOS; never included in backups and never exported). View, copy, or share the public key in **Settings > Pair** ("This device's key").
 
 - Pairing exchanges the key automatically.
 - For SSH machines, append the public key to `~/.ssh/authorized_keys` on the target user (`echo 'ssh-ed25519 AAAA… pine' >> ~/.ssh/authorized_keys`). Passwords and imported keys are not supported.
@@ -25,7 +25,7 @@ On first launch, the app generates one **Ed25519** SSH key on the device (encryp
 
 Pairing needs no SSH server setup, IP address, or manual key copy. Once paired, the phone reaches the computer peer to peer from anywhere; the meeting service handles only the initial WebRTC handshake.
 
-1. In the Pine desktop app, enable **Settings > Browser access** and click **Add a device** ([desktop.md](desktop.md#pairing-a-device)).
+1. In the Pine desktop app, enable **Phones & browsers** in **Settings > Pair** and click **Add a device** ([desktop.md](desktop.md#pairing-a-device)).
 2. Scan the QR code with your phone's camera, or tap **Copy link** and paste it into `Pairing link` on the first screen.
 3. Review the confirmation prompt (it names the meeting service if it is not Pine's default) and tap **Pair**.
 4. Verify the **4-digit code** matches on both screens, then click **Allow** on the computer. Tapping **Cancel** saves nothing.
@@ -63,16 +63,16 @@ The app does not bundle a camera scanner or request camera permission; your syst
 
 | Behaviour | Detail |
 |---|---|
-| Background & wake | Locking the phone or backgrounding pauses retries and nearby browsing; work keeps running on the computer. Returning to the foreground probes the active connection and reconnects automatically without re-pairing, keeping your conversations visible across the first transient reconnect attempts before showing the gate screen, then reloading conversations and catching up open tabs |
+| Background & wake | Locking the phone or backgrounding pauses retries and nearby browsing; work keeps running on the computer. When **Read aloud** is active, audio playback and the live stream stay active while locked (with lock-screen Stop controls; iOS auto-stops after 15 minutes idle). Otherwise, returning to the foreground probes the active connection and reconnects automatically without re-pairing, keeping your conversations visible across the first transient reconnect attempts before showing the gate screen, then reloading conversations and catching up open tabs |
 | Retry backoff | Paired connections retry transient failures starting at **1 second**, doubling up to **30 seconds**, while that computer is selected. Stops immediately on final errors ("no longer known" or changed key) |
-| `Forget` | In **Settings > Environments**, removes the computer from the phone only. Revoke access on the computer under **Settings > Browser access > Remove** (cuts off the phone immediately) |
+| `Forget` | In **Settings > Pair**, removes the computer from the phone only. Revoke access on the computer under **Settings > Pair > Phones & browsers > Remove** (cuts off the phone immediately) |
 | Relay (TURN) | Configured in the Pine desktop app ([desktop.md](desktop.md#a-relay-server-of-your-own-for-a-phone-that-cannot-connect-from-mobile-data)), not on the phone |
 
 Connection error messages match the web client ([web.md](web.md#when-a-paired-computer-does-not-answer)). On a phone, "no longer known" can also mean the device key changed (e.g. switching between TestFlight and a sideloaded IPA), and "no direct connection could be made" usually means cellular carrier NAT blocks direct peers — try Wi-Fi or configure a TURN relay in the desktop app.
 
 ## Adding an SSH machine
 
-Open **Settings > Environments** (or tap **Or connect to a server over SSH**), enter `user@host` or `user@host:port` (username required), and tap **Add**.
+Open **Settings > Pair** (or tap **Or connect to a server over SSH**), enter `user@host` or `user@host:port` (username required), and tap **Add**.
 
 - **Needs:** the phone's public key in `~/.ssh/authorized_keys`, an initialized pine home (`pine init`), a pine version with `pine service` (`pine update` if older), and network reachability (on iOS, allow **Local Network** for LAN hosts).
 - **Host key verification:** first connection displays the server's `SHA256` fingerprint; compare with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server and tap **Trust this key** to pin it to that host and port. A changed host key is refused until you forget and re-add the machine.
@@ -86,9 +86,10 @@ Open **Settings > Environments** (or tap **Or connect to a server over SSH**), e
 
 Switch machines at the bottom of the sidebar. If a connected pine has no model, **Onboarding** opens against that machine ([desktop.md](desktop.md#onboarding-getting-started)).
 
-## Sharing to Pine
+## Sharing with Pine
 
-Share text, links, screenshots, images, or files from other apps directly into Pine via the system share sheet on both Android and iOS/iPadOS.
+- **Into Pine**: Share text, links, screenshots, images, or files from other apps directly into Pine via the system share sheet on both Android and iOS/iPadOS.
+- **From Pine**: Share messages, images (including annotated lightbox exports), video/audio, non-secret workspace and home files, Markdown conversations (`/share [full]` or sidebar context menu), and Markdown links out to other apps via the native iOS/iPadOS (`UIActivityViewController`, popover-anchored on iPad) or Android (`FileProvider` `ACTION_SEND` / `ACTION_SEND_MULTIPLE` with rich `ClipData` previews) share sheet (up to **10 files**, **50 MB** total).
 
 | Detail | Behaviour |
 |---|---|
@@ -97,11 +98,27 @@ Share text, links, screenshots, images, or files from other apps directly into P
 | Composer staging | Shared text is appended to the draft and shared files are attached (up to **10 files**, **20 MB** each). Nothing is auto-sent — review or add instructions before sending |
 | Permissions & storage | Shared files are copied into an app-private cache (App Group container on iOS via the `PineShare` extension) and removed once attached or after **1 hour**; no extra Android or iOS permissions are requested |
 
+## Push notifications
+
+Pine delivers end-to-end encrypted system notifications to Android (FCM HTTP v1) and iOS/iPadOS (APNs HTTP/2) through the stateless meeting relay. After connecting for the first time, Pine shows a one-time opt-in banner above the composer; you can also toggle them anytime in **Settings > General > System notifications**.
+
+| Detail | Behaviour |
+|---|---|
+| End-to-end encryption | Every alert, dismissal, and Android Live Update payload is sealed by your daemon (`X25519 + HKDF-SHA256 + AES-256-GCM`) to the phone's device key and decrypted natively (`PineMessagingService` on Android, `PineNotifyService` on iOS). The relay holds zero tokens, zero keys, and logs no bodies |
+| Inline actions | **Approvals** offer `Allow`, `Always here` (omitted for Hard Red Lines / tainted sessions), and `Deny` after device unlock. **Questions** offer up to 3 quick-choice buttons plus inline text reply; **finished turns** offer inline reply. Actions travel E2E-sealed and Ed25519-signed over the paired host's relay socket (falling back to opening Pine if the Mac is offline) |
+| Smart suppression | Finished/error alerts are silenced while Pine Desktop is focused; approvals and questions wait 8 seconds before pushing to mobile. Resolving an alert on Desktop, TUI, or Telegram sends a silent `dismiss` push to clear the phone banner |
+| Live progress | **iOS Live Activities** (Lock Screen & Dynamic Island) and **Android 16 Live Updates** (`Notification.ProgressStyle` for 1 promotable run, styled `Notification.BigTextStyle` for 2+ promotable runs) consolidate promotable owner runs (`todo`, `goal`, `swarm`, `approval`, `question`) into **at most one promoted live card per host** (including runs already active when a phone registers). Plain working turns (> 5 s without steps or attention) stay excluded from promoted slots and never duplicate promoted runs (shown separately in a quiet collapsible `Silent` group on Android, one clickable child per session; omitted on iOS until `done`). Because Apple delivers Live Activity pushes directly to SpringBoard without passing through the Notification Service Extension, iOS Live Activities carry only minimal non-sensitive telemetry (agent name, initials, step count, timer — never prompts, commands, or answers) |
+
 ## Mobile input and limits
 
 - **Enter key:** In multiline inputs on iOS and Android, `Enter` inserts a **new line** instead of sending. Tap **Send** (or press `Cmd+Enter` on iOS/iPadOS with a hardware keyboard; `Ctrl+Enter` on Android). Hardware keyboard shortcuts use `⌘` on iOS/iPadOS and `Ctrl` on Android.
 - **Back navigation:** On Android, the system back button closes open dialogs, sheets, or menus before leaving the app. On iOS, dismiss sheets with their close button.
-- **Not included on mobile:** Local daemon ("This Mac"), daemon restart, `pine` CLI, integrated terminal / Run button, voice dictation, local folder picker, in-app updates, background push notifications (use Telegram for alerts, [source-types.md](source-types.md)), `~/.ssh/config`, `ssh-agent`, jump hosts, and password auth.
+- **Voice dictation:** Tap the microphone button (or run `/voice [language]`) to toggle dictation, or press and hold (> 300 ms) for push-to-talk. Speech is recognised strictly on the device (Android 12+ on-device `SpeechRecognizer`; iOS on-device `SFSpeechRecognizer`) and never sent automatically — releasing push-to-talk leaves the transcribed text in the composer draft, with a live level strip and `Undo`/`Redo` above the composer. Starting dictation silences active Read Aloud without turning continuous mode off.
+- **Default digital assistant (Android):** Pine registers for `ACTION_ASSIST`, so you can choose it under **Settings > Apps > Default apps > Digital assistant app**. Long-pressing the power button or swiping from a bottom corner opens Pine and starts on-device dictation into the composer draft (never auto-sent).
+- **Read aloud & lock-screen playback:** Tap **Read aloud** in the conversation header (exclusive to one conversation per device) to stream replies sentence-by-sentence via on-device text-to-speech (`TextToSpeech` on Android, `AVSpeechSynthesizer` on iOS) or an optional on-device neural voice pack (**Supertonic 2** / **Supertonic 3**, downloaded on demand in **Settings > General > Speech voice**, SHA-256-verified, capped at 300 MB in app-private storage and excluded from iCloud backup on iOS, 100% offline with automatic fallback to OS TTS), plus remote messages (with a speaker prefix), `Question` cards, and a short alert when an approval waits. Tap **Read aloud** on any message bubble for one-shot playback. Playback continues with the screen locked via a lock-screen media session (iOS auto-stops after 15 minutes idle); tapping Stop or Pause on the lock screen or a headset ends playback.
+
+- **Wake word (opt-in):** Enable **Wake word** in **Settings > General > App** (also offered once above the composer after using dictation; `Hey Pine` by default, or `Pine`) to listen on-device via `sherpa-onnx` (`Zipformer KWS 3M`, ~31 MB SHA-256-verified download, ~5.5 MB on disk in app-private storage, excluded from iCloud backup on iOS) while Pine is open in the foreground. Saying the phrase stops wake capture, releases the microphone cleanly, and starts dictation (never auto-sent). Listening pauses automatically while dictating, while Read Aloud is speaking, or when the app moves to the background.
+- **Not included on mobile:** Local daemon ("This Mac"), daemon restart, `pine` CLI, integrated terminal / Run button, local folder picker, in-app updates, `~/.ssh/config`, `ssh-agent`, jump hosts, and password auth.
 
 ## Security and privacy
 
@@ -109,9 +126,9 @@ The page follows desktop security rules ([desktop.md](desktop.md#what-the-app-is
 
 | Safeguard | Detail |
 |---|---|
-| Native key & token isolation | The Ed25519 key, daemon token, SSH client, and WebRTC transport stay in native code (Kotlin/libwebrtc on Android, Swift/libdatachannel on iOS) — never exposed to the web view. Nothing listens on the phone for other apps. The meeting service never sees keys, tokens, or conversation bytes |
+| Native key & token isolation | The Ed25519 key, X25519 push key, daemon token, SSH client, and WebRTC transport stay in native code (Kotlin/libwebrtc on Android, Swift/libdatachannel on iOS) — never exposed to the web view. Nothing listens on the phone for other apps. The meeting/push relay never sees keys, tokens, or plaintext alert bodies |
 | Locked-down WebView | Loads no external URLs, blocks popups, file access, camera/mic/geolocation prompts, and navigation away. `http(s)` links open in the system browser; media is served by the native layer; photos attach through the system file picker |
-| Minimal permissions | Android requests only `INTERNET` and `ACCESS_NETWORK_STATE` (for WebRTC interface discovery). iOS requests only `Local Network` when discovering/connecting to LAN machines |
-| Zero telemetry | No analytics, crash reports, ads, accounts, or tracking identifiers. All stored state stays on the device; deleting the app removes it. Full policy: [privacy.md](../privacy.md) |
+| Minimal permissions | Android declares `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_MEDIA_PLAYBACK` (output-only lock-screen Read Aloud playback, no runtime prompt), and requests `POST_NOTIFICATIONS` / `POST_PROMOTED_NOTIFICATIONS` (only when you enable notifications) and `RECORD_AUDIO` (only when you use the microphone to dictate or enable Wake word). iOS declares `UIBackgroundModes: audio` (no prompt) and requests `Local Network` when discovering/connecting to LAN machines, notification permission only when enabled, and Microphone / Speech Recognition only when you use the microphone to dictate or enable Wake word |
+| Zero telemetry | No analytics, crash reports, ads, accounts, or tracking identifiers (Firebase Analytics and auto-init stay disabled). All stored state stays on the device; deleting the app removes it. Full policy: [privacy.md](../privacy.md) |
 
 Contributor build, test, and release docs: [docs/dev/mobile.md](../dev/mobile.md).

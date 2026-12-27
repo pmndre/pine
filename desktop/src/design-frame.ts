@@ -3,7 +3,7 @@
 // `connect-src 'none'`). All communication with Design.tsx flows over a private MessageChannel
 // port transferred on boot before any design script runs, so design JavaScript can never spoof
 // host messages or trigger file writes.
-import { rewriteCssUrls } from "../../src/design.ts";
+import { type DesignTokenMode, rewriteCssUrls } from "../../src/design.ts";
 
 type ToolMode = "select" | "annotate" | "preview";
 
@@ -11,7 +11,8 @@ type PatchDomMsg =
 	| { type: "patch-dom"; op: "setStyle"; nodeId: string; styles: Record<string, string | null> }
 	| { type: "patch-dom"; op: "setText"; nodeId: string; text: string }
 	| { type: "patch-dom"; op: "setAttr"; nodeId: string; name: string; value: string | null }
-	| { type: "patch-dom"; op: "setToken"; name: string; value: string };
+	| { type: "patch-dom"; op: "setToken"; name: string; value: string; mode?: string }
+	| { type: "patch-dom"; op: "setTokens"; tokens: Array<{ name: string; value: string }>; mode?: string };
 
 type InMsg =
 	| {
@@ -25,7 +26,14 @@ type InMsg =
 			pinNodeIds?: string[];
 	  }
 	| PatchDomMsg
+	| {
+			type: "set-mode";
+			mode?: DesignTokenMode;
+			allModes?: DesignTokenMode[];
+			overrides?: Array<{ name: string; value: string }>;
+	  }
 	| { type: "select"; nodeId?: string; scroll?: boolean }
+	| { type: "select-selector"; selector: string; scroll?: boolean }
 	| { type: "mode"; mode: ToolMode }
 	| { type: "hover"; x: number; y: number }
 	| { type: "hover-clear" }
@@ -78,6 +86,14 @@ let renderSeq = 0;
 let hasRenderedOnce = false;
 let lastHadScripts = false;
 
+const THEME_ATTRS = ["data-theme", "data-mode", "data-color-scheme"] as const;
+let baseHtmlClass = "";
+const baseThemeAttrs = new Map<string, string>();
+let currentMode: DesignTokenMode | undefined;
+let knownModes: DesignTokenMode[] = [];
+let currentOverrides: Array<{ name: string; value: string }> = [];
+const modeAppliedVarNames = new Set<string>();
+
 // Capture native DOM getters before any artboard script can tamper with prototypes.
 const nativeGetAttribute = Element.prototype.getAttribute;
 const nativeHasAttribute = Element.prototype.hasAttribute;
@@ -85,23 +101,18 @@ const nativeInnerTextGet = Object.getOwnPropertyDescriptor(HTMLElement.prototype
 const nativeTextContentGet = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")?.get;
 const nativeElementFromPoint = Document.prototype.elementFromPoint;
 
-// O(1) element lookup caches (validated via isConnected on access).
+// Hover needs an id, not a reference back to every element a script has ever drawn.
 let dynSeq = 0;
 const dynByEl = new WeakMap<Element, string>();
-const dynById = new Map<string, Element>();
-const staticById = new Map<string, HTMLElement | SVGElement>();
+const inspected = new Map<string, WeakRef<HTMLElement | SVGElement>>();
 
 function idOf(el: Element): { id: string; dynamic: boolean } {
 	const staticId = el.getAttribute("data-pine-id");
-	if (staticId) {
-		if (el instanceof HTMLElement || el instanceof SVGElement) staticById.set(staticId, el);
-		return { id: staticId, dynamic: false };
-	}
+	if (staticId) return { id: staticId, dynamic: false };
 	let dyn = dynByEl.get(el);
 	if (!dyn) {
 		dyn = `dyn${++dynSeq}`;
 		dynByEl.set(el, dyn);
-		dynById.set(dyn, el);
 	}
 	return { id: dyn, dynamic: true };
 }
@@ -110,26 +121,21 @@ function idOf(el: Element): { id: string; dynamic: boolean } {
 // keep the exact same blob URLs (zero image flicker, zero redundant base64 decoding).
 const blobCache = new Map<string, { mime: string; data: string; url: string; rawData?: string; depsSig?: string }>();
 let currentAssetMap: Record<string, string> = {};
-const scriptBlobUrls: string[] = [];
 const INLINE_HANDLER_RE = /\bon[a-z]+\s*=/i;
 
 // ---- Element inspection helpers ----------------------------------------------------------------
 
 function findEl(nodeId: string | undefined): HTMLElement | SVGElement | undefined {
 	if (!nodeId) return undefined;
-	if (nodeId.startsWith("dyn")) {
-		const dyn = dynById.get(nodeId);
-		return dyn && dyn.isConnected && (dyn instanceof HTMLElement || dyn instanceof SVGElement) ? dyn : undefined;
-	}
-	const cached = staticById.get(nodeId);
-	if (cached && cached.isConnected && cached.getAttribute("data-pine-id") === nodeId) return cached;
+	const cached = inspected.get(nodeId)?.deref();
+	const dynamic = nodeId.startsWith("dyn");
+	if (cached?.isConnected && (dynamic || cached.getAttribute("data-pine-id") === nodeId)) return cached;
+	inspected.delete(nodeId);
+	if (dynamic) return undefined;
 	const found = document.querySelector(`[data-pine-id="${CSS.escape(nodeId)}"]`);
-	if (found instanceof HTMLElement || found instanceof SVGElement) {
-		staticById.set(nodeId, found);
-		return found;
-	}
-	staticById.delete(nodeId);
-	return undefined;
+	if (!(found instanceof HTMLElement || found instanceof SVGElement)) return undefined;
+	inspected.set(nodeId, new WeakRef(found));
+	return found;
 }
 
 function designTarget(raw: EventTarget | null): HTMLElement | SVGElement | undefined {
@@ -211,6 +217,7 @@ const INSPECTED_ATTRS = ["id", "class", "style", "href", "target", "src", "alt",
 
 function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 	const { id: nodeId, dynamic } = idOf(el);
+	inspected.set(nodeId, new WeakRef(el));
 	const tag = el.tagName.toLowerCase();
 	const id = el.id ? el.id.slice(0, 120) : undefined;
 	const classes = typeof el.className === "string" ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 30) : [];
@@ -343,7 +350,6 @@ function finishInlineEdit(commit: boolean) {
 	const nodeId = editingNodeId;
 	const nextText = readInlineText(el);
 	el.contentEditable = "false";
-	el.style.outline = "";
 	editingEl = undefined;
 	editingNodeId = "";
 	if (commit && nodeId && nextText !== editingOrigText) {
@@ -363,7 +369,6 @@ function startInlineEdit(el: HTMLElement) {
 	editingNodeId = nodeId;
 	editingOrigText = readInlineText(el);
 	el.contentEditable = "true";
-	el.style.outline = "2px solid #2563eb";
 	tell({ type: "editing", active: true, nodeId });
 	el.focus();
 	const sel = window.getSelection();
@@ -572,27 +577,28 @@ function isExecutableScriptType(typeAttr: string | null): "classic" | "module" |
 	return "data";
 }
 
-function waitForLink(link: HTMLLinkElement): Promise<void> {
+function waitForLoad(el: HTMLLinkElement | HTMLScriptElement, timeout: number): Promise<void> {
 	return new Promise((resolve) => {
-		const done = () => resolve();
-		const timer = window.setTimeout(done, 450);
-		link.addEventListener("load", () => (clearTimeout(timer), done()), { once: true });
-		link.addEventListener("error", () => (clearTimeout(timer), done()), { once: true });
+		const done = () => {
+			clearTimeout(timer);
+			el.removeEventListener("load", done);
+			el.removeEventListener("error", done);
+			resolve();
+		};
+		const timer = window.setTimeout(done, timeout);
+		el.addEventListener("load", done);
+		el.addEventListener("error", done);
 	});
 }
 
 function runBlobScript(src: string, isModule: boolean): Promise<void> {
-	return new Promise((resolve) => {
-		const el = document.createElement("script");
-		el.setAttribute("data-pine-design-script", "1");
-		if (isModule) el.type = "module";
-		el.src = src;
-		const done = () => resolve();
-		const timer = window.setTimeout(done, 4000);
-		el.addEventListener("load", () => (clearTimeout(timer), done()), { once: true });
-		el.addEventListener("error", () => (clearTimeout(timer), done()), { once: true });
-		document.body.appendChild(el);
-	});
+	const el = document.createElement("script");
+	el.setAttribute("data-pine-design-script", "1");
+	if (isModule) el.type = "module";
+	el.src = src;
+	const loaded = waitForLoad(el, 4000);
+	document.body.appendChild(el);
+	return loaded;
 }
 
 function bindInlineEventHandlers(root: ParentNode): boolean {
@@ -652,31 +658,27 @@ async function reconcileHead(nextHeadNodes: Element[], seq: number): Promise<boo
 			const href = src.getAttribute("href");
 			const rel = src.getAttribute("rel");
 			match = existing.find((e) => !reused.has(e) && e.tagName === "LINK" && e.getAttribute("href") === href && e.getAttribute("rel") === rel);
-			if (match) syncAttrs(match, src, undefined, "data-pine-design-head");
 		} else if (tag === "STYLE") {
 			const text = src.textContent ?? "";
 			match = existing.find((e) => !reused.has(e) && e.tagName === "STYLE" && (e.textContent ?? "") === text);
 			if (!match) {
 				// Update an unused existing <style> in place instead of tearing it down and flashing FOUC.
 				match = existing.find((e) => !reused.has(e) && e.tagName === "STYLE");
-				if (match) {
-					syncAttrs(match, src, undefined, "data-pine-design-head");
-					match.textContent = text;
-				}
+				if (match) match.textContent = text;
 			}
 		} else {
-			const raw = src.outerHTML;
-			match = existing.find((e) => !reused.has(e) && e.tagName === tag && e.textContent === src.textContent && e.getAttribute("type") === src.getAttribute("type") && raw.length > 0);
+			match = existing.find((e) => !reused.has(e) && e.tagName === tag && e.textContent === src.textContent && e.getAttribute("type") === src.getAttribute("type"));
 		}
 
 		if (match) {
+			syncAttrs(match, src, undefined, "data-pine-design-head");
 			reused.add(match);
 			desiredOrder.push(match);
 		} else {
 			const adopted = document.importNode(src, true) as Element;
 			adopted.setAttribute("data-pine-design-head", "1");
 			if (adopted instanceof HTMLLinkElement && adopted.rel.toLowerCase().includes("stylesheet") && adopted.href.startsWith("blob:")) {
-				linkWaits.push(waitForLink(adopted));
+				linkWaits.push(waitForLoad(adopted, 450));
 			}
 			document.head.appendChild(adopted);
 			desiredOrder.push(adopted);
@@ -763,17 +765,20 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	const seq = ++renderSeq;
 	finishInlineEdit(false);
 	const sameFile = hasRenderedOnce && currentFile === msg.file;
+	if (hasRenderedOnce && !sameFile) {
+		currentMode = undefined;
+		knownModes = [];
+		currentOverrides = [];
+	}
 	currentFile = msg.file;
 	mode = msg.mode;
 	selectedId = msg.selectedId;
 	pinNodeIds = msg.pinNodeIds ?? [];
 	lastHoverId = undefined;
-	dynById.clear();
-	staticById.clear();
+	inspected.clear();
 	const scrollX = window.scrollX;
 	const scrollY = window.scrollY;
 
-	for (const u of scriptBlobUrls.splice(0)) URL.revokeObjectURL(u);
 	for (const old of document.querySelectorAll("[data-pine-design-script]")) old.remove();
 
 	let html = msg.html;
@@ -806,7 +811,15 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 		}
 	}
 
+	baseHtmlClass = parsed.documentElement.getAttribute("class") ?? "";
+	baseThemeAttrs.clear();
+	for (const attr of THEME_ATTRS) {
+		const val = parsed.documentElement.getAttribute(attr);
+		if (val !== null) baseThemeAttrs.set(attr, val);
+	}
 	syncAttrs(document.documentElement, parsed.documentElement, "on", "lang");
+	modeAppliedVarNames.clear();
+	if (currentMode) applyModeToDocument(currentMode, knownModes, currentOverrides);
 
 	const headNodes = [...parsed.head.children].filter((c) => {
 		const tag = c.tagName.toLowerCase();
@@ -834,8 +847,11 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 				await runBlobScript(ps.src, ps.kind === "module");
 			} else if (ps.code) {
 				const url = URL.createObjectURL(new Blob([ps.code], { type: "text/javascript; charset=utf-8" }));
-				scriptBlobUrls.push(url);
-				await runBlobScript(url, ps.kind === "module");
+				try {
+					await runBlobScript(url, ps.kind === "module");
+				} finally {
+					URL.revokeObjectURL(url);
+				}
 			}
 		}
 		if (seq !== renderSeq) return;
@@ -892,19 +908,94 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	}
 }
 
-/** Applies a surgical direct edit in place (works on both static and scripted pages with zero flicker). */
-function applyPatchDom(m: PatchDomMsg) {
-	if (m.op === "setToken") {
-		const escaped = m.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function applyModeToDocument(
+	nextMode?: DesignTokenMode,
+	allModes?: DesignTokenMode[],
+	overrides?: Array<{ name: string; value: string }>,
+) {
+	currentMode = nextMode;
+	if (allModes !== undefined) knownModes = [...allModes];
+	if (overrides !== undefined) currentOverrides = overrides.map((o) => ({ name: o.name, value: o.value }));
+
+	const htmlEl = document.documentElement;
+
+	// Restore base className and theme attributes, and clear previously applied inline vars.
+	if (baseHtmlClass) htmlEl.setAttribute("class", baseHtmlClass);
+	else htmlEl.removeAttribute("class");
+	for (const attr of THEME_ATTRS) {
+		const baseVal = baseThemeAttrs.get(attr);
+		if (baseVal !== undefined) htmlEl.setAttribute(attr, baseVal);
+		else htmlEl.removeAttribute(attr);
+	}
+	for (const name of modeAppliedVarNames) {
+		htmlEl.style.removeProperty(name);
+	}
+	modeAppliedVarNames.clear();
+
+	// Strip any class/attr belonging to known modes so switching back to "default" clears e.g. initial
+	// `<html class="dark">` or `<html data-theme="dark">`.
+	for (const km of knownModes) {
+		if (km.apply.kind === "class") {
+			htmlEl.classList.remove(km.apply.name);
+		} else if (km.apply.kind === "attr") {
+			if (htmlEl.getAttribute(km.apply.name) === km.apply.value) {
+				htmlEl.removeAttribute(km.apply.name);
+			}
+		}
+	}
+	if (htmlEl.hasAttribute("class") && !htmlEl.getAttribute("class")?.trim()) {
+		htmlEl.removeAttribute("class");
+	}
+
+	if (!nextMode || nextMode.apply.kind === "default") return;
+	if (nextMode.apply.kind === "class") {
+		htmlEl.classList.add(nextMode.apply.name);
+	} else if (nextMode.apply.kind === "attr") {
+		htmlEl.setAttribute(nextMode.apply.name, nextMode.apply.value);
+	} else if (nextMode.apply.kind === "media") {
+		for (const ov of currentOverrides) {
+			if (!ov.name.startsWith("--")) continue;
+			htmlEl.style.setProperty(ov.name, ov.value);
+			modeAppliedVarNames.add(ov.name);
+		}
+	}
+}
+
+function applyTokenToDom(name: string, value: string, targetMode?: string) {
+	const activeModeId = currentMode?.id ?? "default";
+	if (!targetMode || targetMode === "default") {
+		const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		const re = new RegExp(`(${escaped}\\s*:\\s*)([^;{}]+)(;)`);
 		for (const styleEl of document.head.querySelectorAll("style[data-pine-design-head]")) {
 			const raw = styleEl.textContent ?? "";
 			if (re.test(raw)) {
-				styleEl.textContent = raw.replace(re, `$1${m.value}$3`);
+				styleEl.textContent = raw.replace(re, `$1${value}$3`);
 				break;
 			}
 		}
-		document.documentElement.style.setProperty(m.name, m.value);
+	}
+	if (!targetMode || targetMode === activeModeId) {
+		document.documentElement.style.setProperty(name, value);
+		modeAppliedVarNames.add(name);
+		if (currentMode?.apply.kind === "media") {
+			const idx = currentOverrides.findIndex((o) => o.name === name);
+			if (idx >= 0) currentOverrides[idx] = { name, value };
+			else currentOverrides.push({ name, value });
+		}
+	}
+}
+
+/** Applies a surgical direct edit in place (works on both static and scripted pages with zero flicker). */
+function applyPatchDom(m: PatchDomMsg) {
+	if (m.op === "setToken") {
+		applyTokenToDom(m.name, m.value, m.mode);
+		const selEl = findEl(selectedId);
+		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
+		emitRects();
+		return;
+	}
+	if (m.op === "setTokens") {
+		for (const tok of m.tokens) applyTokenToDom(tok.name, tok.value, m.mode);
 		const selEl = findEl(selectedId);
 		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
 		emitRects();
@@ -939,11 +1030,40 @@ function handleMessage(m: InMsg) {
 		applyPatchDom(m);
 		return;
 	}
+	if (m.type === "set-mode") {
+		applyModeToDocument(m.mode, m.allModes, m.overrides ?? []);
+		const selEl = findEl(selectedId);
+		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
+		emitRects();
+		return;
+	}
 	if (m.type === "select") {
 		selectedId = m.nodeId;
 		const el = findEl(selectedId);
 		if (el && m.scroll) el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
 		tell({ type: "selected", selection: el ? describeElement(el) : null, silent: true, pulse: Boolean(m.scroll) });
+		return;
+	}
+	if (m.type === "select-selector") {
+		const raw = typeof m.selector === "string" ? m.selector.trim() : "";
+		const css = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1).trim() : raw;
+		let el: HTMLElement | SVGElement | undefined;
+		if (css) {
+			try {
+				const found = document.querySelector(css);
+				if (found instanceof HTMLElement || found instanceof SVGElement) el = found;
+			} catch {
+				// Invalid CSS selector; ignore cleanly.
+			}
+		}
+		if (el) {
+			const info = describeElement(el);
+			selectedId = info.nodeId;
+			if (m.scroll) el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+			tell({ type: "selected", selection: info, silent: true, pulse: Boolean(m.scroll) });
+		} else {
+			tell({ type: "selected", selection: null, silent: true, pulse: Boolean(m.scroll) });
+		}
 		return;
 	}
 	if (m.type === "mode") {

@@ -7,11 +7,14 @@ For contributors. The short summary of these 18 rules lives in [AGENTS.md](../..
 Agents write only
 to their workspace, their sandbox home and temp. Extensions, `agent.json` and
 `pine.json` live elsewhere in pine's home, which the sandbox closes: in `safe` and `manual`
-mode, and in every run started from outside. In `auto` and `bypass` mode there is no
+mode, and in every run started from outside. In `auto` mode there is no
 sandbox (rule 2), and pine's home and code are kept from the agent by `checkPath` for the
 file tools and by `pineOwn` in `src/actions.ts` for the shell. `pineOwn` reads the command
 line: it is a net, said to be one in the manual, and not a wall. Do not widen what those
-two let through. Agents change
+two let through outside `bypass`. In `bypass` mode, owner conversations run without path,
+folder, `pineOwn`, or permission-dialog restrictions (only prompts that collect secret
+`inputs` or interactive answers from the owner still run); untrusted `~u` runs stay locked
+in `safe` mode. Agents change
 configuration only through the setup tools in `src/tools.ts`. There are four things an
 agent can be given, each with the same three scopes (a conversation, the agent, all agents):
 events (`add_source`, `remove_source`, `subscribe`, `unsubscribe`), MCP servers
@@ -49,11 +52,9 @@ is not the owner's word: the agent's task at the start is a schedule with `start
 before it was added.
 The main agent is pine's administrator: besides `create_agent` it has `agents`,
 `update_agent`, `rename_agent`, `remove_agent`, `settings`, `set_setting`, `routes`, `add_route` and
-`remove_route` (`src/admin.ts`), and for managing the owner's tabs, pins, names, groups and
-removals across every agent `set_conversation`, `remove_conversation`, `rename_group` and
-`remove_group`. Those go through the functions the
-control API has for the owner's own hand (`pinSession`, `renameSession`, `removeSession`,
-`setGroup`, `renameGroup`, `removeGroup`), never a second road. Every agent (in owner
+`remove_route` (`src/admin.ts`), and for managing the owner's tabs, pins, names and
+removals across every agent `set_conversation` and `remove_conversation`. Those go through the functions the
+control API has for the owner's own hand (`pinSession`, `renameSession`, `removeSession`), never a second road. Every agent (in owner
 conversations, not sub-agents) has `conversations`, `read_conversation`, `start_conversation` and
 `ask_conversation` scoped to itself and its `delegates` (`whoseVisible`; all agents for `main`).
 `start_conversation` creates a new persistent conversation with its first message without opening
@@ -69,16 +70,15 @@ agent. Whatever is added to pine that is kept by agent goes into `eraseAgent` to
 `renameAgent` beside it, which is the same list the other way round: what one takes away, the
 other moves (`rename_agent`, the control API and `pine agent rename` alike). Each change is
 a few named values that are checked one by one, never text into a file; the configuration is
-read back through `loadConfig` and the file put back if it does not load. Setup and admin
-confirmations follow three tiers in `src/tools.ts`: routine setup and admin calls run silently
+read back through `loadConfig` and the file put back if it does not load. Setup and admin confirmations follow three tiers in `src/tools.ts`: routine setup and admin calls run silently
 in `auto` and `bypass` (`routineAsks()` confirms only in sandboxed `safe` and `manual` modes);
-host code, trust elevation, and risky defaults confirm outside `bypass` (local-command
+high-impact actions confirm outside `bypass` (local-command
 `add_mcp_server`, `add_route` with `run_command` or `trust: "owner"`, `add_source` with `own`,
-widening `set_setting` via `checked.wider`, `update_agent` setting `mode: "bypass"`, and
-`cleanup` with `trashDays: 0`); and mandatory confirmations ask in every mode including
-`bypass` (secret `inputs` dialogs, `sign_in`/`sign_out`/`sign_in_mcp_server`,
-`add_extension`/`update_extension`/`remove_extension`, `add_source_type`/`remove_source_type`,
-`remove_agent`, shortening `cleanup` retention, and shared `board_remove`). Untrusted `~u` runs
+widening `set_setting` via `checked.wider`, `update_agent` setting `mode: "bypass"`,
+`cleanup` with `trashDays: 0` or shortening retention, `add_extension`/`update_extension`/`remove_extension`,
+`add_source_type`/`remove_source_type`, `remove_agent`, `sign_out`, and shared `board_remove`);
+and input-collection dialogs ask in every mode including `bypass` (secret `inputs` dialogs and
+interactive `sign_in` prompts that need owner credentials/answers). Untrusted `~u` runs
 never get setup or admin tools registered (rule 4). A new setting gets an entry in `SETTINGS`
 with what a value has to be, never a way to write a key by name. For another agent the main
 agent uses the tools that agent has itself (`FOR_ANY_AGENT`, the end of `pineTools`): the call
@@ -241,8 +241,8 @@ gate decides by ordered permission rules, Hard Red Lines, and mode. A new tool g
 there, not a check of its own somewhere else: one that only reads goes into `LOOK_TOOLS`. No
 model judges a call: pine has no reviewer, and none is to be added.
 Persistent ordered rules (`src/permissions.ts`, `permissions` in `pine.json` then `agent.json`,
-last match wins) run at the gate (`matchPermission`): `deny` blocks in every mode including
-`bypass`; `allow` skips prompting; `ask` pauses outside `bypass` unless already remembered in
+last match wins) run at the gate (`matchPermission`): `bypass` skips all permission rules and
+prompts; outside `bypass`, `deny` blocks, `allow` skips prompting, and `ask` pauses unless already remembered in
 the conversation. Approval requests that can be saved permanently carry `req.persist`
 (`PersistOffer`), so "Always allow" (`persist: true`) writes `{ action, target, effect: "allow" }`
 to `agent.json`.
@@ -256,9 +256,9 @@ host code, trust elevation, destructive actions). `delegate`, `ask_conversation`
 (guarded by each source's own allowlists), `AGENTS.md`/memory edits, added MCP servers, and
 routine setup/admin tools run silently in `auto`. `safe` mode OS-sandboxes to the workspace and
 prompts when reaching outside or changing non-local setup; `manual` mode OS-sandboxes and
-prompts on every mutating, outbound, or setup action; `bypass` skips interactive prompts while
-still blocking Pine's home/code/port, cloud metadata IPs, and explicit `deny` rules, and still
-requiring secret `inputs` dialogs, `remove_agent`, and host-code installs.
+prompts on every mutating, outbound, or setup action; `bypass` skips all permission dialogs and
+path/folder/rule/browser-local blocks, prompting only when it needs owner answers or secret
+`inputs` tokens.
 A `send` through a source whose type reaches the owner and nobody else (`toOwner`, Telegram) is
 class `tell`, not `send`: a message to the owner is not information leaving, and an agent that
 watches something has to be able to say what it saw with nobody there. Do not make `tell` ask
@@ -361,12 +361,12 @@ A type that reads what people write (mail, slack, matrix, discord, zulip) is a w
 `talks`, never `toOwner`, never `owner` in its plan. A sender line can be forged, and a
 channel reaches other people. What it sends goes only where the owner listed (`sendTo`).
 A new type is a program inside the daemon: `add_source_type` is the main agent's alone (never
-registered for untrusted `~u` runs), asks the owner in every mode including `bypass`, and runs
+registered for untrusted `~u` runs), asks the owner outside `bypass`, and runs
 the copy pine took, not the agent's file. Keep all three.
 An extension (`src/extensions.ts`) is a program inside the daemon in the same way, and
 `add_extension`, `update_extension` and `remove_extension` keep the same three: the main
-agent's alone (never registered for untrusted `~u` runs), put to the owner in every mode
-including `bypass` with what `propose` found (the pinned version; that it is a program), and
+agent's alone (never registered for untrusted `~u` runs), put to the owner outside `bypass`
+with what `propose` found (the pinned version; that it is a program), and
 what runs is what pine installed into its own home (`<home>/packages`, `agents/<id>/packages`),
 which no agent writes. A file an agent names has to lie in its workspace and is copied as files,
 a link in it refused. A source is `npm:`, a git address on `https` or a path, checked to be
@@ -380,9 +380,13 @@ owner's Settings (`inPi`) and never loaded from: other programs write there.
 
 The `http` source does only for an address
 the owner confirmed as local; a public one goes through `publicOnlyAgent`. `mcp/web.ts` checks addresses when it
-connects; `mcp/browser.ts` sends all browser traffic through its guard proxy and withholds the
-Playwright tools in `ALWAYS_BLOCKED`. When Playwright MCP is upgraded, list its tools again
-and add anything that runs code in the server or reads local files.
+connects; `mcp/browser.ts` sends all browser traffic through its guard proxy, withholds the
+Playwright tools in `ALWAYS_BLOCKED`, and restricts `UPLOAD_TOOLS` (`browser_file_upload`,
+`browser_drop`) to owner conversations (`window: true`) with daemon path gating (`checkPath` +
+protected-path `critical` classification in `src/agents.ts`/`src/actions.ts`). Browser downloads
+in owner conversations are moved strictly from Playwright's scratch dir into daemon-owned
+read-only `data/downloads/<agent>/` (pruned by `cleanup.scratchDays`). When Playwright MCP is
+upgraded, list its tools again and add anything that runs code in the server or touches raw state.
 The browser has no window unless the owner's conversation asks for one (`browser_show`,
 `browser_hide` in `mcp/browser.ts`): the daemon says which sessions may (`window`, set where
 the server is registered, never for a run started from outside), and the guard proxy and
@@ -408,8 +412,9 @@ reaches the tabs of the conversation the connection names and nothing else, neve
 page, where the owner answers pine's questions. Never turn on Chromium's remote debugging port
 for the app instead. Every tab's session goes through the connecting server's guard proxy,
 loopback included (`<-loopback>`), what goes around a proxy is switched off for the whole app
-(`BROWSER_SWITCHES`, and each tab's WebRTC policy), a tab asks for no permission, keeps no
-download and goes to nothing but `http(s)` by itself, and the blocked tools are the same. Since
+(`BROWSER_SWITCHES`, and each tab's WebRTC policy), a tab asks for no permission, routes
+downloads only through Playwright's `Browser.setDownloadBehavior` (canceling otherwise) and goes to
+nothing but `http(s)` by itself, and the blocked tools are the same. Since
 the owner can act in that page at any time, every call of the agent's is guarded there as with
 a window (`guarded`). Elsewhere (the phone, the web client, another machine's pine, pine
 without the app) a UI that shows the browser gets it as pictures and hands back what the owner
@@ -439,6 +444,15 @@ agent opened are kept for that view (`visit`, kv `visited:`): only a navigation 
 well in an owner's conversation, so never one that was refused, as an address of the web
 without a name and password (`keptAddress`), and handed on as lines of text that only the
 owner's click opens.
+`browser_input` follows the same queue and owner-hand check. The gate and the browser server
+both check the individual tools behind each step (`browserInputTools`). A touch can be a tap,
+drag or scroll. Both visual checks and captures require screenshots. The server validates the
+whole plan before playback. Playwright's `--init-page` hook runs on the Node `Page` object,
+not in page JavaScript. Only a Pine-generated number goes into the fixed script; the plan
+and cancellation travel over child-process IPC. Never accept code, filenames, CDP methods,
+other tabs or targets as input steps. In hosted tabs reuse the attached debugger, never open
+a browser-wide debugging session. See [chrome.md](chrome.md#browser-input).
+
 After the owner's hand was in the browser, the agent's next call is checked against what it
 last saw, as with a window (`shared`, `guarded`). While such a UI says it is there
 (`browserEmbedded`), the gate tells the browser's server before `browser_show`, which then
@@ -459,18 +473,30 @@ the browser would send it to every address the page loads from. It cannot go beh
 `helperArgv()`, which has no network: like the browser server, what contains it is
 Chromium's own sandbox and the proxy.
 The browser has one exception, and it is the owner's: when an agent itself opens an address
-that is local by its own name (`localTarget` in `src/net.ts`), link-local and cloud metadata
+that is local by its own name (`localTarget` in `src/net.ts`), or a DNS hostname matched by an
+explicit per-host or domain-scoped `browser:local` rule (`isExplicitBrowserLocalRule` in
+`src/permissions.ts`, such as `dashboard.example-tailnet.ts.net:443` or `*.ts.net:443` — never a
+catch-all `*`, `*:*`, or `*:443` wildcard), outside `bypass` link-local and cloud metadata
 addresses (`isMetadataHost`: `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
 `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control
-port are hard-blocked in every mode including `bypass`. Next, ordered `permissions` rules for
-`("browser:local", local.key)` run (`deny` blocks in every mode, `allow` passes silently, `ask`
+port are hard-blocked. Next, ordered `permissions` rules for
+`("browser:local", target.key)` run (outside `bypass`, `deny` blocks, `allow` passes silently, `ask`
 prompts even for loopback). Loopback hosts (`127.0.0.1`, `localhost`, `::1`, via
 `isLoopbackHost`) auto-allow in `auto` mode unless an `ask` or `deny` rule says otherwise; LAN
-and other private hosts ask once per `host:port` per conversation (with `persist` to save a
-`browser:local` rule) unless allowed by `permissions` or `bypass`. Once allowed,
+and other private hosts (and `ask`-matched private DNS hostnames) ask once per `host:port` per
+conversation (with `persist` to save a `browser:local` rule) unless allowed by `permissions` or
+`bypass`. In `bypass`, local targets and explicitly matched private-DNS targets auto-allow
+without blocking or prompting. Once allowed — or when the owner types a local or
+private-resolving address into the Pine app's browser bar (`browserOpen`) —
 `AgentManager.allowLocal` writes the host and port into pine's home, where the guard reads it
-and no agent can write. Nothing a page reaches by itself is asked about, a run started from
-outside (`~u`) cannot ask, and a name that needs a lookup cannot be allowed.
+and no agent can write. In `mcp/browser.ts`, `vet()` ALWAYS resolves DNS first for every
+hostname (even owner-approved local/private names — never bypassing DNS), hard-blocks EVERY
+resolved IP against cloud metadata (`isMetadataHost`), pine's control port (`controlPort`,
+stamped by `browserSession`), and loopback/unspecified addresses (`isLoopbackHost` /
+`isUnspecifiedAddress`, unless the hostname itself is loopback), and `startGuardProxy()` connects
+strictly through the vetted/pinned resolved IP(s) with zero second DNS lookup so DNS rebinding
+cannot pivot to metadata, pine's control port, or loopback. Nothing a page reaches by itself is
+asked about, and a run started from outside (`~u`) cannot ask and gets no `localFile`.
 The owner's own browser (Chrome, Brave, Edge with pine's extension: `extension/`, `mcp/chrome.ts`,
 `src/chrome.ts`) is the one place where a browser of an agent's is not behind the guard, and it is the
 owner's decision: it is their browser, with their logins and their network, and they said the agent may
@@ -570,7 +596,7 @@ owner's press on "Trust this key", for the fingerprint shown), and for pairing (
 `canPair` in `state()`, `pair`, `stopPairing`, `onPairLink`, `onShare`, `readSharedFile`,
 `clearShare`, `setShareTargets` and `names` in the stored
 preferences. Those hand text and staged share bytes and nothing more: `onPairLink` passes on a link the system
-opened the app with and starts nothing, `onShare` delivers validated share metadata (`IncomingShare`) from an Android `ACTION_SEND`/`ACTION_SEND_MULTIPLE` intent or iOS `PineShare` App Group handoff (`pine://share?id=...`) without auto-sending, `readSharedFile`/`clearShare` accept only safe ids under the app-private share cache (20 MB cap, 10 files max), `setShareTargets` publishes only short labels/ids for Android Direct Share, `pair` is called only after the owner confirmed the
+opened the app with and starts nothing, `onShare` delivers validated share metadata (`IncomingShare`) from an Android `ACTION_SEND`/`ACTION_SEND_MULTIPLE` intent or iOS `PineShare` App Group handoff (`pine://share?id=...`) without auto-sending, `readSharedFile`/`clearShare` accept only safe ids under the app-private share cache (20 MB cap, 10 files max), `setShareTargets` publishes only short labels/ids for Android Direct Share, outbound `share` (macOS Electron `ShareMenu`, iOS `UIActivityViewController`, Android `FileProvider` `ACTION_SEND`/`ACTION_SEND_MULTIPLE`, and Web Share API in the top document) validates payloads with `validateSharePayload` (`http(s)` URLs only, sanitized filenames, at most 10 files and 50 MB total, allowlisted daemon download paths only, never `filePaths` on mobile/web, and secret files excluded), `pair` is called only after the owner confirmed the
 link in the page and the plugin reads it again before it uses the code, `stopPairing` ends
 the pairing that is open, and `names` are the names paired computers gave, for the page to
 show. The token and the phone's key never reach the page on any of them. A host key is
@@ -760,23 +786,31 @@ what `Guard` takes away after a command protects nothing while a command runs on
 
 ## Rule 13: App control acts in the app that was named, and the owner said yes to that app
 
-The gate checks ordered `permissions` rules for `("computer", appName)` (or `"screen"` for
-whole-screen captures) first (`deny` blocks in every mode; `allow` passes silently). Otherwise
-it asks once per app in a conversation in non-`bypass` modes, by the name in the call
+Outside `bypass`, the gate checks ordered `permissions` rules for `("computer", appName)` (or
+`"screen"` for whole-screen captures) first. A `deny` blocks the app and an `allow` skips the
+per-app prompt. Otherwise it asks once per app in a conversation, by the name in the call
 (`appTarget` in `src/computer.ts`; the yes is kept in `AgentManager.grants`, like a local
 address of the browser, and the prompt offers `persist` to save a permanent `computer` allow
 rule to `agent.json`). `mcp/computer.ts` makes the name true: a reference has to belong to that
-app, a position has to lie in one of its windows (`landsIn`), keys are sent to its process
-alone. It never clicks, types or presses in the app pine itself runs in, nor in the Pine app
+app, a position has to lie in one of its windows (`landsIn`), and it must have focus for
+keyboard input. It never clicks, types or presses in the app pine itself runs in, nor in the Pine app
 wherever it runs (`answersHere`: the helper's `host`, or the Pine app's bundle id, `PINE_APP`,
 which the copy of Electron a checkout starts carries too), where the owner answers pine's
 questions. That is pine's own place, not a list of forbidden apps: there is none, on purpose,
 and none is to be added. The helper only does what it is told; a check that decides who may do
-what belongs in `computer.ts`, where the tests reach it with a stand-in for the helper. Windows
-and Linux cannot send keys to a process: there the helper checks, right before each key, that the
-named app is in front, and before each click that the window under the point is that app's, and
-stops otherwise (`mcp/computer.cs`, `mcp/computer-linux.py`). Where there is no desktop it can
-act in (Linux under Wayland or without a display, any other system) the server is not
+what belongs in `computer.ts`, where the tests reach it with a stand-in for the helper.
+
+`app_input` has one target for the entire sequence. Steps cannot name a different app, pass
+helper commands or leave keys or buttons held between calls. The gate checks the permissions
+for the individual actions too (`appInputTools`). Windows touch requires all four pointer
+permissions. The helper checks every contact before sending a frame and cancels outstanding
+contacts if playback stops. `capture` and `waitForChange` require
+`app_screenshot` permission and a window picture for the same process. Neither can select a
+display. Only `capture` can run during a hold, inside the same native call. Helpers check
+focus and pointer ownership during playback and release held inputs if interrupted. macOS
+delivers keys to the named process, but routes pointer and trackpad events through the window
+server. Windows and X11 route all input globally. Checking before dispatch can't rule out a simultaneous focus change.
+Where there is no desktop it can act in (Linux under Wayland or without a display, any other system) the server is not
 registered, and started by hand it offers nothing and says so.
 
 ## Rule 14: Boards preserve run trust, and nothing on a board stays taken
@@ -793,9 +827,11 @@ opts in; such a run makes no board beyond its own conversation, and neither does
 Removing a shared board or item (`board_remove` with scope `"agent"` or `"global"`) asks the
 owner in every mode. A task is held by a run of pine's, never by an agent's word: `boardsAfter`
 settles
-or gives back what a run still holds when it ends, and `init` gives back everything after a
-restart. Do not add a claim that outlives its run, and do not let a tool settle a task for
-another run. Two things are no exception to that, since they touch nobody's claim: the owner's
+or gives back what a run still holds when it ends — except while that conversation has active
+daemon-tracked `background: true` commands (`bgClaims`), in which case the claim transfers to the
+follow-up wake turn and releases if stopped, reset, deleted, drained unsettled, or when `init`
+gives back everything after a restart. Do not add a claim that outlives its daemon-tracked work,
+and do not let a tool settle or update progress on a task for another run. Two things are no exception to that, since they touch nobody's claim: the owner's
 hand through the control API, and the conversation that gave out the work closing a task of
 its own board that no run holds (a question it can settle itself: `board_done`). A question on a
 board is answered by whoever gave out the work, never by a sub-agent (`board_answer` refuses
@@ -804,8 +840,9 @@ call that started them (it comes back when one asks) and the turn, but not their
 `stopPool` ends them when it is stopped. A board holds
 text and opens no file; whatever is kept by agent or by conversation goes with it
 (`dropConversation`, `dropAgent` from `eraseAgent`, the renames). A UI is told on `pine/board`
-which board changed and which post, by its number and how a task stands, never a word of what
-is on it; and a view of the owner's is told numbers, states, times, a board's name and who posted
+which board changed and which post, by its number, how a task stands, and numeric-only progress
+(`current`, `total`, `etaSec`), never a word of what
+is on it (`label` and `unit` stay out of `pine/board`, `boardBrief`, and views); and a view of the owner's is told numbers, states, times, numeric progress, a board's name and who posted
 a task (an agent's name or "you") and nothing else (`boards` in `desktop/src/view-state.ts`, from the
 task list without texts that `boardBrief` makes). What a task says is shown by the panel under the
 view when the view names a board and a task by their numbers (`knownTarget`, `BoardDetail` in
@@ -844,7 +881,7 @@ folder the owner opened where `folderProblem` lets the other agent work there, t
 name, bookmarks, and model or thinking overrides). What does not go along is whatever belonged
 to the first agent or was granted to it there: conversation permissions and grants
 (`AgentManager.grants`/`.allowed`), its frozen instruction files (`prefix:`: the other agent
-begins with its own), its group, and what was set up for the conversation alone, which
+begins with its own), and what was set up for the conversation alone, which
 `removeSession` removes. The other agent then reads what the first one's tools returned: that
 is the owner's decision, and every UI says so in the question before it moves anything. A
 conversation of an outside run (`~u`), a stricter-mode delegated thread (`~`), one that is
@@ -960,3 +997,28 @@ that pine did not cause is reported in the answer, and any file access stays con
 harness's sandboxed home. Its sign-in stays in its home and pine never reads it. The bridge's
 door is on the loopback, answers only the word of a session, and refuses a request that names
 an `Origin`. `test/acp.test.ts` fails without each of these.
+
+## Rule 19: Pine-to-Pine peers are mutually authenticated by Ed25519 and never elevate trust
+
+A peer connection (`src/peer-protocol.ts`, `src/peer-pairing.ts`, `src/peer-transport.ts`,
+`src/peers.ts`) identifies each pine by a persistent Ed25519 keypair in `data/peers/identity.json`
+(mode `600`) whose `peerId` is the base64url SHA-256 of its RFC 8709 `ssh-ed25519` public key.
+Daemon bearer tokens never cross a peer channel; every stream completes a mutual Ed25519
+challenge-response bound to both nonces before any RPC frame is accepted. Pairing, permission
+updates, and revocation are owner-only (`pine peer`, `/peers/*`, **Settings > Peers**; no agent
+tool). Single-use invite URIs (`pine://peer#<service>.<peerId>.<secret>`) keep their 128-bit secret
+in the `#` fragment, expire after TTL, and consume atomically on first constant-time match. Bonjour
+LAN discovery advertises only `Pine <shortId>` (no hostname, username, or agent names — ADR 0005),
+verifies a 4-digit SAS derived from both peer IDs and nonces, keeps **Allow** inert for 1 s, and
+pauses after 3 refusals for 10 min. Direct SSH transport validates hostnames through `sshHost()` and
+bridges `pine peer stdio` to a loopback bearer-authenticated `/peers/stdio` WebSocket.
+
+Incoming peer calls enforce `peer.agents` allowlists, rolling hourly `rateLimit`, and `approval:
+"ask"` before waking any local agent; revoking a peer closes live channels and rejects pending work
+immediately. An `untrusted` peer always runs in `~u` under `agent.untrusted` (Rule 3 & Rule 4) and
+cannot register `give_files` unless `peer.files` is `true`; file transfers always go through
+sandboxed `handover.ts` (`inbox/from-.../` with instruction filenames renamed, Rule 15). Outgoing
+`delegate("<agent>@<peer>")` never lets local `delegates: ["*"]` reach remote peers for non-main
+agents, classifies as `send` for `untrusted` peers (`tell` for `owner`), and marks the caller with
+outside content when an `untrusted` peer answers. `test/peers-security.test.ts` fails without each
+of these.

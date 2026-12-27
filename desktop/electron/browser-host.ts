@@ -15,7 +15,10 @@
 // port comes with the connection), loopback included, and what goes around a proxy is switched off
 // (BROWSER_SWITCHES, the WebRTC policy of each tab), as for the browser pine starts itself.
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { session as sessions, type BrowserWindow, type Session, WebContentsView } from "electron";
 import { type WebSocket, WebSocketServer } from "ws";
 
@@ -41,7 +44,7 @@ const NOT_IN_A_TAB = /^(Browser\.|Target\.(createTarget|attachToTarget|attachToB
 /** The isolated world the steering glow is drawn in: apart from the page's own scripts and Playwright's. */
 const WORLD = "pine-pointer";
 /** CDP methods that actively steer a page (takeover & input, not read-only snapshots or screenshots). */
-const STEER = /^(Input\.(dispatchMouseEvent|dispatchKeyEvent|insertText)|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog))$/;
+const STEER = /^(Input\.(dispatchMouseEvent|dispatchKeyEvent|dispatchTouchEvent|insertText)|Emulation\.setPageScaleFactor|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog))$/;
 /** How long the pmndre green viewport glow lingers after the last steering command, in milliseconds. */
 const GLOW_MS = 5500;
 
@@ -81,6 +84,23 @@ const PAINT_GLOW = `function(glowMs, mask) {
 	}
 }`;
 
+export interface BrowserTabAudio {
+	audible: boolean;
+	muted: boolean;
+}
+
+export interface BrowserRoomAudio {
+	/** Per-tab audio state in tab order (matching `room.tabs`). */
+	tabs: BrowserTabAudio[];
+	/** True while at least one unmuted tab in this conversation is emitting audio. */
+	audible: boolean;
+	/** True while at least one tab in this conversation is muted. */
+	muted: boolean;
+}
+
+/** Snapshot of conversations that currently have audible or muted embedded browser tabs, keyed by room (`"agent:session"`). */
+export type BrowserAudioMap = Record<string, BrowserRoomAudio>;
+
 interface Tab {
 	/** Chromium's own id of the page target, which Playwright takes for its main frame's id. */
 	id: string;
@@ -95,6 +115,12 @@ interface Tab {
 	glowUntil: number;
 	/** Whether Chromium focus emulation is keeping BeginMainFrame/rAF alive while the tab is detached or hidden. */
 	emulatedFocus: boolean;
+	/** Whether this tab is currently emitting audio (`audio-state-changed` / `isCurrentlyAudible()`). */
+	audible: boolean;
+	/** Whether this tab's audio output is currently muted (`setAudioMuted()` / `isAudioMuted()`). */
+	muted: boolean;
+	/** Detaches the `audio-state-changed` listener when the tab closes. */
+	cleanupAudio?: () => void;
 }
 
 interface Room {
@@ -105,6 +131,10 @@ interface Room {
 	ws?: WebSocket;
 	auto: boolean;
 	ses: Session;
+	/** Whether the whole conversation's browser was muted, so newly opened tabs inherit mute until unmuted. */
+	muted: boolean;
+	/** Playwright's artifact folder from Browser.setDownloadBehavior (under os.tmpdir()). */
+	downloadPath?: string;
 }
 
 export interface Bounds {
@@ -117,6 +147,8 @@ export interface Bounds {
 export interface BrowserHostOptions {
 	/** Called when a window's currently attached WebContentsView is claimed by another window. */
 	onPreempted?: (win: BrowserWindow) => void;
+	/** Called whenever any conversation's embedded browser audio or mute state changes. */
+	onAudioChanged?: (audio: BrowserAudioMap) => void;
 	/** Whether `win` is the window in front, by the app's own record of focus events (the system's focus is not settled under a virtual screen, nor for a window never shown). */
 	inFront?: (win: BrowserWindow) => boolean;
 }
@@ -126,18 +158,23 @@ export class BrowserHost {
 	private readonly rooms = new Map<string, Room>();
 	private httpServer?: http.Server;
 	private server?: WebSocketServer;
+	private started?: Promise<void>;
 	private port = 0;
 	private readonly shownByWindow = new Map<BrowserWindow, { view: WebContentsView; key: string }>();
 	private readonly watchedWindows = new WeakSet<BrowserWindow>();
+	private readonly htmlFullScreen = new WeakSet<BrowserWindow>();
 	/** The last place the panel had: a tab that is made while nothing is shown is laid out for it. */
 	private room: Bounds = { x: 0, y: 0, width: 560, height: 800 };
 	private n = 0;
+	private lastAudioJson = "{}";
 
 	private readonly onPreempted?: (win: BrowserWindow) => void;
+	private readonly onAudioChanged?: (audio: BrowserAudioMap) => void;
 	private readonly inFront: (win: BrowserWindow) => boolean;
 
 	constructor(options?: BrowserHostOptions) {
 		this.onPreempted = options?.onPreempted;
+		this.onAudioChanged = options?.onAudioChanged;
 		this.inFront = options?.inFront ?? ((win) => win.isFocused());
 	}
 
@@ -146,24 +183,96 @@ export class BrowserHost {
 		return this.port ? `ws://127.0.0.1:${this.port}/${this.token}` : undefined;
 	}
 
-	async start(): Promise<void> {
-		if (this.server) return;
-		const httpServer = http.createServer((req, res) => void this.request(req, res));
+	start(): Promise<void> {
+		// A second window may ask while the first is still waiting for a port.
+		if (this.started) return this.started;
+		const httpServer = http.createServer((req, res) => void this.request(req, res).catch(() => res.destroy()));
 		const server = new WebSocketServer({ server: httpServer, maxPayload: 64 * 1024 * 1024 });
 		this.httpServer = httpServer;
 		this.server = server;
-		server.on("connection", (ws, req) => void this.connect(ws, req).catch(() => ws.close(1011)));
-		await new Promise<void>((resolve, reject) => {
-			httpServer.once("listening", resolve);
-			httpServer.once("error", reject);
-			httpServer.listen(0, "127.0.0.1");
+		server.on("connection", (ws, req) => {
+			ws.on("error", () => ws.terminate());
+			void this.connect(ws, req).catch(() => ws.close(1011));
 		});
-		this.port = (httpServer.address() as { port: number }).port;
+		this.started = new Promise<void>((resolve, reject) => {
+			// ws forwards the underlying HTTP server's errors, including listen failures.
+			server.on("error", (error) => {
+				if (this.server === server) this.close();
+				reject(error);
+			});
+			// Closing during address lookup can cancel listen without emitting either listening or error.
+			httpServer.once("close", () => reject(new Error("browser session closed")));
+			httpServer.listen(0, "127.0.0.1", () => {
+				if (this.server !== server) return;
+				this.port = (httpServer.address() as { port: number }).port;
+				resolve();
+			});
+		});
+		return this.started;
 	}
 
 	/** Whether a conversation's browser is here, with a page: the panel shows it instead of pictures. */
 	has(key: string): boolean {
 		return (this.rooms.get(key)?.tabs.length ?? 0) > 0;
+	}
+
+	/** Current audible/muted snapshot across all conversations with active or muted embedded browser audio. */
+	audioState(): BrowserAudioMap {
+		const out: BrowserAudioMap = {};
+		for (const [key, room] of this.rooms) {
+			const tabs: BrowserTabAudio[] = room.tabs.map((t) => {
+				const wc = t.view.webContents;
+				const muted = wc.isDestroyed() ? t.muted : wc.isAudioMuted();
+				t.muted = muted;
+				return { audible: t.audible, muted };
+			});
+			const audible = tabs.some((t) => t.audible && !t.muted);
+			const muted = tabs.some((t) => t.muted);
+			if (audible || muted) out[key] = { tabs, audible, muted };
+		}
+		return out;
+	}
+
+	/** Mute or unmute a single tab (`index`) or every tab (`index === undefined`) of a conversation's browser. */
+	setAudioMuted(key: string, muted: boolean, index?: number): BrowserAudioMap {
+		const room = this.rooms.get(key);
+		if (!room) return this.audioState();
+		if (index !== undefined) {
+			const tab = room.tabs[index];
+			if (!tab) return this.audioState();
+			const wc = tab.view.webContents;
+			if (!wc.isDestroyed()) {
+				wc.setAudioMuted(muted);
+				tab.muted = wc.isAudioMuted();
+				tab.audible = wc.isCurrentlyAudible();
+			} else {
+				tab.muted = muted;
+			}
+			if (!muted) room.muted = false;
+		} else {
+			room.muted = muted;
+			for (const tab of room.tabs) {
+				const wc = tab.view.webContents;
+				if (!wc.isDestroyed()) {
+					wc.setAudioMuted(muted);
+					tab.muted = wc.isAudioMuted();
+					tab.audible = wc.isCurrentlyAudible();
+				} else {
+					tab.muted = muted;
+				}
+			}
+		}
+		return this.emitAudio();
+	}
+
+	private emitAudio(): BrowserAudioMap {
+		const next = this.audioState();
+		const json = JSON.stringify(next);
+		if (json !== this.lastAudioJson) {
+			this.lastAudioJson = json;
+			this.onAudioChanged?.(next);
+		}
+		return next;
 	}
 
 	private tabOf(key: string, view: WebContentsView): Tab | undefined {
@@ -196,12 +305,26 @@ export class BrowserHost {
 		if (this.watchedWindows.has(win)) return;
 		this.watchedWindows.add(win);
 		const sync = () => this.syncWindowFocus(win);
+		const leaveHtmlFullScreen = () => {
+			this.htmlFullScreen.delete(win);
+		};
 		win.on("focus", sync);
 		win.on("blur", sync);
 		win.on("show", sync);
 		win.on("hide", sync);
 		win.on("minimize", sync);
 		win.on("restore", sync);
+		// HTML fullscreen (e.g. a `<video>` in chat) lives in the main webContents, underneath child WebContentsViews.
+		win.on("enter-html-full-screen", () => {
+			this.htmlFullScreen.add(win);
+			this.detach(win);
+		});
+		win.on("leave-html-full-screen", leaveHtmlFullScreen);
+		win.on("leave-full-screen", leaveHtmlFullScreen);
+		win.webContents.on("did-start-navigation", (details) => {
+			if (details.isMainFrame && !details.isSameDocument) leaveHtmlFullScreen();
+		});
+		win.once("closed", leaveHtmlFullScreen);
 	}
 
 	private detachView(win: BrowserWindow, view: WebContentsView): void {
@@ -227,7 +350,7 @@ export class BrowserHost {
 	 * is the order the tabs were made in). Nothing: the panel is closed, covered or shows something else.
 	 */
 	show(win: BrowserWindow | undefined, key: string | undefined, index: number, bounds: Bounds | undefined): boolean {
-		const tab = key !== undefined && bounds ? this.rooms.get(key)?.tabs[index] : undefined;
+		const tab = key !== undefined && bounds && win && !this.htmlFullScreen.has(win) ? this.rooms.get(key)?.tabs[index] : undefined;
 		const current = win ? this.shownByWindow.get(win) : undefined;
 		if (current && (current.view !== tab?.view || !win || win.isDestroyed())) {
 			this.detachView(win!, current.view);
@@ -274,9 +397,15 @@ export class BrowserHost {
 	close(): void {
 		for (const room of this.rooms.values()) this.drop(room);
 		this.shownByWindow.clear();
+		// Neither HTTP closeAllConnections nor WebSocketServer.close ends upgraded sockets.
+		for (const ws of this.server?.clients ?? []) ws.terminate();
 		this.server?.close();
 		this.httpServer?.closeAllConnections();
 		this.httpServer?.close();
+		this.server = undefined;
+		this.httpServer = undefined;
+		this.started = undefined;
+		this.port = 0;
 	}
 
 	/**
@@ -316,7 +445,7 @@ export class BrowserHost {
 		} catch {
 			return void json(400, { error: "bad json" });
 		}
-		const target = typeof parsed.url === "string" ? parsed.url.trim() : "";
+		const target = typeof parsed?.url === "string" ? parsed.url.trim() : "";
 		if (!target || target.length > 2000 || !/^https?:\/\//i.test(target)) return void json(400, { error: "bad url" });
 		const index = Number.isInteger(parsed.index) && (parsed.index as number) >= 0 ? (parsed.index as number) : 0;
 		const tab = this.rooms.get(key)?.tabs[index];
@@ -345,12 +474,21 @@ export class BrowserHost {
 		if (room?.ws) room.ws.close(1000, "another took its place");
 		if (!room) {
 			const ses = sessions.fromPartition(`pine-browser-${crypto.createHash("sha256").update(key).digest("hex").slice(0, 24)}`, { cache: true });
-			room = { key, tabs: [], inner: new Map(), auto: false, ses };
+			room = { key, tabs: [], inner: new Map(), auto: false, ses, muted: false };
 			this.rooms.set(key, room);
-			harden(ses);
+			harden(ses, (event, item, wc) => this.handleDownload(room!, event, item, wc));
 		}
 		room.ws = ws;
 		room.auto = false;
+		room.downloadPath = undefined;
+		const dl = url.searchParams.get("downloads");
+		if (dl && path.isAbsolute(dl)) {
+			try {
+				const real = fs.realpathSync(dl);
+				const tmp = fs.realpathSync(os.tmpdir());
+				if (real.startsWith(tmp + path.sep) && fs.statSync(real).isDirectory()) room.downloadPath = real;
+			} catch {}
+		}
 		const r = room;
 		const messages: Buffer[] = [];
 		const early = (data: Buffer) => void messages.push(data);
@@ -370,12 +508,14 @@ export class BrowserHost {
 	/** A room's tabs end, and with them what the panel shows of it. */
 	private drop(room: Room): void {
 		for (const tab of [...room.tabs]) this.closeTab(room, tab);
+		if (room.ws?.readyState === 1) room.ws.close();
 		room.ws = undefined;
 		this.rooms.delete(room.key);
+		this.emitAudio();
 	}
 
-	private send(room: Room, message: unknown): void {
-		if (room.ws?.readyState === 1) room.ws.send(JSON.stringify(message));
+	private send(room: Room, message: unknown, ws = room.ws): void {
+		if (ws === room.ws && ws?.readyState === 1) ws.send(JSON.stringify(message));
 	}
 
 	private info(tab: Tab) {
@@ -391,6 +531,17 @@ export class BrowserHost {
 		const view = new WebContentsView({
 			webPreferences: { session: room.ses, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, navigateOnDragDrop: false, spellcheck: false, backgroundThrottling: false, safeDialogs: true },
 		});
+		// A view belongs to the room only once its debugger is ready. Until then, even a failed
+		// navigation or a room that closed during setup must release the native WebContents.
+		try {
+			return await this.attachTab(room, view, url);
+		} catch (e) {
+			this.closeView(view);
+			throw e;
+		}
+	}
+
+	private async attachTab(room: Room, view: WebContentsView, url?: string): Promise<Tab> {
 		view.setBackgroundColor("#ffffff");
 		view.setBounds(this.room);
 		const wc = view.webContents;
@@ -407,25 +558,38 @@ export class BrowserHost {
 		wc.on("devtools-opened", () => wc.closeDevTools());
 		// A tab without a page has no renderer, and its debugger answers nothing until it has one.
 		await wc.loadURL("about:blank");
-		if (this.rooms.get(room.key) !== room) {
-			if (!wc.isDestroyed()) wc.close();
-			throw new Error("browser session closed");
-		}
+		// Electron otherwise clamps pinch and page-scale commands to 1×. Only the web
+		// tab may magnify, never the surrounding Pine window.
+		await wc.setVisualZoomLevelLimits(1, 5);
+		if (this.rooms.get(room.key) !== room) throw new Error("browser session closed");
 		wc.debugger.attach("1.3");
 		const id = (await wc.debugger.sendCommand("Target.getTargetInfo")).targetInfo.targetId as string;
-		if (this.rooms.get(room.key) !== room) {
-			if (!wc.isDestroyed()) {
-				try {
-					wc.debugger.detach();
-				} catch {}
-				wc.close();
-			}
-			throw new Error("browser session closed");
-		}
-		const tab: Tab = { id, view, session: `pine-${++this.n}`, drawing: Promise.resolve(), glowUntil: 0, emulatedFocus: true };
 		// New tabs start detached: keep BeginMainFrame/rAF ticking until shown in a focused window.
 		await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+		if (this.rooms.get(room.key) !== room || wc.isDestroyed() || !wc.debugger.isAttached()) throw new Error("browser session closed");
+		if (room.muted) wc.setAudioMuted(true);
+		const tab: Tab = {
+			id,
+			view,
+			session: `pine-${++this.n}`,
+			drawing: Promise.resolve(),
+			glowUntil: 0,
+			emulatedFocus: true,
+			audible: wc.isCurrentlyAudible(),
+			muted: wc.isAudioMuted(),
+		};
+		const onAudio = (e: Electron.Event<Electron.WebContentsAudioStateChangedEventParams>) => {
+			const next = Boolean(e.audible);
+			if (tab.audible === next) return;
+			tab.audible = next;
+			this.emitAudio();
+		};
+		wc.on("audio-state-changed", onAudio);
+		tab.cleanupAudio = () => {
+			if (!wc.isDestroyed()) wc.off("audio-state-changed", onAudio);
+		};
 		room.tabs.push(tab);
+		this.emitAudio();
 		wc.debugger.on("message", (_e, method: string, params: any, sessionId?: string) => {
 			if (method === "Target.attachedToTarget" && params?.sessionId) room.inner.set(params.sessionId, tab);
 			if (method === "Target.detachedFromTarget" && params?.sessionId) room.inner.delete(params.sessionId);
@@ -442,7 +606,9 @@ export class BrowserHost {
 			this.send(room, { method, params, sessionId: sessionId || tab.session });
 		});
 		// If Chromium detaches the debugger unexpectedly, drop the tab cleanly so Playwright does not hang on a dead session.
-		wc.debugger.once("detach", () => this.forget(room, tab));
+		wc.debugger.once("detach", () => {
+			if (room.tabs.includes(tab)) this.closeTab(room, tab);
+		});
 		// The page closed itself (window.close()), or its renderer is gone for good.
 		wc.once("destroyed", () => this.forget(room, tab));
 		if (room.auto) this.announce(room, tab);
@@ -453,7 +619,10 @@ export class BrowserHost {
 	private forget(room: Room, tab: Tab): void {
 		const at = room.tabs.indexOf(tab);
 		if (at < 0) return;
+		tab.cleanupAudio?.();
+		tab.cleanupAudio = undefined;
 		room.tabs.splice(at, 1);
+		if (room.tabs.length === 0) room.muted = false;
 		for (const [s, t] of room.inner) if (t === tab) room.inner.delete(s);
 		for (const [win, entry] of [...this.shownByWindow]) {
 			if (entry.view === tab.view) {
@@ -461,19 +630,23 @@ export class BrowserHost {
 				this.shownByWindow.delete(win);
 			}
 		}
+		this.emitAudio();
 		this.send(room, { method: "Target.detachedFromTarget", params: { sessionId: tab.session, targetId: tab.id } });
 		this.send(room, { method: "Target.targetDestroyed", params: { targetId: tab.id } });
 	}
 
 	private closeTab(room: Room, tab: Tab): void {
 		this.forget(room, tab);
-		const wc = tab.view.webContents;
-		if (!wc.isDestroyed()) {
-			try {
-				wc.debugger.detach();
-			} catch {}
-			wc.close();
-		}
+		this.closeView(tab.view);
+	}
+
+	private closeView(view: WebContentsView): void {
+		const wc = view.webContents;
+		if (wc.isDestroyed()) return;
+		try {
+			if (wc.debugger.isAttached()) wc.debugger.detach();
+		} catch {}
+		if (!wc.isDestroyed()) wc.close();
 	}
 
 	private paintGlow(tab: Tab, glowMs: number | null, mask: boolean | null): Promise<void> {
@@ -521,10 +694,11 @@ export class BrowserHost {
 		} catch {
 			return;
 		}
-		if (typeof m.id !== "number" || typeof m.method !== "string") return;
+		if (typeof m?.id !== "number" || typeof m.method !== "string") return;
 		const at = m.sessionId ? { sessionId: m.sessionId } : {};
-		const reply = (result: unknown) => this.send(room, { id: m.id, result, ...at });
-		const fail = (message: string) => this.send(room, { id: m.id, error: { code: -32000, message }, ...at });
+		// A replacement connection can reuse command IDs while an old command is still in flight.
+		const reply = (result: unknown) => this.send(room, { id: m.id, result, ...at }, ws);
+		const fail = (message: string) => this.send(room, { id: m.id, error: { code: -32000, message }, ...at }, ws);
 		try {
 			if (m.sessionId) {
 				const own = room.tabs.find((t) => t.session === m.sessionId);
@@ -557,8 +731,23 @@ export class BrowserHost {
 					reply({});
 					for (const tab of room.tabs) this.announce(room, tab);
 					return;
+				case "Browser.setDownloadBehavior": {
+					const behavior = m.params?.behavior;
+					const dlPath = m.params?.downloadPath;
+					if (behavior === "allowAndName" && typeof dlPath === "string" && path.isAbsolute(dlPath)) {
+						try {
+							const real = fs.realpathSync(dlPath);
+							const tmp = fs.realpathSync(os.tmpdir());
+							room.downloadPath = real.startsWith(tmp + path.sep) && fs.statSync(real).isDirectory() ? real : undefined;
+						} catch {
+							room.downloadPath = undefined;
+						}
+					} else {
+						room.downloadPath = undefined;
+					}
+					return reply({});
+				}
 				case "Target.setDiscoverTargets":
-				case "Browser.setDownloadBehavior":
 				case "Target.activateTarget":
 				case "Browser.setWindowBounds":
 					return reply({});
@@ -590,6 +779,25 @@ export class BrowserHost {
 			fail(e instanceof Error ? e.message : String(e));
 		}
 	}
+
+	/** Route an embedded-tab download to Playwright's downloadPath when accepted, or cancel it safely. */
+	private handleDownload(room: Room, _event: Electron.Event, item: Electron.DownloadItem, wc: Electron.WebContents): void {
+		const tab = room.tabs.find((t) => t.view.webContents === wc);
+		if (!tab || !room.ws || !room.downloadPath) {
+			item.cancel();
+			return;
+		}
+		const guid = crypto.randomUUID();
+		const MAX_BYTES = 500 * 1024 * 1024;
+		item.setSavePath(path.join(room.downloadPath, guid));
+		this.send(room, { method: "Browser.downloadWillBegin", params: { frameId: tab.id, guid, url: item.getURL(), suggestedFilename: item.getFilename() } });
+		item.on("updated", () => {
+			if (item.getReceivedBytes() > MAX_BYTES || item.getTotalBytes() > MAX_BYTES) item.cancel();
+		});
+		item.once("done", (_e, state) => {
+			this.send(room, { method: "Browser.downloadProgress", params: { guid, totalBytes: item.getTotalBytes(), receivedBytes: item.getReceivedBytes(), state: state === "completed" ? "completed" : "canceled" } });
+		});
+	}
 }
 
 /** The user agent of the Chrome this Electron is built on: what a page sees is a browser, not an app. */
@@ -598,13 +806,19 @@ function chromeAgent(): string {
 	return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome.split(".")[0]}.0.0.0 Safari/537.36`;
 }
 
-/** What a session of the agent's browser may do: ask for nothing, keep nothing it downloads by itself. */
-function harden(ses: Session): void {
+type DownloadHandler = (event: Electron.Event, item: Electron.DownloadItem, wc: Electron.WebContents) => void;
+const downloadHandlers = new WeakMap<Session, DownloadHandler>();
+
+/** What a session of the agent's browser may do: ask for no permissions, route downloads only through Playwright. */
+function harden(ses: Session, onDownload: DownloadHandler): void {
 	ses.setUserAgent(chromeAgent());
 	ses.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
 	ses.setPermissionCheckHandler(() => false);
 	ses.setDevicePermissionHandler(() => false);
 	ses.setDisplayMediaRequestHandler((_req, answer) => answer({}));
-	// A download a page starts would ask where to save it with a dialog of the system's: it is not kept.
-	ses.on("will-download", (_e, item) => item.cancel());
+	// Electron reuses the partition when the conversation's browser reconnects.
+	const prev = downloadHandlers.get(ses);
+	if (prev) ses.off("will-download", prev);
+	downloadHandlers.set(ses, onDownload);
+	ses.on("will-download", onDownload);
 }

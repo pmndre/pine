@@ -1,35 +1,39 @@
 // Settings: everything about pine that is otherwise a command in a shell or a sentence to the
 // main agent. Each page asks the daemon what there is and tells it what to change; the daemon
 // checks every change as it checks the main agent's, and nothing here writes a file itself.
-import { AudioLinesIcon, BlocksIcon, BookIcon, BotIcon, MonitorSmartphoneIcon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
+import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FileArchiveIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UploadIcon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSeparator, FieldSet, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Sidebar as SidebarRoot, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem, SidebarProvider } from "@/components/ui/sidebar";
+import { Sidebar as SidebarRoot, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
-import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
-import { bridge, type WindowMaterial } from "./bridge.ts";
+import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, type AgentImportAutomations, type AgentImportResult, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
-import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar } from "./AgentFiles.tsx";
+import { useInterval } from "usehooks-ts";
+import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar, usePendingEdits } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
+import { resultKeys } from "./lists.tsx";
 import { DISK, Model, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
+import { readAloud, supportsSpeech } from "./read-aloud.ts";
 import { SignInRun } from "./sign-in.ts";
 import { AcpPrograms, limitText, progressText, progressValue } from "./acp-programs.ts";
 
@@ -37,7 +41,7 @@ import { AcpPrograms, limitText, progressText, progressValue } from "./acp-progr
 const IDLE = new Model();
 import { ago, commaList, errText, MODES, newApp, plural, REASONING, sameList, SCROLLS, short, SUBAGENT_WAITS, tilde } from "./text.ts";
 import type { DialogRootActions } from "@base-ui/react/dialog";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle } from "@/components/ui/code-block";
 import { Printed } from "@/components/printed";
 import { ScrollContent } from "@/components/scroll-content";
@@ -54,15 +58,20 @@ import { type Look, type ThemeEntry } from "./theme.ts";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ModelNotice } from "@/components/model-notice";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
-import { BrowserAccess } from "./BrowserAccess.tsx";
-import { Control, CONTROL, Disclosure, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, Section, SettingsRows, Wrapped } from "./settings-parts.tsx";
+import { toast } from "@/components/ui/toast";
+import { PairPage } from "./PairPage.tsx";
+import { peerAliasFromHost } from "./Peers.tsx";
+import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsItem, SettingsRows, Wrapped } from "./settings-parts.tsx";
+export { SettingsItem } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
-import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, TIMEOUT_KEYS } from "./settings-index.ts";
+import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
 import { providerAbout, providerName, providerWords, SUBSCRIPTIONS } from "./providers.ts";
 import { CLEANUP_FIELDS, type CleanupKey, foldersChange, foldersText, numberChange, protectChange, sizeText, TIDY, tidySummary } from "./cleanup-fields.ts";
 import { TrashSection } from "./TrashSection.tsx";
 import { NearbyComputers, PairLinkField } from "./Pairing.tsx";
+import { CatalogsTab, countCatalogEntries } from "./CatalogsTab.tsx";
+export { CatalogsTab } from "./CatalogsTab.tsx";
 
 const SECTION_ICONS: Record<string, LucideIcon> = {
 	general: SlidersHorizontalIcon,
@@ -74,23 +83,22 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
 	events: ZapIcon,
 	safety: ShieldIcon,
 	storage: HardDriveIcon,
-	environments: ServerIcon,
-	access: MonitorSmartphoneIcon,
+	pair: Link2Icon,
 };
 
 const SECTIONS: Array<{ id: string; label: string; icon: LucideIcon }> = NAV_GROUPS.flatMap((g) => g.sections).map((id) => ({ id, label: LABELS[id], icon: SECTION_ICONS[id] }));
 
 /**
- * Whether Settings > Browser access is offered: only by the desktop app's bridge, which has its calls,
- * and only while the app uses this computer's pine. Browser access is this computer's door: the web client,
- * the mobile apps and another machine's pine have none to show.
+ * Whether Browser access controls are offered inside Settings > Pair: only by the desktop app's
+ * bridge, which has its calls, and only while the app uses this computer's pine. Browser access is
+ * this computer's door: the web client, the mobile apps and another machine's pine have none to show.
  */
 export const offersAccess = (s: { local: boolean; remote?: string; service?: { host?: string } }) => s.local && !s.remote && !s.service?.host && typeof bridge.access === "function";
 
-/** The sections the navigation lists for this state: every one, but Browser access only where it is offered. */
-const offeredSections = (s: { local: boolean; remote?: string; service?: { host?: string } }) => SECTIONS.filter((x) => x.id !== "access" || offersAccess(s));
+/** Every section is always listed in the sidebar navigation. */
+const offeredSections = (_s: { local: boolean; remote?: string; service?: { host?: string } }) => SECTIONS;
 
-/** Shared sub-tab state per Settings page so the left TOC tree and in-page PageTabs stay in lockstep. */
+/** Remember each page's selected tab between visits, including jumps from search. */
 class SectionTabs extends Model {
 	tabs: Record<string, string> = {};
 	get(key: string, fallback: string): string {
@@ -103,6 +111,16 @@ class SectionTabs extends Model {
 	}
 }
 const SECTION_TABS = new SectionTabs();
+const GENERAL_TABS = [
+	{ id: "appearance", label: "Appearance" },
+	{ id: "defaults", label: "Agent defaults" },
+	{ id: "app", label: "App & pine" },
+];
+const MODEL_TABS = [
+	{ id: "providers", label: "Providers" },
+	{ id: "acp", label: "Coding agents (ACP)" },
+	{ id: "decisions", label: "Decision models" },
+];
 
 /** Sub-tab state synced with SECTION_TABS and automatically switched whenever Settings search targets a tab on this page. */
 function useSettingsTab(key: string, initial: string, valid: readonly string[], force?: string): [string, (next: string) => void] {
@@ -122,14 +140,6 @@ function matchesFind(find: string | undefined, needles: readonly string[]): bool
 	return Boolean(find && needles.some((n) => find.includes(n)));
 }
 
-function Access() {
-	return (
-		<Page title="Browser access" lead={`Use your Pine chats from a browser or phone on another device, powered by this ${computerWord(store.platform)}. Pair a device once by scanning a QR code here, and it connects automatically after that.`}>
-			<BrowserAccess />
-		</Page>
-	);
-}
-
 // Every page is made of stock Item, Field, Badge and Alert, written out where they are used. Some
 // carry a class the desktop tests look for (set-group, item, name, ctl, form, log, tag, notice,
 // good, warn, mono): it carries no style. An Item's description is shown whole and broken anywhere
@@ -146,40 +156,28 @@ function parseAbout(text: string): { first: string; values: Array<[string, strin
 	return { first, values: [], extra: rest.join("\n") };
 }
 
-/**
- * A setting's description: keeps every row crisp (the lead line, plus the current option's brief explanation
- * when available). The full option table lives in a Popover (`AboutPopover`) instead of bloating every row.
- */
-function About({ text, current }: { text: string; current?: string }) {
+/** Keep help beside the label so opening it never toggles the setting. */
+function AboutPopover({ text, label }: { text?: string; label: string }) {
+	if (!text) return null;
 	const { first, values, extra } = parseAbout(text);
-	const active = current ? values.find(([k]) => k === current) : undefined;
-	return (
-		<>
-			<span className="block">{first}</span>
-			{active ? <span className="mt-0.5 block text-xs text-muted-foreground"><span className="font-medium text-foreground">{active[0]}:</span> {active[1]}</span> : null}
-			{extra ? <span className="mt-0.5 block whitespace-pre-line">{extra}</span> : null}
-		</>
-	);
-}
-
-/** Compact popover button showing every option's meaning for settings with multi-line value descriptions. */
-function AboutPopover({ text }: { text: string }) {
-	const { values } = parseAbout(text);
-	if (!values.length) return null;
 	return (
 		<Popover>
-			<PopoverTrigger render={<Button type="button" variant="ghost" size="icon-xs" aria-label="Option details" className="text-muted-foreground hover:text-foreground" />}>
+			<PopoverTrigger render={<Button type="button" variant="ghost" size="icon-xs" aria-label={`About ${label}`} className="text-muted-foreground hover:text-foreground" />}>
 				<InfoIcon />
 			</PopoverTrigger>
-			<PopoverContent align="start" className="w-80 text-xs">
-				<dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
-					{values.map(([k, v]) => (
-						<Fragment key={k}>
-							<dt className="font-medium text-foreground">{k}</dt>
-							<dd className="text-muted-foreground">{v}</dd>
-						</Fragment>
-					))}
-				</dl>
+			<PopoverContent align="start" aria-label={label} className="max-h-(--available-height) w-80 max-w-(--available-width) overflow-y-auto wrap-anywhere">
+				<p>{first}</p>
+				{extra ? <p className="whitespace-pre-line text-muted-foreground">{extra}</p> : null}
+				{values.length ? (
+					<dl className="grid grid-cols-[fit-content(40%)_1fr] gap-x-3 gap-y-1.5 text-xs">
+						{values.map(([k, v]) => (
+							<Fragment key={k}>
+								<dt className="font-medium">{k}</dt>
+								<dd className="text-muted-foreground">{v}</dd>
+							</Fragment>
+						))}
+					</dl>
+				) : null}
 			</PopoverContent>
 		</Popover>
 	);
@@ -257,7 +255,7 @@ const FORM_GRID = "grid grid-cols-1 @lg/settings:grid-cols-2";
  * list opens below it. Either way the list is as wide as its longest option, and one that does not fit wraps.
  * With a `placeholder`, an empty value is nothing chosen yet.
  */
-function Choose<T extends string>({ id, items, value, onChange, row, placeholder, disabled, required }: { id: string; items: Array<{ value: T; label: string }>; value: T | ""; onChange: (value: T) => void; row?: boolean; placeholder?: string; disabled?: boolean; required?: boolean }) {
+function Choose<T extends string>({ id, label, items, value, onChange, row, placeholder, disabled, required }: { id: string; label?: string; items: Array<{ value: T; label: string }>; value: T | ""; onChange: (value: T) => void; row?: boolean; placeholder?: string; disabled?: boolean; required?: boolean }) {
 	// Only what the list offers is handed on: the select itself may say "nothing".
 	const pick = (v: string | null) => {
 		const next = (v ?? "") as T;
@@ -265,8 +263,10 @@ function Choose<T extends string>({ id, items, value, onChange, row, placeholder
 	};
 	return (
 		<Select items={items as Array<{ value: string; label: string }>} value={(placeholder !== undefined && !value ? null : value) as string | null} onValueChange={pick}>
-			<SelectTrigger id={id} className={row ? CONTROL : "w-full"} disabled={disabled} aria-required={required || undefined}>
-				<SelectValue placeholder={placeholder} />
+			<SelectTrigger id={id} aria-label={label} size={row ? "sm" : "default"} className={row ? PICKER : "w-full"} disabled={disabled} aria-required={required || undefined}>
+				<SelectValue className="min-w-0" placeholder={placeholder}>
+					{(v) => <span className="truncate">{items.find((o) => o.value === v)?.label ?? placeholder}</span>}
+				</SelectValue>
 			</SelectTrigger>
 			<SelectContent className={LIST} {...(row ? { alignItemWithTrigger: false, align: "end" as const } : {})}>
 				<SelectGroup>
@@ -290,75 +290,9 @@ const modelChoices = (models: string[] | undefined, fallback?: string, current?:
 
 // ---- general ----------------------------------------------------------------------------------------
 
-type SettingsItemProps = Omit<ComponentProps<typeof Item>, "title" | "size"> &
-	(
-		| {
-				skeleton?: false;
-				title: ReactNode;
-				/** One line, or a few, each an ItemDescription; `children` follow them, for lines of another shape. */
-				description?: ReactNode | ReactNode[];
-				media?: ReactNode;
-				mediaVariant?: ComponentProps<typeof ItemMedia>["variant"];
-				actions?: ReactNode;
-				titleClassName?: string;
-				descriptionClassName?: string;
-				contentClassName?: string;
-				actionsClassName?: string;
-				/** data-* attributes of the actions, for a test to find a setting by. */
-				actionsProps?: { [data: `data-${string}`]: string };
-			}
-		| { skeleton: true; title?: undefined; description?: undefined; media?: undefined; actions?: undefined }
-	);
-
-/**
- * The row the Settings lists are made of: outlined when standalone (`variant="outline"`, default), or flush
- * inside a Section card (`variant="default"`) with hover highlight on clickable rows and zero double borders.
- */
-export function SettingsItem(props: SettingsItemProps) {
-	if (props.skeleton) {
-		const { skeleton: _, title: _t, description: _d, media: _m, actions: _a, children: _c, variant = "outline", className, ...rest } = props;
-		const flush = variant === "default";
-		return (
-			<Item data-slot="settings-item-skeleton" variant={variant} size="sm" className={cn(flush && "rounded-none border-0 px-4 py-3.5", className)} {...rest}>
-				<ItemContent className="min-w-0 gap-2">
-					<Skeleton className="h-4 w-32" />
-					<Skeleton className="h-3.5 w-3/4" />
-				</ItemContent>
-				<ItemActions><Skeleton className="h-8 w-20" /></ItemActions>
-			</Item>
-		);
-	}
-	// A real row keeps Item's own data-slot (item): the tests find rows by it.
-	const { skeleton: _, title, description, media, mediaVariant, actions, titleClassName, descriptionClassName, contentClassName, actionsClassName, actionsProps, children, variant = "outline", className, render, ...rest } = props;
-	const lines = Array.isArray(description) ? description : description === undefined ? [] : [description];
-	const flush = variant === "default";
-	const interactive = Boolean(render);
-	return (
-		<Item
-			variant={variant}
-			size="sm"
-			render={render}
-			className={cn(
-				flush && "rounded-none border-0 px-4 py-3.5 text-left",
-				interactive && "cursor-pointer hover:bg-muted/50",
-				className,
-			)}
-			{...rest}
-		>
-			{media ? <ItemMedia variant={mediaVariant}>{media}</ItemMedia> : null}
-			<ItemContent className={cn("min-w-0", contentClassName)}>
-				<ItemTitle className={cn("flex-wrap", titleClassName)}>{title}</ItemTitle>
-				{lines.map((line, i) => <ItemDescription key={i} className={cn("line-clamp-none wrap-anywhere", descriptionClassName)}>{line}</ItemDescription>)}
-				{children}
-			</ItemContent>
-			{actions ? <ItemActions className={actionsClassName} {...actionsProps}>{actions}</ItemActions> : null}
-		</Item>
-	);
-}
-
 /** A select whose options are still loading: its place, pending, rather than a partial list. */
 function SelectPending({ id }: { id?: string }) {
-	return <Skeleton id={id} data-pending="" className={cn(CONTROL, "h-8")} />;
+	return <Skeleton id={id} data-pending="" className={cn(CONTROL, "h-7")} />;
 }
 
 /** A field of Settings whose value comes late: its title and line as bars, holding its place. */
@@ -372,11 +306,6 @@ function FieldSkeleton(props: ComponentProps<"div">) {
 			<Skeleton className="h-8 w-24" />
 		</Field>
 	);
-}
-
-/** Why something did not load, in place of what it would show. */
-function Failed({ error }: { error: string }) {
-	return <Alert variant="destructive"><TriangleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>;
 }
 
 /**
@@ -449,10 +378,10 @@ function SettingsGroupSkeleton({ rows = 3 }: { rows?: number }) {
 	);
 }
 
-function SettingRow({ s, models, reload }: { s: Setting; models?: string[]; reload: () => void }) {
+function SettingRow({ s, models, reload, hint }: { s: Setting; models?: string[]; reload: () => void; hint?: string }) {
 	const [draft, setDraft] = useState<string>();
 	const id = useId();
-	const name = s.title ?? s.key;
+	const name = settingTitle(s);
 	const set = async (value: unknown) => {
 		const done = await store.attempt(() => api.setSetting(s.key, value));
 		if (!done) return;
@@ -476,7 +405,7 @@ function SettingRow({ s, models, reload }: { s: Setting; models?: string[]; relo
 						...(!unset && !models!.includes(s.now) ? [{ value: s.now, label: `${s.now} (unavailable)` }] : []),
 						...models!.map((m) => ({ value: m, label: m })),
 					]
-				: [...(k.one.includes(s.now) ? [] : [{ value: "", label: s.now }]), ...k.one.map((v) => ({ value: v, label: s.labels?.[v] ?? v }))];
+				: [...(k.one.includes(s.now) ? [] : [{ value: "", label: s.now }]), ...k.one.map((v) => ({ value: v, label: s.labels?.[v] ?? (s.key === "ui.toolCalls" ? v.charAt(0).toUpperCase() + v.slice(1) : v) }))];
 		const value = k === "model" ? (unset ? "" : s.now) : k.one.includes(s.now) ? s.now : "";
 		control = (
 			<Choose row id={id} items={items} value={value} onChange={(v) => void set(v || "default")} />
@@ -494,25 +423,17 @@ function SettingRow({ s, models, reload }: { s: Setting; models?: string[]; relo
 	}
 	return (
 		<Field orientation={k === "boolean" ? "horizontal" : "responsive"} data-setting-key={s.key}>
-			<FieldContent className="min-w-0">
+			<FieldContent className="min-w-0 flex-row flex-wrap items-center gap-x-1 wrap-anywhere">
 				<FieldLabel htmlFor={id}>
-					{s.title ? (
+					{name !== s.key ? (
 						<HoverTooltip>
-							<TooltipTrigger render={<span>{s.title}</span>} />
-							<TooltipContent>
-								In pine.json: <span className="font-mono">{s.key}</span>. The main agent knows the setting by this name.
-							</TooltipContent>
+							<TooltipTrigger render={<span>{name}</span>} />
+							<TooltipContent>In pine.json: <code>{s.key}</code></TooltipContent>
 						</HoverTooltip>
-					) : (
-						<span className="font-mono">{s.key}</span>
-					)}
-					{s.live ? null : <Badge variant="secondary" className="h-4">after a restart</Badge>}
-					{saved ? <Badge className="h-4">after a restart: {saved}</Badge> : null}
-					<AboutPopover text={s.about} />
+					) : <code>{s.key}</code>}
 				</FieldLabel>
-				<FieldDescription>
-					<About text={s.about} current={typeof k === "object" && "one" in k ? s.now : undefined} />
-				</FieldDescription>
+				{hint ? <span className="text-[13px] text-muted-foreground @md/field-group:pl-2">{hint}</span> : <AboutPopover label={name} text={s.about} />}
+				{!s.live || saved ? <Badge variant={saved ? "default" : "secondary"} className="h-auto max-w-full whitespace-normal">{saved ? `After restart: ${saved}` : "After restart"}</Badge> : null}
 			</FieldContent>
 			<Control>{control}</Control>
 		</Field>
@@ -521,6 +442,7 @@ function SettingRow({ s, models, reload }: { s: Setting; models?: string[]; relo
 
 function General() {
 	const s = useModel(store);
+	const [tab, setTab] = useSettingsTab("general", s.settingsSection === "app" ? "app" : "appearance", GENERAL_TABS.map((t) => t.id));
 	useModel(LISTS);
 	const overview = useLoad(() => api.overview(), [LISTS.v]);
 	const settings = useLoad(() => api.settings());
@@ -539,12 +461,13 @@ function General() {
 	const notes = overview.data ? [...overview.data.warnings, ...overview.data.modelNotes] : [];
 	const toolCalls = settings.data?.find((x) => x.key === "ui.toolCalls");
 	const replySuggestions = settings.data?.find((x) => x.key === "defaults.replySuggestions");
+	const chatTitles = settings.data?.find((x) => x.key === "defaults.chatTitles");
 	const quickDefaults = settings.data ? GENERAL_DEFAULT_KEYS.map((k) => settings.data!.find((x) => x.key === k)).filter((x): x is Setting => Boolean(x)) : undefined;
 	const modelList = models.data ?? (models.error ? [] : undefined);
 	const systemOpen = matchesFind(s.settingsFind?.find, ["command", "home"]);
 
-	return (
-		<Page title="General" lead="How Pine looks, everyday agent defaults, app updates, and the Pine background service.">
+	const notices = (
+		<>
 			{service?.olderThan ? (
 				<Alert data-notice="older-pine">
 					<TriangleAlertIcon />
@@ -563,8 +486,12 @@ function General() {
 			) : null}
 			{!overview.data && !overview.error ? <div data-slot="settings-overview-skeleton"><SettingsItem skeleton /></div> : null}
 			{overview.error ? <Failed error={overview.error} /> : null}
+		</>
+	);
 
-			<Section title="Appearance & conversations" about="Pick your theme, tune window transparency, choose how chats look, and set up notifications.">
+	const appearance = (
+		<PageTabPanel value="appearance">
+			<Section title="Window and sidebar">
 				<SettingsRows>
 					<ThemePicker />
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowBackdropField /> : null}
@@ -572,7 +499,6 @@ function General() {
 					<Field orientation="responsive" data-find="sidebar-layout">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-sidebar-layout`}>Sidebar layout</FieldLabel>
-							<FieldDescription>Indent conversations under folders and agents along a curved or straight tree rail, or keep them flush-left for wider titles.</FieldDescription>
 						</FieldContent>
 						<Control>
 							<Choose
@@ -590,49 +516,95 @@ function General() {
 					</Field>
 					<Field orientation="horizontal" data-find="hover-previews">
 						<FieldContent>
-							<FieldLabel htmlFor={`${field}-hover-previews`}>Show sidebar previews on hover</FieldLabel>
-							<FieldDescription>When on, hovering a conversation in the sidebar opens a preview card with recent messages and live status. Open chat tabs always show a preview on hover.</FieldDescription>
+							<FieldLabel htmlFor={`${field}-hover-previews`}>Preview conversations on hover</FieldLabel>
 						</FieldContent>
 						<Switch id={`${field}-hover-previews`} checked={s.hoverPreviews} onCheckedChange={(hoverPreviews) => void setPref({ hoverPreviews })} />
-					</Field>
-					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
-					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} /> : null}
-					<Field orientation="horizontal" data-find="question-cards">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-question-cards`}>Answer questions with a card</FieldLabel>
-							<FieldDescription>When on, an agent's questions appear in a collapsible card above the input. When off, they show in full in the conversation and you answer by typing.</FieldDescription>
-						</FieldContent>
-						<Switch id={`${field}-question-cards`} checked={s.prefs.questionCards !== false} onCheckedChange={(questionCards) => void setPref({ questionCards })} />
-					</Field>
-					<Field orientation="horizontal" data-find="worktree-by-default">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-worktree-by-default`}>Start repo conversations in a worktree</FieldLabel>
-							<FieldDescription>When on, starting a new conversation in a git repository checks "As worktree" by default (and starts in a worktree when one agent is shown).</FieldDescription>
-						</FieldContent>
-						<Switch id={`${field}-worktree-by-default`} checked={s.prefs.worktreeByDefault !== false} onCheckedChange={(worktreeByDefault) => void setPref({ worktreeByDefault })} />
-					</Field>
-					<Field orientation="horizontal" data-find="worktree-nudges">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-worktree-nudges`}>Suggest attaching worktrees</FieldLabel>
-							<FieldDescription>When on, shows a quiet one-line suggestion above the input if an Agent workspace conversation edits a git repository or creates a worktree.</FieldDescription>
-						</FieldContent>
-						<Switch id={`${field}-worktree-nudges`} checked={s.prefs.worktreeNudges !== false} onCheckedChange={(worktreeNudges) => void setPref({ worktreeNudges })} />
-					</Field>
-					<Field orientation="horizontal" data-find="notifications">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-notify`}>Notifications</FieldLabel>
-							<FieldDescription>Send a desktop notification when Pine is in the background and an agent finishes, stops, or needs your OK.</FieldDescription>
-						</FieldContent>
-						<Switch id={`${field}-notify`} checked={s.prefs.notify} onCheckedChange={(notify) => void setPref({ notify })} />
 					</Field>
 				</SettingsRows>
 			</Section>
 
+			<Section title="Conversations">
+				<SettingsRows>
+					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
+					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} hint="Press Tab to accept a suggestion." /> : null}
+					{chatTitles ? <SettingRow s={chatTitles} reload={settings.reload} /> : null}
+					{supportsSpeech(s.platform) ? (
+						<Field orientation="responsive" data-find="voice-language">
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-voice-language`}>Speech language</FieldLabel>
+								<FieldDescription>
+									{s.platform === "android"
+										? "Auto switches between installed on-device languages (Android 14+). Pick a language to lock dictation and read aloud."
+										: "Auto follows the system language. Pick a language for dictation and read aloud."}
+								</FieldDescription>
+							</FieldContent>
+							<Control>
+								<Choose
+									id={`${field}-voice-language`}
+									row
+									value={s.prefs.voiceLanguage ?? ""}
+									items={[
+										{ value: "", label: "Auto" },
+										{ value: "fr-FR", label: "Français (fr-FR)" },
+										{ value: "en-US", label: "English (en-US)" },
+										{ value: "en-GB", label: "English (en-GB)" },
+										{ value: "es-ES", label: "Español (es-ES)" },
+										{ value: "de-DE", label: "Deutsch (de-DE)" },
+										{ value: "it-IT", label: "Italiano (it-IT)" },
+										{ value: "pt-BR", label: "Português (pt-BR)" },
+										{ value: "nl-NL", label: "Nederlands (nl-NL)" },
+										{ value: "ja-JP", label: "日本語 (ja-JP)" },
+										{ value: "zh-CN", label: "中文 (zh-CN)" },
+									]}
+									onChange={(val) => {
+										s.voiceLanguage = undefined;
+										void setPref({ voiceLanguage: val || undefined });
+									}}
+								/>
+							</Control>
+						</Field>
+					) : null}
+					{supportsSpeech(s.platform) && bridge.voiceModelsStatus ? (
+						<VoiceModelsField field={field} voiceLanguage={s.prefs.voiceLanguage} />
+					) : null}
+					{supportsSpeech(s.platform) && bridge.wakeWordStatus ? (
+						<WakeWordField field={field} />
+					) : null}
+					{bridge.pushStatus ? (
+						<MobilePushFields field={field} connected={s.connected} onSyncNotify={(notify) => void setPref({ notify })} />
+					) : (
+						<Field orientation="horizontal" data-find="notifications">
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-notify`}>Desktop notifications</FieldLabel>
+							</FieldContent>
+							<Switch id={`${field}-notify`} checked={s.prefs.notify} onCheckedChange={(notify) => void setPref({ notify })} />
+						</Field>
+					)}
+				</SettingsRows>
+			</Section>
+
+			<Section title="Worktrees">
+				<SettingsRows>
+					<Field orientation="horizontal" data-find="worktree-by-default">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-worktree-by-default`}>Start new repository chats in a worktree</FieldLabel>
+						</FieldContent>
+						<Switch id={`${field}-worktree-by-default`} checked={s.prefs.worktreeByDefault !== false} onCheckedChange={(worktreeByDefault) => void setPref({ worktreeByDefault })} />
+					</Field>
+				</SettingsRows>
+			</Section>
+
+			{settings.error ? <Failed error={settings.error} /> : null}
+		</PageTabPanel>
+	);
+
+	const defaults = (
+		<PageTabPanel value="defaults">
 			{settings.data ? (
 				quickDefaults && quickDefaults.length > 0 ? (
 					<Section
 						title="Agent defaults"
-						about="Starting settings for every agent. You can still pick different ones on any agent's page."
+						about="You can override these settings for each agent."
 						actions={<Button variant="ghost" size="sm" onClick={() => s.setSettingsPlace("safety", undefined)}>Safety & limits<ChevronRightIcon data-icon="inline-end" /></Button>}
 					>
 						<SettingsRows>
@@ -645,8 +617,12 @@ function General() {
 			) : (
 				<SettingsGroupSkeleton rows={3} />
 			)}
+		</PageTabPanel>
+	);
 
-			<Section title="App & pine" about="The Pine background service that runs your agents, plus app updates.">
+	const app = (
+		<PageTabPanel value="app">
+			<Section title="Service and updates">
 				<SettingsRows>
 					<Field orientation="responsive" data-find="pine">
 						<FieldContent className="min-w-0">
@@ -654,8 +630,8 @@ function General() {
 								{service ? `pine ${service.version ?? ""}` : "pine"}
 								<Badge variant={s.connected ? "default" : "secondary"} className="h-4">{s.connected ? "connected" : "not connected"}</Badge>
 							</FieldTitle>
-							{overview.data ? <FieldDescription>{`Main agent: ${overview.data.main} · ${overview.data.sandbox ? "sandbox ready (safe locked-down mode works)" : "no sandbox on this computer"}`}</FieldDescription> : !overview.error ? <Skeleton data-slot="settings-overview-skeleton" className="h-3.5 w-48" /> : null}
-							<FieldDescription>{service?.host && !isLocalHome(service.host) ? `Connected to ${service.host} over SSH (remote connection).` : service ? (service.started ? `Started by this app (${service.mode}).` : isLocalHome(service.host) ? "Already running on this computer." : "Already running when you opened the app.") : "Not running."}</FieldDescription>
+							{overview.data ? <FieldDescription>{`Main agent: ${overview.data.main} · ${overview.data.sandbox ? "sandbox ready" : "no sandbox on this computer"}`}</FieldDescription> : !overview.error ? <Skeleton data-slot="settings-overview-skeleton" className="h-3.5 w-48" /> : null}
+							<FieldDescription>{service?.host && !isLocalHome(service.host) ? `Connected to ${service.host} over SSH.` : service ? (service.started ? `Started by this app (${service.mode}).` : isLocalHome(service.host) ? "Already running on this computer." : "Already running when you opened the app.") : "Not running."}</FieldDescription>
 						</FieldContent>
 						{(service?.started && local) || (overview.data && !s.remote) ? (
 							<Control>
@@ -666,9 +642,9 @@ function General() {
 					</Field>
 					{local ? (
 						<Field orientation="horizontal" data-find="keep-running">
-							<FieldContent>
-								<FieldLabel htmlFor={`${field}-keep-running`}>Keep pine running after the app quits</FieldLabel>
-								<FieldDescription>{s.platform === "linux" || s.platform === "win32" ? "When on, closing the last window keeps Pine in the system tray, and schedules, sources, and Telegram keep working even after you quit. When off, closing the last window quits and stops Pine too." : "When on, Pine stays running after you quit the app so schedules, sources, and Telegram keep working. When off, quitting the app stops Pine too."}</FieldDescription>
+							<FieldContent className="min-w-0 flex-row items-center gap-1.5">
+								<FieldLabel htmlFor={`${field}-keep-running`}>Keep Pine running after the app quits</FieldLabel>
+								<AboutPopover label="Keep Pine running after the app quits" text={s.platform === "linux" || s.platform === "win32" ? "Schedules, sources, and Telegram keep working after you quit. Closing the last window leaves Pine in the system tray. With this off, closing the last window stops Pine." : "Schedules, sources, and Telegram keep working after you quit. With this off, quitting the app stops Pine."} />
 							</FieldContent>
 							<Switch id={`${field}-keep-running`} checked={s.prefs.keepRunning} onCheckedChange={(keepRunning) => void setPref({ keepRunning })} />
 						</Field>
@@ -680,7 +656,7 @@ function General() {
 									Pine {s.versions.app}
 									{update ? <Badge className="h-4">{update.version} is available</Badge> : s.update?.status === "latest" ? <Badge className="h-4">latest</Badge> : null}
 								</FieldTitle>
-								<FieldDescription>{update ? UPDATE_TEXT[update.phase](update) : s.selfUpdate ? "Checks GitHub for new versions and installs them next time you restart or quit." : "Checks GitHub for new versions and gives you a link to download them."}</FieldDescription>
+								{update ? <FieldDescription>{UPDATE_TEXT[update.phase](update)}</FieldDescription> : !s.selfUpdate ? <FieldDescription>Checks GitHub for new versions and gives you a link to download them.</FieldDescription> : null}
 							</FieldContent>
 							<Control>
 								{update?.phase === "waiting" ? <Button variant="outline" data-action="cancel-wait" onClick={() => s.cancelUpdateWait()}><XIcon data-icon="inline-start" />Cancel the wait</Button> : null}
@@ -692,18 +668,18 @@ function General() {
 					) : null}
 					{s.updates ? (
 						<Field orientation="horizontal" data-find="updates-at-start">
-							<FieldContent>
+							<FieldContent className="min-w-0 flex-row items-center gap-1.5">
 								<FieldLabel htmlFor={`${field}-updates`}>Check for updates at start</FieldLabel>
-								<FieldDescription>Checks GitHub once when Pine opens to see if there's a newer version, without sending any personal info.</FieldDescription>
+								<AboutPopover label="Check for updates at start" text="Pine checks GitHub once at startup without sending personal information." />
 							</FieldContent>
 							<Switch id={`${field}-updates`} checked={s.prefs.updates} onCheckedChange={(updates) => void setPref({ updates })} />
 						</Field>
 					) : null}
 					{s.updates && s.selfUpdate ? (
 						<Field orientation="horizontal" data-find="auto-update">
-							<FieldContent>
+							<FieldContent className="min-w-0 flex-row items-center gap-1.5">
 								<FieldLabel htmlFor={`${field}-auto-update`}>Update automatically</FieldLabel>
-								<FieldDescription>Downloads new versions quietly in the background and installs them next time you restart or quit Pine.</FieldDescription>
+								<AboutPopover label="Update automatically" text="Pine downloads updates in the background and installs them when you restart or quit." />
 							</FieldContent>
 							<Switch id={`${field}-auto-update`} checked={s.prefs.autoUpdate !== false} onCheckedChange={(autoUpdate) => void setPref({ autoUpdate })} />
 						</Field>
@@ -712,21 +688,21 @@ function General() {
 			</Section>
 
 			{local ? (
-				<Disclosure title="System & CLI" about="Set up the pine terminal command and see where Pine saves its files." openWhen={systemOpen}>
+				<Disclosure title="System & CLI" about="Terminal command and home folder" openWhen={systemOpen}>
 					<SettingsRows>
 						{command === undefined ? <FieldSkeleton data-find="command" /> : null}
 						{command && (command.state !== "unavailable" || command.why) ? (
 							<Field orientation="responsive" data-find="command">
 								<FieldContent>
 									<FieldTitle>
-										The pine command in a terminal
+										pine terminal command
 										{command.state === "here" ? <Badge className="h-4">set up</Badge> : null}
 									</FieldTitle>
 									<FieldDescription>{command.text}</FieldDescription>
 								</FieldContent>
 								{(command.state === "none" || command.state === "here") && !command.managed ? (
 									<Control>
-										{command.state === "none" ? <Button variant="outline" onClick={() => void bridge.command("install").then(setCommand)}>Set up</Button> : <Button variant="outline" onClick={() => void bridge.command("remove").then(setCommand)}>Remove</Button>}
+										{command.state === "none" ? <Button data-create="" onClick={() => void bridge.command("install").then(setCommand)}>Set up</Button> : <Button variant="destructive" onClick={() => void bridge.command("remove").then(setCommand)}>Remove</Button>}
 									</Control>
 								) : null}
 							</Field>
@@ -736,7 +712,7 @@ function General() {
 								<FieldTitle>Home folder</FieldTitle>
 								<FieldDescription>
 									<span className="block font-mono wrap-anywhere">{tilde((service?.host && !isLocalHome(service.host) ? undefined : service?.home) ?? s.prefs.home ?? "~/.pine")}</span>
-									{isLocalHome(service?.host) ? `This window is using another local home folder. Switch back to this ${computerWord(s.platform)} to change your default home folder.` : `The folder on this ${computerWord(s.platform)} where Pine saves your agents, chats, and settings.`}
+									{isLocalHome(service?.host) ? `This window is using another local home folder. Switch back to this ${computerWord(s.platform)} to change your default home folder.` : "Pine stores your agents, chats, and settings here."}
 								</FieldDescription>
 							</FieldContent>
 							{isLocalHome(service?.host) ? null : (
@@ -751,6 +727,15 @@ function General() {
 			) : null}
 
 			<p className="text-xs text-muted-foreground">Pine {s.versions.app}{s.local ? ` · Electron ${s.versions.electron}` : ""}</p>
+		</PageTabPanel>
+	);
+
+	return (
+		<Page title="General" navigation={{ tabs: GENERAL_TABS, value: tab, onChange: setTab }}>
+			{notices}
+			{appearance}
+			{defaults}
+			{app}
 		</Page>
 	);
 }
@@ -812,15 +797,15 @@ function SavedPermissionsSection() {
 			{data ? (
 				<div className="flex flex-col gap-3">
 					{rows.length ? (
-						<ItemGroup className={LIST}>
+						<ItemGroup>
 							{rows.map((row) => (
-								<Item key={`${row.scope}:${row.index}:${row.rule.action}:${row.rule.target}`} size="sm">
-									<ItemContent>
-										<ItemTitle className="flex flex-wrap items-center gap-2 font-mono text-xs">
+								<Item key={`${row.scope}:${row.index}:${row.rule.action}:${row.rule.target}`} size="sm" className="flex-nowrap">
+									<ItemContent className="min-w-0">
+										<ItemTitle className="line-clamp-none flex max-w-full flex-wrap font-mono text-xs wrap-anywhere">
 											<Badge variant={effectVariant(row.rule.effect)}>{row.rule.effect}</Badge>
 											<Badge variant="outline">{row.scope === "global" ? "all agents" : row.scope}</Badge>
 											<span>{row.rule.action}</span>
-											<span className="text-muted-foreground">{row.rule.target}</span>
+											<span className="min-w-0 text-muted-foreground">{row.rule.target}</span>
 										</ItemTitle>
 									</ItemContent>
 									<ItemActions>
@@ -855,8 +840,8 @@ function SavedPermissionsSection() {
 								<SelectItem value="deny">deny</SelectItem>
 							</SelectContent>
 						</Select>
-						<Input className="w-32 font-mono text-xs" placeholder="action (bash, send, ...)" aria-label="Rule action" value={action} onChange={(e) => setAction(e.target.value)} />
-						<Input className="min-w-44 flex-1 font-mono text-xs" placeholder="target (e.g. git push *, Slack, *)" aria-label="Rule target" value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} />
+						<Input className="w-32 font-mono" placeholder="action (bash, send, ...)" aria-label="Rule action" value={action} onChange={(e) => setAction(e.target.value)} />
+						<Input className="min-w-44 flex-1 font-mono" placeholder="target (e.g. git push *, Slack, *)" aria-label="Rule target" value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} />
 						<Button size="sm" variant="outline" disabled={busy || !action.trim() || !target.trim()} onClick={() => void add()}>
 							<PlusIcon className="size-3.5" /> Add
 						</Button>
@@ -889,15 +874,16 @@ function SafetyPage() {
 			x.key !== "defaults.search" &&
 			x.key !== "defaults.browser" &&
 			x.key !== "defaults.standardSkills" &&
-			x.key !== "defaults.replySuggestions",
+			x.key !== "defaults.replySuggestions" &&
+			x.key !== "defaults.chatTitles",
 	);
 
 	return (
-		<Page title="Safety & Limits" lead="When agents ask for your OK, saved permission rules, how long tasks can run, and extra agent defaults.">
+		<Page title="Safety & Limits">
 			{settings.data ? (
 				<>
 					{security.length ? (
-						<Section title="Security & approvals" data-find="safety-security" about="Choose when Pine should pause and ask for your OK before an agent acts.">
+						<Section title="Security & approvals" data-find="safety-security">
 							<SettingsRows>
 								{security.map((x) => <SettingRow key={x.key} s={x} models={modelList} reload={settings.reload} />)}
 							</SettingsRows>
@@ -905,14 +891,14 @@ function SafetyPage() {
 					) : null}
 					<SavedPermissionsSection />
 					{limits.length ? (
-						<Section title="Limits & timeouts" data-find="safety-limits" about="Set how many jobs can run at the same time and how long commands or tasks can take before stopping.">
+						<Section title="Limits & timeouts" data-find="safety-limits">
 							<SettingsRows>
 								{limits.map((x) => <SettingRow key={x.key} s={x} models={modelList} reload={settings.reload} />)}
 							</SettingsRows>
 						</Section>
 					) : null}
 					{moreDefaults.length ? (
-						<Section title="More agent defaults" data-find="safety-defaults" about="Whether agents wait for helper sub-agents, whether new agents introduce themselves, and which models check goals and swarms.">
+						<Section title="More agent defaults" data-find="safety-defaults">
 							<SettingsRows>
 								{moreDefaults.map((x) => <SettingRow key={x.key} s={x} models={modelList} reload={settings.reload} />)}
 							</SettingsRows>
@@ -974,7 +960,7 @@ function AgentHeading({ id, color, initials }: { id: string; color?: string; ini
 	const [editing, setEditing] = useState(false);
 	return (
 		<span className="flex items-center gap-2">
-			<AgentAvatarPicker agent={{ id, color, initials, main: store.agent(id)?.main }} onChange={(c) => void store.colorAgent(id, c)} onInitials={(i) => void store.initialsAgent(id, i)} trigger={<Button variant="ghost" size="icon" className="rounded-full" data-action="agent-color" aria-label={`Avatar of ${id}`} title="Change the agent's avatar" />}>
+			<AgentAvatarPicker agent={{ id, color, initials, main: store.agent(id)?.main }} onChange={(c) => void store.colorAgent(id, c)} onInitials={(i) => void store.initialsAgent(id, i)} trigger={<Button variant="ghost" size="icon" className="rounded-lg" data-action="agent-color" aria-label={`Avatar of ${id}`} title="Change the agent's avatar" />}>
 				<AgentAvatar agent={{ id, color, initials, main: store.agent(id)?.main }} />
 			</AgentAvatarPicker>
 			{editing ? (
@@ -988,75 +974,112 @@ function AgentHeading({ id, color, initials }: { id: string; color?: string; ini
 	);
 }
 
-/** An agent's page on its first load: its heading, a group of fields and the files' editor, as bars. */
-function AgentPageSkeleton() {
+const AGENT_TABS = [
+	{ id: "overview", label: "Overview" },
+	{ id: "instructions", label: "Instructions" },
+	{ id: "permissions", label: "Permissions" },
+	{ id: "capabilities", label: "Capabilities" },
+	{ id: "cleanup", label: "Cleanup" },
+	{ id: "export", label: "Export" },
+];
+
+const agentLead = (a: Pick<AgentDetail, "main" | "description" | "workspace">) =>
+	a.main ? "Your main agent. It manages Pine for you and can hand tasks off to any other agent." : a.description || `Works in ${tilde(a.workspace)}.`;
+
+const instructionsAbout = "The instruction and memory files this agent reads to know what its job is and how to help you.";
+
+/** Keep the current tab and the space for its contents while the detail request is in flight. */
+function AgentPageSkeleton({ tab, setTab }: { tab: string; setTab: (tab: string) => void }) {
 	return (
-		<div data-slot="agent-page-skeleton" className="flex flex-col gap-6">
-			<div className="flex items-center gap-3">
-				<Skeleton className="size-10 rounded-full" />
-				<Skeleton className="h-6 w-40" />
-			</div>
-			<SettingsGroupSkeleton />
-			<FilesSkeleton />
-		</div>
+		<PageTabs tabs={AGENT_TABS} value={tab} onChange={setTab}>
+			<PageTabPanel value={tab} data-slot="agent-page-skeleton">
+				{tab === "instructions" ? (
+					<Section title="Instructions" about={instructionsAbout}><FilesSkeleton /></Section>
+				) : tab === "capabilities" ? (
+					<Section flush><SettingsItemsSkeleton /></Section>
+				) : tab === "overview" ? (
+					<Section title="Model & behavior"><SettingsRows>{Array.from({ length: 5 }, (_, i) => <FieldSkeleton key={i} />)}</SettingsRows></Section>
+				) : <SettingsGroupSkeleton />}
+			</PageTabPanel>
+		</PageTabs>
+	);
+}
+
+/** A new error can bring up the sticky bar over the field that caused it. */
+function CleanupInput({ id, error, ...props }: ComponentProps<typeof Input> & { id: string; error?: string }) {
+	const input = useRef<HTMLInputElement>(null);
+	useLayoutEffect(() => {
+		if (error && input.current === document.activeElement) input.current?.scrollIntoView({ block: "nearest" });
+	}, [error]);
+	return (
+		<>
+			<Input {...props} ref={input} id={id} className="scroll-mt-16 scroll-mb-44" aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : undefined} />
+			{error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+		</>
 	);
 }
 
 function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const s = useModel(store);
-	const [change, setChange] = useState<Record<string, unknown>>({});
-	const [texts, setTexts] = useState<Record<string, string>>({});
-	// Read again when the agent may have written its files (`store.diskTick`), so that the page shows the file as it
-	// is. Only while nothing here is changed and not saved: a fresh read starts the page's fields over.
-	const [read, setRead] = useState(0);
+	useModel(DISK);
+	useModel(LISTS);
+	const [read, setRead] = useState(s.diskTick);
+	const detail = useLoad(() => api.agentDetail(id), [id, read]);
+	const models = useLoad(() => api.models(), [LISTS.v]);
+	const d = detail.data;
+	const [change, setChange, savedChanges, refreshing] = usePendingEdits<unknown>(d);
+	const [texts, setTexts, savedFiles] = usePendingEdits<string>(d);
+	// Keep the fields as typed, including a trailing comma or a half-written number.
+	const [raw, setRaw, savedFields] = usePendingEdits<string>(d);
+	const { listening, allowingTainted } = raw;
+	// Read again when the agent may have written its files, unless the owner is editing them.
 	const untouched = !Object.keys(change).length && !Object.keys(texts).length;
 	useEffect(() => {
 		if (untouched) setRead(s.diskTick);
 	}, [s.diskTick, untouched]);
-	useModel(DISK);
-	useModel(LISTS);
-	const detail = useLoad(() => api.agentDetail(id), [id, read]);
-	const models = useLoad(() => api.models(), [LISTS.v]);
-	// What is typed into the list of topics, as it is typed: a comma that was just typed is not a topic yet.
-	const [listening, setListening] = useState<string>();
-	// What is typed into the autonomous tainted-run allowlist, as it is typed.
-	const [allowingTainted, setAllowingTainted] = useState<string>();
-	// What is typed into the cleanup fields, as it is typed: a number half written is no change yet.
-	const [cleaning, setCleaning] = useState<Record<string, string>>({});
-	const [busy, setBusy] = useState(false);
+	const [writing, setWriting] = useState(false);
+	const busy = writing || refreshing;
 	const [clearingDesigns, setClearingDesigns] = useState(false);
 	const field = useId();
-	const [tab, setTab] = useSettingsTab(`agent:${id}`, "overview", ["overview", "instructions", "permissions", "capabilities", "cleanup"], s.settingsFind?.tab);
-	const d = detail.data;
-	useEffect(() => (setChange({}), setTexts({}), setListening(undefined), setAllowingTainted(undefined), setCleaning({})), [id, d]);
-	if (!d)
+	const [tab, setTab] = useSettingsTab(`agent:${id}`, "overview", AGENT_TABS.map((t) => t.id), s.settingsFind?.tab);
+	if (!d) {
+		const agent = s.agent(id);
 		return (
-			<Page title={id} back={{ label: "Agents", onClick: back }}>
-				{detail.error ? <Failed error={detail.error} /> : <AgentPageSkeleton />}
+			<Page
+				back={{ label: "Agents", onClick: back }}
+				title={<span className="flex min-h-8 items-center gap-2">{agent ? <AgentAvatar agent={agent} /> : null}{id}</span>}
+				lead={agent && agentLead(agent)}
+				actions={!detail.error && <Skeleton className="h-8 w-42" />}
+			>
+				{detail.error ? <Failed error={detail.error} /> : <AgentPageSkeleton tab={tab} setTab={setTab} />}
 			</Page>
 		);
+	}
 	const now = <K extends keyof AgentDetail>(key: K): AgentDetail[K] => (key in change ? (change[key as string] as AgentDetail[K]) : d[key]);
 	const put = (key: string, value: unknown) => setChange({ ...change, [key]: value });
 	const dirtyFiles = changedFiles(d.files, texts);
 	const dirty = Object.keys(change).length > 0 || dirtyFiles.length > 0;
 	const save = async () => {
-		setBusy(true);
+		if (busy || !dirty || anyCleanBad) return;
+		setWriting(true);
 		const body = { ...change, ...Object.fromEntries(dirtyFiles.map((f) => [f.key, texts[f.key]])) };
 		const done = await store.attempt(() => api.updateAgent(id, body));
-		setBusy(false);
+		setWriting(false);
 		if (!done) return;
 		store.flash(`Updated ${id}. The change applies from the next message on.${done.warnings.length ? ` Note: ${done.warnings.join("; ")}` : ""}`, done.warnings.length ? "warn" : "good", done.warnings.length ? 9000 : 3500);
 		if ("standardSkills" in change) changed();
+		savedChanges();
+		savedFiles();
+		savedFields();
 		detail.reload();
-		store.agents = await store.askAgents().catch(() => store.agents);
-		store.touch();
+		await store.refreshAgents();
 	};
 	const remove = async () => {
 		if (await store.removeAgent(id)) back();
 	};
 	const addFolder = async (kind: "read" | "write") => {
 		const dir = await store.chooseFolder(kind === "write" ? `Choose a folder ${id} may read and change` : `Choose a folder ${id} may read`);
-		if (dir) put(kind, [...((change[kind] as string[]) ?? []), dir]);
+		if (dir) setChange((now) => ({ ...now, [kind]: [...((now[kind] as string[]) ?? []), dir] }));
 	};
 	const others = store.agents.filter((a) => a.id !== id).map((a) => a.id);
 	const mode = now("mode");
@@ -1072,15 +1095,15 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	};
 	const globalWait = SUBAGENT_WAITS.find((x) => x.value === (d.defaultSubagentWait ?? "agent"));
 	const ownWait = change.subagentWait === "default" ? "" : ((change.subagentWait as string | undefined) ?? d.subagentWait ?? "");
-	const waitItems = [{ value: "", label: `Use the global setting (${globalWait?.label})` }, ...SUBAGENT_WAITS.map((x) => ({ value: x.value, label: x.label }))];
+	const waitItems = [{ value: "", label: `Default (${globalWait?.label})` }, ...SUBAGENT_WAITS.map((x) => ({ value: x.value, label: x.label }))];
 	const setWait = (v: string) => {
 		const { subagentWait: omit, ...rest } = change;
 		setChange((v || undefined) === d.subagentWait ? rest : { ...rest, subagentWait: v || "default" });
 	};
-	const globalStandard = d.defaultStandardSkills !== false;
+	const globalStandard = d.defaultStandardSkills === true;
 	const ownStandard = change.standardSkills === "default" ? "" : typeof change.standardSkills === "boolean" ? (change.standardSkills ? "on" : "off") : d.standardSkills === undefined ? "" : d.standardSkills ? "on" : "off";
 	const standardItems = [
-		{ value: "", label: `Use the global setting (${globalStandard ? "On" : "Off"})` },
+		{ value: "", label: `Default (${globalStandard ? "On" : "Off"})` },
 		{ value: "on", label: "On" },
 		{ value: "off", label: "Off" },
 	];
@@ -1097,13 +1120,13 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const toggle = (list: string[], value: string, on: boolean) => (on ? [...list.filter((x) => x !== value), value] : list.filter((x) => x !== value));
 	// The list as it was is no change: typed back to what it was, there is nothing to save.
 	const listen = (text: string) => {
-		setListening(text);
+		setRaw({ ...raw, listening: text });
 		const topics = commaList(text);
 		const { listen: omit, ...rest } = change;
 		setChange(sameList(topics, d.listen) ? rest : { ...rest, listen: topics });
 	};
 	const allowTainted = (text: string) => {
-		setAllowingTainted(text);
+		setRaw({ ...raw, allowingTainted: text });
 		const patterns = commaList(text);
 		const { allowWhenTainted: omit, ...rest } = change;
 		setChange(sameList(patterns, d.allowWhenTainted ?? []) ? rest : { ...rest, allowWhenTainted: patterns });
@@ -1122,16 +1145,25 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	// A cleanup field as it is typed: what it means goes into the change, and what means nothing new comes out of it.
 	const ownCleanup = d.cleanup ?? { folders: {} };
 	const clean = (key: CleanupKey | "folders" | "protect", text: string) => {
-		setCleaning({ ...cleaning, [key]: text });
+		setRaw({ ...raw, [key]: text });
 		const { [key]: omit, ...kept } = (change.cleanup as Record<string, unknown>) ?? {};
 		const read = key === "folders" ? foldersChange(text, ownCleanup.folders) : key === "protect" ? protectChange(text, ownCleanup.protect ?? []) : numberChange(key, text, ownCleanup[key]);
 		const next = read.value === undefined ? kept : { ...kept, [key]: read.value };
 		const { cleanup: gone, ...rest } = change;
 		setChange(Object.keys(next).length ? { ...rest, cleanup: next } : rest);
 	};
-	const cleanText = (key: CleanupKey | "folders" | "protect") => cleaning[key] ?? (key === "folders" ? foldersText(ownCleanup.folders) : key === "protect" ? (ownCleanup.protect ?? []).join(", ") : ownCleanup[key] === undefined ? "" : String(ownCleanup[key]));
+	const cleanText = (key: CleanupKey | "folders" | "protect") => raw[key] ?? (key === "folders" ? foldersText(ownCleanup.folders) : key === "protect" ? (ownCleanup.protect ?? []).join(", ") : ownCleanup[key] === undefined ? "" : String(ownCleanup[key]));
 	const cleanBad = (key: CleanupKey | "folders" | "protect") => (key === "folders" ? foldersChange(cleanText(key), ownCleanup.folders) : key === "protect" ? protectChange(cleanText(key), ownCleanup.protect ?? []) : numberChange(key, cleanText(key), ownCleanup[key])).invalid === true;
-	const anyCleanBad = CLEANUP_FIELDS.some((f) => cleanBad(f.key)) || cleanBad("folders") || cleanBad("protect");
+	const firstBad = cleanBad("protect") ? "protect" : cleanBad("folders") ? "sweep" : CLEANUP_FIELDS.find((f) => cleanBad(f.key))?.key;
+	const anyCleanBad = !!firstBad;
+	const showError = () => {
+		setTab("cleanup");
+		requestAnimationFrame(() => {
+			const input = document.getElementById(`${field}-${firstBad}`);
+			input?.focus({ preventScroll: true });
+			input?.scrollIntoView({ block: "center" });
+		});
+	};
 	// How its workspace is tidied: its own way, or the one for all agents.
 	const tidyAll = TIDY.find((x) => x.value === (d.defaultCleanup?.tidy ?? "auto"));
 	const tidyChange = (change.cleanup as Record<string, unknown> | undefined)?.tidy as string | undefined;
@@ -1159,24 +1191,18 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const overviewDirty = "model" in change || "thinking" in change || "mode" in change || "scroll" in change || "notify" in change || "subagentWait" in change || "standardSkills" in change;
 	const instructionsDirty = dirtyFiles.length > 0;
 	const permissionsDirty = "network" in change || "tools" in change || "delegates" in change || "listen" in change || "allowWhenTainted" in change || "unattendedApproval" in change || "read" in change || "write" in change || "forget" in change;
-	const cleanupDirty = "cleanup" in change;
+	const dirtyTabs: Record<string, boolean> = { overview: overviewDirty, instructions: instructionsDirty, permissions: permissionsDirty, cleanup: "cleanup" in change || anyCleanBad };
 	return (
 		<Page
 			back={{ label: "Agents", onClick: back }}
 			title={<AgentHeading id={d.id} color={(store.agent(d.id) ?? d).color} initials={(store.agent(d.id) ?? d).initials} />}
-			lead={d.main ? "Your main agent. It manages Pine for you and can hand tasks off to any other agent." : d.description || `Works in ${tilde(d.workspace)}.`}
+			lead={agentLead(d)}
 			actions={<Button variant="outline" data-action="open-conversation" onClick={() => void store.openTab(id, "main")}><MessageSquareIcon data-icon="inline-start" />Open conversation</Button>}
 		>
 			<PageTabs
 				value={tab}
 				onChange={setTab}
-				tabs={[
-					{ id: "overview", label: "Overview", dirty: overviewDirty },
-					{ id: "instructions", label: "Instructions", dirty: instructionsDirty },
-					{ id: "permissions", label: "Permissions", dirty: permissionsDirty },
-					{ id: "capabilities", label: "Capabilities" },
-					{ id: "cleanup", label: "Cleanup", dirty: cleanupDirty },
-				]}
+				tabs={AGENT_TABS.map((t) => ({ ...t, dirty: dirtyTabs[t.id] }))}
 			>
 				<PageTabPanel value="overview">
 					<Section title="Model & behavior">
@@ -1184,14 +1210,13 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 							<Field orientation="responsive" data-find="agent-model">
 								<FieldContent className="min-w-0">
 									<FieldLabel htmlFor={`${field}-model`}>Model</FieldLabel>
-									<FieldDescription>The AI model that powers this agent.</FieldDescription>
 								</FieldContent>
 								{models.data || models.error ? select(`${field}-model`, modelItems, (change.model as string) ?? d.model ?? "", (v) => put("model", v || "default")) : <SelectPending id={`${field}-model`} />}
 							</Field>
 							<Field orientation="responsive" data-find="agent-reasoning">
-								<FieldContent className="min-w-0">
+								<FieldContent className="flex-row items-center gap-1">
 									<FieldLabel htmlFor={`${field}-reasoning`}>Reasoning</FieldLabel>
-									<FieldDescription>How hard the model thinks before answering. Higher levels can give better answers, but take longer.</FieldDescription>
+									<AboutPopover label="Reasoning" text="Higher levels give the model more time to think. Answers can improve, but take longer." />
 								</FieldContent>
 								{select(`${field}-reasoning`, reasoningItems, now("thinking"), (v) => put("thinking", v))}
 							</Field>
@@ -1203,36 +1228,35 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 								{select(`${field}-mode`, modeItems, mode, (m) => m && put("mode", m))}
 							</Field>
 							<Field orientation="responsive" data-find="agent-scroll">
-								<FieldContent className="min-w-0">
+								<FieldContent className="flex-row items-center gap-1">
 									<FieldLabel htmlFor={`${field}-scroll`}>When you send a message</FieldLabel>
-									<FieldDescription>{SCROLLS.find((x) => x.value === scroll)?.about}</FieldDescription>
+									<AboutPopover label="Message scrolling" text={SCROLLS.find((x) => x.value === scroll)?.about} />
 								</FieldContent>
 								{select(`${field}-scroll`, scrollItems, scroll, (v) => v && put("scroll", v))}
 							</Field>
 							{d.subagents === false ? null : (
 								<Field orientation="responsive" data-find="agent-subagent-wait">
-									<FieldContent className="min-w-0">
+									<FieldContent className="flex-row items-center gap-1">
 										<FieldLabel htmlFor={`${field}-subagent-wait`}>Wait for sub-agents</FieldLabel>
-										<FieldDescription>{SUBAGENT_WAITS.find((x) => x.value === (ownWait || globalWait?.value))?.about}</FieldDescription>
+										<AboutPopover label="Wait for sub-agents" text={SUBAGENT_WAITS.find((x) => x.value === (ownWait || globalWait?.value))?.about} />
 									</FieldContent>
 									{select(`${field}-subagent-wait`, waitItems, ownWait, setWait)}
 								</Field>
 							)}
 							<Field orientation="responsive" data-find="agent-standard-skills">
-								<FieldContent className="min-w-0">
+								<FieldContent className="flex-row items-center gap-1">
 									<FieldLabel htmlFor={`${field}-standard-skills`}>Standard skills</FieldLabel>
-									<FieldDescription>Load read-only skills from <code>~/.agents/skills</code> and from <code>.agents/skills</code> and <code>.claude/skills</code> in an opened project folder.</FieldDescription>
+									<AboutPopover label="Standard skills" text="Load read-only skills from ~/.agents/skills and from .agents/skills and .claude/skills in the open project." />
 								</FieldContent>
 								{select(`${field}-standard-skills`, standardItems, ownStandard, setStandard)}
 							</Field>
 							<Field orientation="horizontal" data-find="agent-notify">
 								<FieldContent className="min-w-0">
-									<FieldLabel htmlFor={`${field}-notify`}>Notifications</FieldLabel>
-									<FieldDescription>
-										{s.prefs.notify
-											? "Send a desktop notification when Pine is in the background and this agent finishes, stops, or needs your OK."
-											: "Send a desktop notification when Pine is in the background and this agent finishes, stops, or needs your OK. Desktop notifications are currently turned off in General settings."}
-									</FieldDescription>
+									<div className="flex items-center gap-1">
+										<FieldLabel htmlFor={`${field}-notify`}>Notifications</FieldLabel>
+										<AboutPopover label="Notifications" text="When Pine is in the background, notify you if this agent finishes, stops, or needs your approval." />
+									</div>
+									{!s.prefs.notify ? <FieldDescription>{bridge.pushStatus ? "System notifications are off in General settings." : "Desktop notifications are off in General settings."}</FieldDescription> : null}
 								</FieldContent>
 								<Switch id={`${field}-notify`} checked={notify} onCheckedChange={setNotify} />
 							</Field>
@@ -1278,7 +1302,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 												<Button variant="outline" onClick={() => void bridge.reveal(d.designsDir!)}><ExternalLinkIcon data-icon="inline-start" />Show</Button>
 											)}
 											{d.holdings.designs?.length ? (
-												<Button variant="outline" data-action="clear-designs" onClick={() => setClearingDesigns(true)}><Trash2Icon data-icon="inline-start" />Clear…</Button>
+												<Button variant="destructive" data-action="clear-designs" onClick={() => setClearingDesigns(true)}><Trash2Icon data-icon="inline-start" />Clear…</Button>
 											) : null}
 										</div>
 									</Control>
@@ -1288,7 +1312,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 								open={clearingDesigns}
 								onOpenChange={setClearingDesigns}
 								title={`Clear designs for ${d.id}?`}
-								description={`Deletes all ${plural(d.holdings.designs?.length ?? 0, "design workspace")} in ${tilde(d.designsDir ?? "")}. You can't undo this.`}
+								description={`Deletes all ${plural(d.holdings.designs?.length ?? 0, "design workspace")} (session and agent-scoped) for ${d.id}. You can't undo this.`}
 								confirmLabel="Clear"
 								onConfirm={async () => {
 									const done = await store.attempt(() => api.clearStorage(d.id, "designs"));
@@ -1299,7 +1323,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 						</SettingsRows>
 					</Section>
 					{d.main ? null : (
-						<Section data-find="agent-remove" tocTitle="Remove this agent">
+						<Section data-find="agent-remove">
 							<Field orientation="responsive">
 								<FieldContent className="min-w-0">
 									<FieldTitle>Remove this agent</FieldTitle>
@@ -1314,7 +1338,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 				</PageTabPanel>
 
 				<PageTabPanel value="instructions">
-					<Section title="Instructions" about="The instruction and memory files this agent reads to know what its job is and how to help you." data-find="agent-instructions">
+					<Section title="Instructions" about={instructionsAbout} data-find="agent-instructions">
 						<AgentFiles id={id} files={d.files} texts={texts} onText={(key, v) => setTexts((was) => ({ ...was, [key]: v }))} onSave={() => void save()} />
 					</Section>
 				</PageTabPanel>
@@ -1389,7 +1413,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 												variant="default"
 												media={added ? <PlusIcon /> : <FolderIcon />}
 												mediaVariant="icon"
-												title={<span className={cn("font-mono", dropped && "line-through")}>{tilde(p)}</span>}
+												title={<span className={cn("min-w-0 font-mono", dropped && "line-through")}>{tilde(p)}</span>}
 												actions={<>
 													<Badge variant="secondary">{`${write ? "read and write" : "read only"}${added ? ", not saved yet" : ""}`}</Badge>
 													<HoverTooltip>
@@ -1448,7 +1472,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 					)}
 				</PageTabPanel>
 
-				<PageTabPanel value="capabilities">
+				<PageTabPanel value="capabilities" className="gap-0 divide-y [&>section]:py-4 [&>section:first-child]:pt-0 [&>section:last-child]:pb-0">
 					{/* What the agent has of its own, each where it can be opened, added and removed; things for all agents are on their pages. */}
 					<McpList agent={d.id} />
 					<SkillList agent={d.id} workspace={d.workspace} />
@@ -1470,12 +1494,12 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 							</Field>
 							<Field data-invalid={cleanBad("protect") || undefined} data-find="agent-protect">
 								<FieldLabel htmlFor={`${field}-protect`}>Protected files and folders</FieldLabel>
-								<Input id={`${field}-protect`} placeholder="projects, contacts.csv" aria-invalid={cleanBad("protect") || undefined} value={cleanText("protect")} onChange={(e) => clean("protect", e.target.value)} />
+								<CleanupInput id={`${field}-protect`} placeholder="projects, contacts.csv" error={cleanBad("protect") ? "Use workspace paths up to 200 characters long, with forward slashes and no . or .. segments." : undefined} value={cleanText("protect")} onChange={(e) => clean("protect", e.target.value)} />
 								<FieldDescription>Files or folders in this workspace that should never be deleted by automatic tidying, age rules, or the agent itself.</FieldDescription>
 							</Field>
 							<Field data-invalid={cleanBad("folders") || undefined}>
 								<FieldLabel htmlFor={`${field}-sweep`}>Folders cleared by age</FieldLabel>
-								<Input id={`${field}-sweep`} placeholder="audio: 2, exports: 14" aria-invalid={cleanBad("folders") || undefined} value={cleanText("folders")} onChange={(e) => clean("folders", e.target.value)} />
+								<CleanupInput id={`${field}-sweep`} placeholder="audio: 2, exports: 14" error={cleanBad("folders") ? "Enter each folder and its retention period in days, for example audio: 2. Use 1 to 3650 days." : undefined} value={cleanText("folders")} onChange={(e) => clean("folders", e.target.value)} />
 								<FieldDescription>Workspace folders and how many days to keep files in them, separated by commas (like audio: 2, exports: 14). Files left untouched that long are deleted permanently.</FieldDescription>
 							</Field>
 						</SettingsRows>
@@ -1484,10 +1508,11 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 						<div className="grid grid-cols-1 gap-x-6 gap-y-4 @lg/settings:grid-cols-2">
 							{CLEANUP_FIELDS.map((f) => {
 								const all = d.defaultCleanup?.[f.key];
+								const error = !cleanBad(f.key) ? undefined : /^\d+$/.test(cleanText(f.key).trim()) ? "This number is too large. Enter a smaller value." : "Enter a whole number of 0 or more.";
 								return (
-									<Field key={f.key} data-invalid={cleanBad(f.key) || undefined}>
+									<Field key={f.key} data-invalid={error ? true : undefined}>
 										<FieldLabel htmlFor={`${field}-${f.key}`}>{f.label}</FieldLabel>
-										<Input id={`${field}-${f.key}`} inputMode="numeric" aria-invalid={cleanBad(f.key) || undefined} placeholder={all === undefined ? "Default" : `Default (${all})`} value={cleanText(f.key)} onChange={(e) => clean(f.key, e.target.value)} />
+										<CleanupInput id={`${field}-${f.key}`} inputMode="numeric" error={error} placeholder={all === undefined ? "Default" : `Default (${all})`} value={cleanText(f.key)} onChange={(e) => clean(f.key, e.target.value)} />
 										<FieldDescription>{f.about} {f.zero}</FieldDescription>
 									</Field>
 								);
@@ -1495,12 +1520,16 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 						</div>
 					</Section>
 				</PageTabPanel>
+
+				<PageTabPanel value="export">
+					<AgentExportTab agent={d} />
+				</PageTabPanel>
 			</PageTabs>
 
 			{/* While something is changed, the way to keep it stays in sight at the foot of the page, wherever the change was made. */}
 			{dirty || anyCleanBad ? (
-				<UnsavedBar busy={busy} invalid={anyCleanBad} discard={() => (setChange({}), setTexts({}), setListening(undefined), setCleaning({}))} save={() => void save()}>
-					{anyCleanBad ? "Fix invalid cleanup fields" : "Unsaved changes"}
+				<UnsavedBar busy={busy} invalid={anyCleanBad} discard={() => (setChange({}), setTexts({}), setRaw({}))} save={() => void save()}>
+					{anyCleanBad ? <Button variant="link" className="h-auto min-h-6 px-0 whitespace-normal" onClick={showError}>Fix invalid cleanup fields</Button> : "Unsaved changes"}
 				</UnsavedBar>
 			) : null}
 		</Page>
@@ -1533,7 +1562,7 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 				<DialogHeader>
 					<DialogTitle>New agent</DialogTitle>
 				</DialogHeader>
-				<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
 						<FieldGroup className="px-4 select-text">
 							<Field>
@@ -1555,9 +1584,764 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 						</FieldGroup>
 					</ScrollContent>
 				</ScrollArea>
-				<DialogFooter><Button variant="outline" onClick={close}>Cancel</Button><Button disabled={!f.id.trim() || !f.instructions.trim()} data-action="submit" onClick={() => void create()}>Create agent</Button></DialogFooter>
+				<DialogFooter><Button variant="outline" onClick={close}>Cancel</Button><Button disabled={!f.id.trim() || !f.instructions.trim()} data-action="submit" data-create="" onClick={() => void create()}>Create agent</Button></DialogFooter>
 			</DialogContent>
 		</Dialog>
+	);
+}
+
+function formatAutomationsSummary(a: AgentImportAutomations) {
+	const parts = [
+		a.sources.length ? `sources: ${a.sources.join(", ")}` : "",
+		a.routes.length ? `routes: ${a.routes.join(", ")}` : "",
+		a.schedules.length ? `schedules: ${a.schedules.join(", ")}` : "",
+	].filter(Boolean);
+	return parts.length ? parts.join(" · ") : "None";
+}
+
+const BUNDLE_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+const EXPORT_FILE_ABOUT: Record<"AGENTS.md" | "SOUL.md" | "TOOLS.md" | "MEMORY.md", string> = {
+	"AGENTS.md": "Core instructions and standing workflow rules",
+	"SOUL.md": "Voice, tone, and editorial principles",
+	"TOOLS.md": "Tool defaults and local CLI notes",
+	"MEMORY.md": "Cross-conversation notes and past decisions (still scanned for secrets)",
+};
+
+const automationKey = (kind: "source" | "route" | "schedule", name: string) => `${kind}:${name}`;
+
+function ExportChip({
+	id,
+	checked,
+	disabled,
+	onToggle,
+	children,
+}: {
+	id: string;
+	checked: boolean;
+	disabled?: boolean;
+	onToggle: (on: boolean) => void;
+	children: ReactNode;
+}) {
+	return (
+		<label
+			htmlFor={id}
+			className={cn(
+				"inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors select-none",
+				checked ? "border-primary/40 bg-primary/10 text-foreground" : "border-input bg-transparent text-muted-foreground hover:bg-muted/50",
+				disabled && "pointer-events-none opacity-50",
+			)}
+		>
+			<Checkbox id={id} checked={checked} disabled={disabled} className="size-3.5" onCheckedChange={(on) => onToggle(on === true)} />
+			{children}
+		</label>
+	);
+}
+
+/** Configure and export an Agent Plugins 1.1.0 bundle as a .zip archive or local folder inside Settings > Agents > <agent> > Export. */
+export function AgentExportTab({ agent }: { agent: { id: string } }) {
+	const canDownload = typeof bridge.download === "function";
+	const inv = useLoad(() => api.agentExportInfo(agent.id), [agent.id, LISTS.v]);
+	const data = inv.data;
+	const slug = agent.id.toLowerCase().replace(/_/g, "-");
+	const field = useId();
+
+	const [format, setFormat] = useState<"zip" | "dir">(canDownload ? "zip" : "dir");
+	const [outDir, setOutDir] = useState("");
+	const [version, setVersion] = useState("1.0.0");
+	const [includeSoul, setIncludeSoul] = useState(true);
+	const [includeTools, setIncludeTools] = useState(true);
+	const [includeMemory, setIncludeMemory] = useState(false);
+	const [includeDefaults, setIncludeDefaults] = useState(true);
+	const [extraFiles, setExtraFiles] = useState<string[]>([]);
+	const [extraDraft, setExtraDraft] = useState("");
+	const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+	const [selectedMcp, setSelectedMcp] = useState<string[]>([]);
+	const [selectedAutomations, setSelectedAutomations] = useState<string[]>([]);
+	const [initializedFor, setInitializedFor] = useState<string>();
+	const [busy, setBusy] = useState(false);
+
+	useEffect(() => {
+		if (!data || initializedFor === data.agentId) return;
+		const byName = new Map(data.workspaceFiles.map((f) => [f.name, f]));
+		setIncludeSoul(byName.get("SOUL.md")?.defaultIncluded ?? false);
+		setIncludeTools(byName.get("TOOLS.md")?.defaultIncluded ?? false);
+		setIncludeMemory(false);
+		setIncludeDefaults(true);
+		setSelectedSkills(data.skills);
+		setSelectedMcp(data.mcpServers.map((m) => m.name));
+		setSelectedAutomations(data.automations.map((a) => automationKey(a.kind, a.name)));
+		setInitializedFor(data.agentId);
+	}, [data, initializedFor]);
+
+	const selectedSkillSet = useMemo(() => new Set(selectedSkills), [selectedSkills]);
+	const selectedMcpSet = useMemo(() => new Set(selectedMcp), [selectedMcp]);
+	const selectedAutoSet = useMemo(() => new Set(selectedAutomations), [selectedAutomations]);
+
+	const requiredEnv = useMemo(() => {
+		if (!data) return [];
+		const out = new Set<string>();
+		for (const m of data.mcpServers) {
+			if (!selectedMcpSet.has(m.name)) continue;
+			for (const env of m.requiredEnv) out.add(env);
+		}
+		for (const a of data.automations) {
+			if (!selectedAutoSet.has(automationKey(a.kind, a.name))) continue;
+			for (const env of a.requiredEnv) out.add(env);
+		}
+		return [...out].sort();
+	}, [data, selectedMcpSet, selectedAutoSet]);
+
+	if (inv.error) return <Failed error={inv.error} />;
+	if (!data) {
+		return (
+			<>
+				<SettingsGroupSkeleton rows={3} />
+				<SettingsGroupSkeleton rows={4} />
+			</>
+		);
+	}
+
+	const versionTrimmed = version.trim();
+	const versionBad = !BUNDLE_SEMVER_RE.test(versionTrimmed);
+
+	const toggleIn = (list: string[], value: string, on: boolean) => (on ? (list.includes(value) ? list : [...list, value]) : list.filter((x) => x !== value));
+
+	const addExtra = () => {
+		const next = extraDraft.trim();
+		if (!next) return;
+		if (!extraFiles.includes(next)) setExtraFiles((prev) => [...prev, next]);
+		setExtraDraft("");
+	};
+
+	const pickFolder = async () => {
+		const dir = await store.chooseFolder(`Choose export folder for ${agent.id}`);
+		if (dir) setOutDir(dir);
+	};
+
+	const buildOptions = (): AgentExportOptions => {
+		const sources = data.automations.filter((a) => a.kind === "source" && selectedAutoSet.has(automationKey(a.kind, a.name))).map((a) => a.name);
+		const routes = data.automations.filter((a) => a.kind === "route" && selectedAutoSet.has(automationKey(a.kind, a.name))).map((a) => a.name);
+		const schedules = data.automations.filter((a) => a.kind === "schedule" && selectedAutoSet.has(automationKey(a.kind, a.name))).map((a) => a.name);
+		const anyAutomationSelected = sources.length > 0 || routes.length > 0 || schedules.length > 0;
+		return {
+			version: versionTrimmed || "1.0.0",
+			includeSoul,
+			includeTools,
+			includeMemory,
+			includeDefaults,
+			includeAutomations: anyAutomationSelected,
+			skills: selectedSkills,
+			mcpServers: selectedMcp,
+			...(anyAutomationSelected ? { automations: { sources, routes, schedules } } : {}),
+			...(extraFiles.length ? { include: extraFiles } : {}),
+		};
+	};
+
+	const doExport = async () => {
+		if (busy || versionBad) return;
+		const opts = buildOptions();
+		if (format === "zip") {
+			if (typeof bridge.download !== "function") return;
+			setBusy(true);
+			try {
+				const suggested = data.filename || `${slug}.pine-agent.zip`;
+				const saved = await bridge.download(`/agents/${encodeURIComponent(agent.id)}/export`, { format: "zip", ...opts }, suggested);
+				if (!saved) return;
+				const label = saved.split(/[/\\]/).pop() || suggested;
+				store.flash(`Exported ${label}.`, "good", 4000);
+			} catch (e) {
+				store.flash(`Could not export ${agent.id}: ${errText(e)}`, "bad", 6000);
+			} finally {
+				setBusy(false);
+			}
+			return;
+		}
+		if (!outDir.trim()) return;
+		setBusy(true);
+		try {
+			const done = await store.attempt(() => api.exportAgent(agent.id, { outDir: outDir.trim(), ...opts }));
+			if (done) store.flash(`Exported ${agent.id} to ${done.outDir}.`, "good", 4000);
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const defaultsSummary = [
+		data.defaults.model,
+		data.defaults.mode,
+		`reasoning ${data.defaults.thinking}`,
+		plural(data.defaults.toolCount, "tool"),
+	]
+		.filter(Boolean)
+		.join(" · ");
+
+	return (
+		<>
+			<Section title="Destination" about="Package this agent as a portable, secret-free Agent Plugins 1.1.0 bundle." data-find="agent-export">
+				<SettingsRows>
+					<Field orientation="responsive" data-disabled={busy || undefined}>
+						<FieldContent className="min-w-0">
+							<FieldLabel>Format</FieldLabel>
+							<FieldDescription>Download a shareable archive or write directly to a local folder (ready for git).</FieldDescription>
+						</FieldContent>
+						<ToggleGroup
+							variant="outline"
+							spacing={0}
+							value={[format]}
+							onValueChange={(next) => {
+								const picked = next[0];
+								if (picked === "zip" || picked === "dir") setFormat(picked);
+							}}
+							className="w-full @md/field-group:w-auto"
+						>
+							<ToggleGroupItem value="zip" disabled={busy || !canDownload} className="flex-1 gap-1.5 @md/field-group:flex-none">
+								<FileArchiveIcon className="size-3.5" />
+								.zip archive
+							</ToggleGroupItem>
+							<ToggleGroupItem value="dir" disabled={busy} className="flex-1 gap-1.5 @md/field-group:flex-none">
+								<FolderIcon className="size-3.5" />
+								Local folder
+							</ToggleGroupItem>
+						</ToggleGroup>
+					</Field>
+					{format === "dir" ? (
+						<Field orientation="responsive" data-disabled={busy || undefined}>
+							<FieldContent className="min-w-0">
+								<FieldLabel htmlFor={`${field}-outdir`}>Destination folder</FieldLabel>
+								<FieldDescription>
+									Must be outside <span className="font-mono">~/.pine</span>. Existing plugin files are replaced cleanly.
+								</FieldDescription>
+							</FieldContent>
+							<div className="w-full shrink-0 @md/field-group:w-72">
+								{store.remote ? (
+									<Input
+										id={`${field}-outdir`}
+										className="font-mono"
+										disabled={busy}
+										value={outDir}
+										placeholder={`/path/to/${slug}-plugin`}
+										onChange={(e) => setOutDir(e.target.value)}
+									/>
+								) : (
+									<InputGroup>
+										<InputGroupInput
+											id={`${field}-outdir`}
+											className="font-mono"
+											disabled={busy}
+											value={outDir}
+											placeholder={`~/exports/${slug}-plugin`}
+											onChange={(e) => setOutDir(e.target.value)}
+										/>
+										<InputGroupAddon align="inline-end">
+											<InputGroupButton disabled={busy} onClick={() => void pickFolder()}>
+												<FolderIcon data-icon="inline-start" />
+												Browse
+											</InputGroupButton>
+										</InputGroupAddon>
+									</InputGroup>
+								)}
+							</div>
+						</Field>
+					) : null}
+					<Field orientation="responsive" data-invalid={versionBad || undefined} data-disabled={busy || undefined}>
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-version`}>Version</FieldLabel>
+							<FieldDescription>
+								Semver written to <span className="font-mono">plugin.json</span>.
+							</FieldDescription>
+						</FieldContent>
+						<div className="flex w-full shrink-0 flex-col gap-1 @md/field-group:w-40">
+							<Input
+								id={`${field}-version`}
+								className="font-mono"
+								disabled={busy}
+								value={version}
+								placeholder="1.0.0"
+								aria-invalid={versionBad || undefined}
+								onChange={(e) => setVersion(e.target.value)}
+							/>
+							{versionBad ? <FieldError>Use semver, e.g. 1.0.0</FieldError> : null}
+						</div>
+					</Field>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+							{format === "zip" ? data.filename : outDir.trim() || `~/exports/${slug}-plugin`}
+						</span>
+						<Button
+							data-action="export-confirm"
+							disabled={busy || versionBad || (format === "zip" ? !canDownload : !outDir.trim())}
+							onClick={() => void doExport()}
+						>
+							{busy ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
+							{busy ? "Exporting" : format === "zip" ? "Export .zip" : "Export to folder"}
+						</Button>
+					</div>
+				</SettingsRows>
+			</Section>
+
+			<Section
+				title="Workspace files"
+				about={
+					<>
+						Copied under <span className="font-mono">dev.pmndre.pine/</span> with local paths normalized to <span className="font-mono">{"${PINE_WORKSPACE}"}</span>.
+					</>
+				}
+			>
+				<SettingsRows>
+					{data.workspaceFiles.map((file) => {
+						const checked =
+							file.name === "AGENTS.md"
+								? true
+								: file.name === "SOUL.md"
+									? includeSoul
+									: file.name === "TOOLS.md"
+										? includeTools
+										: includeMemory;
+						const setChecked = (on: boolean) => {
+							if (file.name === "SOUL.md") setIncludeSoul(on);
+							else if (file.name === "TOOLS.md") setIncludeTools(on);
+							else if (file.name === "MEMORY.md") setIncludeMemory(on);
+						};
+						const disabled = busy || file.required || !file.exists;
+						const inputId = `${field}-file-${file.name}`;
+						return (
+							<Field key={file.name} orientation="horizontal" data-disabled={disabled || undefined}>
+								<Checkbox id={inputId} checked={checked && file.exists} disabled={disabled} onCheckedChange={(on) => setChecked(on === true)} />
+								<FieldContent className="min-w-0">
+									<div className="flex flex-wrap items-center gap-1.5">
+										<FieldLabel htmlFor={inputId} className="font-mono font-medium">
+											{file.name}
+										</FieldLabel>
+										{file.required ? <Badge variant="secondary">Required</Badge> : null}
+										{file.name === "MEMORY.md" && file.exists ? (
+											<Badge variant={includeMemory ? "destructive" : "outline"}>
+												{includeMemory ? "Included" : "Excluded by default"}
+											</Badge>
+										) : null}
+										{!file.exists ? <Badge variant="outline">Not present</Badge> : null}
+									</div>
+									<FieldDescription>{EXPORT_FILE_ABOUT[file.name]}</FieldDescription>
+								</FieldContent>
+								{file.exists ? <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{sizeText(file.bytes)}</span> : null}
+							</Field>
+						);
+					})}
+					<Field data-disabled={busy || undefined}>
+						<div className="flex flex-wrap items-center gap-1.5">
+							<FieldLabel htmlFor={`${field}-extra`}>Extra workspace files</FieldLabel>
+							<Badge variant="outline" className="font-mono">
+								--include
+							</Badge>
+						</div>
+						{extraFiles.length > 0 ? (
+							<div className="flex flex-wrap gap-1.5">
+								{extraFiles.map((p) => (
+									<Badge key={p} variant="secondary" className="gap-1 pr-1 font-mono">
+										<span>{p}</span>
+										<button
+											type="button"
+											disabled={busy}
+											aria-label={`Remove ${p}`}
+											className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+											onClick={() => setExtraFiles((prev) => prev.filter((x) => x !== p))}
+										>
+											<XIcon className="size-3" />
+										</button>
+									</Badge>
+								))}
+							</div>
+						) : null}
+						<div className="flex gap-2">
+							<Input
+								id={`${field}-extra`}
+								className="font-mono"
+								disabled={busy}
+								value={extraDraft}
+								placeholder="Add relative path, e.g. scripts/ or guides/style.md"
+								onChange={(e) => setExtraDraft(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === "Enter") {
+										e.preventDefault();
+										addExtra();
+									}
+								}}
+							/>
+							<Button variant="outline" disabled={busy || !extraDraft.trim()} onClick={addExtra}>
+								<PlusIcon data-icon="inline-start" />
+								Add
+							</Button>
+						</div>
+					</Field>
+				</SettingsRows>
+			</Section>
+
+			{includeMemory ? (
+				<Alert data-find="agent-export-memory-warning">
+					<TriangleAlertIcon />
+					<AlertDescription>
+						<span className="font-mono">MEMORY.md</span> may contain personal context or machine-specific notes. Review it before sharing publicly — <span className="font-mono">.env</span> values and token patterns are still blocked automatically.
+					</AlertDescription>
+				</Alert>
+			) : null}
+
+			<Section title="Capabilities & configuration" flush>
+				<ItemGroup className={FLUSH_LIST}>
+					<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
+						<div className="flex items-center justify-between gap-2">
+							<span className="text-xs font-medium">Skills</span>
+							<Badge variant="secondary" className="tabular-nums">
+								{`${selectedSkills.length}/${data.skills.length}`}
+							</Badge>
+						</div>
+						{data.skills.length > 0 ? (
+							<div className="flex flex-wrap gap-1.5">
+								{data.skills.map((skill) => (
+									<ExportChip
+										key={skill}
+										id={`${field}-skill-${skill}`}
+										checked={selectedSkillSet.has(skill)}
+										disabled={busy}
+										onToggle={(on) => setSelectedSkills((prev) => toggleIn(prev, skill, on))}
+									>
+										<span className="font-mono">{skill}</span>
+									</ExportChip>
+								))}
+							</div>
+						) : (
+							<p className="text-xs text-muted-foreground">No agent-scoped skills.</p>
+						)}
+					</Item>
+					<ItemSeparator className="my-0" />
+					<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex items-center gap-1.5">
+								<span className="text-xs font-medium">MCP servers</span>
+								<Badge variant="outline">env refs only</Badge>
+							</div>
+							<Badge variant="secondary" className="tabular-nums">
+								{`${selectedMcp.length}/${data.mcpServers.length}`}
+							</Badge>
+						</div>
+						{data.mcpServers.length > 0 ? (
+							<div className="flex flex-wrap gap-1.5">
+								{data.mcpServers.map((mcp) => (
+									<ExportChip
+										key={mcp.name}
+										id={`${field}-mcp-${mcp.name}`}
+										checked={selectedMcpSet.has(mcp.name)}
+										disabled={busy}
+										onToggle={(on) => setSelectedMcp((prev) => toggleIn(prev, mcp.name, on))}
+									>
+										<span className="font-mono">{mcp.name}</span>
+									</ExportChip>
+								))}
+							</div>
+						) : (
+							<p className="text-xs text-muted-foreground">No agent-scoped MCP servers.</p>
+						)}
+					</Item>
+					<ItemSeparator className="my-0" />
+					<Item size="sm" className="flex-col items-stretch gap-2 rounded-none border-0 px-3.5 py-2.5">
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex items-center gap-1.5">
+								<span className="text-xs font-medium">Automations</span>
+								<Badge variant="outline">Imported disabled</Badge>
+							</div>
+							<Badge variant="secondary" className="tabular-nums">
+								{`${selectedAutomations.length}/${data.automations.length}`}
+							</Badge>
+						</div>
+						{data.automations.length > 0 ? (
+							<div className="flex flex-wrap gap-1.5">
+								{data.automations.map((auto) => {
+									const key = automationKey(auto.kind, auto.name);
+									return (
+										<ExportChip
+											key={key}
+											id={`${field}-auto-${key}`}
+											checked={selectedAutoSet.has(key)}
+											disabled={busy}
+											onToggle={(on) => setSelectedAutomations((prev) => toggleIn(prev, key, on))}
+										>
+											<span className="font-mono">{auto.name}</span>
+											<span className="text-[11px] text-muted-foreground">{auto.kind}</span>
+										</ExportChip>
+									);
+								})}
+							</div>
+						) : (
+							<p className="text-xs text-muted-foreground">No sources, routes, or schedules.</p>
+						)}
+					</Item>
+					<ItemSeparator className="my-0" />
+					<Item size="sm" className="rounded-none border-0 px-3.5 py-2.5">
+						<Field orientation="horizontal" data-disabled={busy || undefined}>
+							<Checkbox id={`${field}-defaults`} checked={includeDefaults} disabled={busy} onCheckedChange={(on) => setIncludeDefaults(on === true)} />
+							<FieldContent className="min-w-0">
+								<FieldLabel htmlFor={`${field}-defaults`}>Model & runtime defaults</FieldLabel>
+								<FieldDescription className="font-mono text-xs">{defaultsSummary}</FieldDescription>
+							</FieldContent>
+						</Field>
+					</Item>
+				</ItemGroup>
+			</Section>
+
+			<Section
+				title="Required environment variables"
+				about="Detected from selected MCP servers and automations — names only, importers provide their own values."
+				data-find="agent-export-env"
+			>
+				{requiredEnv.length > 0 ? (
+					<div className="flex flex-wrap gap-1.5">
+						{requiredEnv.map((envName) => (
+							<Badge key={envName} variant="secondary" className="font-mono">
+								{envName}
+							</Badge>
+						))}
+					</div>
+				) : (
+					<p className="text-sm text-muted-foreground">None referenced by the current selection.</p>
+				)}
+			</Section>
+
+			<Alert>
+				<ShieldIcon />
+				<AlertDescription>
+					<span className="font-mono">.env</span>, <span className="font-mono">USER.md</span>, chats, and auth tokens are never exported. Every included file is scanned for secrets before packaging.
+				</AlertDescription>
+			</Alert>
+		</>
+	);
+}
+
+/** Import an Agent Plugins 1.0.0/1.1.0 bundle from a git URL or local folder inside Settings > Agents > Import. */
+export function ImportAgentTab({ imported }: { imported: (id: string) => void }) {
+	const [source, setSource] = useState("");
+	const [id, setId] = useState("");
+	const [preview, setPreview] = useState<AgentImportResult>();
+	const [envValues, setEnvValues] = useState<Record<string, string>>({});
+	const [busy, setBusy] = useState(false);
+	const field = useId();
+	const reset = () => {
+		setPreview(undefined);
+		setEnvValues({});
+	};
+	const work = async <T,>(what: () => Promise<T>) => {
+		setBusy(true);
+		try {
+			return await store.attempt(what);
+		} finally {
+			setBusy(false);
+		}
+	};
+	const pickFolder = async () => {
+		const dir = await store.chooseFolder("Choose an agent bundle folder");
+		if (dir) {
+			setSource(dir);
+			reset();
+		}
+	};
+	const look = async () => {
+		setEnvValues({});
+		const res = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: true }));
+		setPreview(res || undefined);
+	};
+	const doImport = async () => {
+		if (!preview) return;
+		const env = Object.fromEntries(Object.entries(envValues).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+		setEnvValues({});
+		const done = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: false, ...(Object.keys(env).length ? { env } : {}) }));
+		if (!done) return;
+		store.agents = await store.askAgents().catch(() => store.agents);
+		void store.refreshConversations();
+		if (done.missingEnv.length > 0) {
+			store.flash(`Imported ${done.id}. Add missing .env variables: ${done.missingEnv.join(", ")}.`, "warn", 10000);
+		} else {
+			store.flash(`Imported agent ${done.id}.`, "good");
+		}
+		setSource("");
+		setId("");
+		setPreview(undefined);
+		imported(done.id);
+	};
+	const automationsSummary = (r: AgentImportResult) => formatAutomationsSummary(r.automations ?? r.disabledItems);
+	const missingSet = new Set(preview?.missingEnv ?? []);
+	return (
+		<>
+			<Section
+				title="Import agent bundle"
+				about="Import a portable Agent Plugins 1.1.0 bundle from a git URL or local folder. Preview its contents and required environment variables before installing."
+				data-find="agent-import"
+			>
+				<SettingsRows>
+					<Field orientation="responsive" data-disabled={busy || undefined}>
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-source`}>Source</FieldLabel>
+							<FieldDescription>
+								Git URL (<span className="font-mono">https://…</span> or <span className="font-mono">git:…</span>) or local bundle folder.
+							</FieldDescription>
+						</FieldContent>
+						<div className="w-full shrink-0 @md/field-group:w-80">
+							{store.remote ? (
+								<Input
+									id={`${field}-source`}
+									className="font-mono"
+									disabled={busy}
+									value={source}
+									placeholder="https://github.com/owner/agent-bundle"
+									onChange={(e) => (setSource(e.target.value), reset())}
+									onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
+								/>
+							) : (
+								<InputGroup>
+									<InputGroupInput
+										id={`${field}-source`}
+										className="font-mono"
+										disabled={busy}
+										value={source}
+										placeholder="https://github.com/owner/agent-bundle"
+										onChange={(e) => (setSource(e.target.value), reset())}
+										onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
+									/>
+									<InputGroupAddon align="inline-end">
+										<InputGroupButton disabled={busy} onClick={() => void pickFolder()}>
+											<FolderIcon data-icon="inline-start" />
+											Browse
+										</InputGroupButton>
+									</InputGroupAddon>
+								</InputGroup>
+							)}
+						</div>
+					</Field>
+					<Field orientation="responsive" data-disabled={busy || undefined}>
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-id`}>Agent ID</FieldLabel>
+							<FieldDescription>
+								Optional — defaults to the bundle's <span className="font-mono">plugin.json</span> name.
+							</FieldDescription>
+						</FieldContent>
+						<div className="w-full shrink-0 @md/field-group:w-56">
+							<Input
+								id={`${field}-id`}
+								className="font-mono"
+								disabled={busy}
+								value={id}
+								placeholder="pine-social"
+								onChange={(e) => (setId(e.target.value.toLowerCase()), reset())}
+								onKeyDown={(e) => e.key === "Enter" && source.trim() && !busy && void look()}
+							/>
+						</div>
+					</Field>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="text-xs text-muted-foreground">
+							{preview ? "Preview loaded — nothing has been written yet." : "Runs a dry-run check first; no files are changed."}
+						</span>
+						<Button variant={preview ? "outline" : "default"} data-action="import-preview" disabled={busy || !source.trim()} onClick={() => void look()}>
+							{busy && !preview ? <Spinner data-icon="inline-start" /> : null}
+							{busy && !preview ? "Previewing" : preview ? "Refresh preview" : "Preview bundle"}
+						</Button>
+					</div>
+				</SettingsRows>
+			</Section>
+
+			{preview ? (
+				<>
+					<Section title="Bundle preview" flush data-find="agent-import-preview">
+						<ItemGroup className={FLUSH_LIST}>
+							<SettingsItem
+								variant="default"
+								title={
+									<>
+										<span className="font-mono">{preview.id}</span>
+										{preview.version ? <Badge variant="secondary">{`v${preview.version}`}</Badge> : null}
+									</>
+								}
+								description={preview.description || "No description provided."}
+							/>
+							<ItemSeparator className="my-0" />
+							<SettingsItem variant="default" title="Skills" description={preview.skills.length ? preview.skills.join(", ") : "None"} />
+							<ItemSeparator className="my-0" />
+							<SettingsItem variant="default" title="MCP servers" description={preview.mcpServers.length ? preview.mcpServers.join(", ") : "None"} />
+							<ItemSeparator className="my-0" />
+							<SettingsItem variant="default" title="Automations (disabled on import)" description={automationsSummary(preview)} />
+							{preview.requiredEnv.length ? (
+								<>
+									<ItemSeparator className="my-0" />
+									<SettingsItem
+										variant="default"
+										title="Required environment variables"
+										description={
+											<span className="flex flex-wrap gap-1.5 pt-0.5">
+												{preview.requiredEnv.map((envName) => (
+													<Badge key={envName} variant={missingSet.has(envName) ? "destructive" : "secondary"}>
+														<span className="font-mono">{envName}</span>
+														{missingSet.has(envName) ? " (missing)" : ""}
+													</Badge>
+												))}
+											</span>
+										}
+									/>
+								</>
+							) : null}
+						</ItemGroup>
+					</Section>
+
+					{preview.missingEnv.length ? (
+						<Section
+							title="Missing .env variables"
+							about={
+								<>
+									Enter values below to save them to Pine's <span className="font-mono">.env</span> on import, or leave blank to configure later.
+								</>
+							}
+						>
+							<SettingsRows>
+								{preview.missingEnv.map((envName) => (
+									<Field key={envName} orientation="responsive" data-disabled={busy || undefined}>
+										<FieldContent className="min-w-0">
+											<FieldLabel htmlFor={`${field}-env-${envName}`} className="font-mono">
+												{envName}
+											</FieldLabel>
+										</FieldContent>
+										<div className="w-full shrink-0 @md/field-group:w-72">
+											<Input
+												id={`${field}-env-${envName}`}
+												type="password"
+												autoComplete="off"
+												spellCheck={false}
+												disabled={busy}
+												placeholder="Optional — leave blank for later"
+												value={envValues[envName] ?? ""}
+												onChange={(e) => setEnvValues((prev) => ({ ...prev, [envName]: e.target.value }))}
+												onKeyDown={(e) => e.key === "Enter" && !busy && void doImport()}
+											/>
+										</div>
+									</Field>
+								))}
+							</SettingsRows>
+						</Section>
+					) : null}
+
+					<div className="flex flex-wrap items-center justify-end gap-2">
+						<Button variant="outline" disabled={busy} onClick={reset}>
+							Reset
+						</Button>
+						<Button data-action="import-confirm" disabled={busy} onClick={() => void doImport()}>
+							{busy ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
+							{busy ? "Importing" : `Import ${preview.id}`}
+						</Button>
+					</div>
+				</>
+			) : null}
+
+			<Alert>
+				<ShieldIcon />
+				<AlertDescription>
+					Imported bundles are validated against Agent Plugins 1.0.0/1.1.0, paths stay confined inside the bundle, and all automations start disabled.
+				</AlertDescription>
+			</Alert>
+		</>
 	);
 }
 
@@ -1568,18 +2352,24 @@ function Agents() {
 	const setOpen = (id?: string) => s.setSettingsPlace(s.settingsSection, id);
 	// The dialog that makes one is the app's (App.tsx), the same one the side bar's agent picker opens.
 	const setAdding = (on: boolean) => ((s.newAgent = on), s.touch());
+	const catalogs = useLoad(() => api.catalogs().then((r) => r.catalogs), [LISTS.v]);
+	const catalogCount = countCatalogEntries(catalogs.data);
 	const [tab, setTab] = useSettingsTab(
 		"agents",
 		s.settingsSection === "instructions" ? "shared" : "list",
-		["list", "shared"],
+		["list", "shared", "import", "catalogs"],
 		s.settingsFind?.tab ?? (s.settingsSection === "instructions" ? "shared" : undefined),
 	);
-	if (open && s.agents.some((a) => a.id === open)) return <AgentPage id={open} back={() => setOpen(undefined)} />;
+	if (open && s.agents.some((a) => a.id === open)) return <AgentPage key={open} id={open} back={() => setOpen(undefined)} />;
 	return (
 		<Page
 			title="Agents"
-			lead="Every agent has its own job, instructions, AI model, permissions, and workspace folder."
-			actions={<Button variant="outline" data-action="new-agent" onClick={() => setAdding(true)}><PlusIcon data-icon="inline-start" />New agent</Button>}
+			actions={
+				<Button variant="outline" data-action="new-agent" onClick={() => setAdding(true)}>
+					<PlusIcon data-icon="inline-start" />
+					New agent
+				</Button>
+			}
 		>
 			<PageTabs
 				value={tab}
@@ -1587,6 +2377,8 @@ function Agents() {
 				tabs={[
 					{ id: "list", label: "Agents", count: s.agents.length },
 					{ id: "shared", label: "Shared instructions" },
+					{ id: "import", label: "Import" },
+					{ id: "catalogs", label: "Catalogs", count: catalogCount },
 				]}
 			>
 				<PageTabPanel value="list">
@@ -1617,9 +2409,25 @@ function Agents() {
 							))}
 						</ItemGroup>
 					</Section>
+					{s.peerAgents.length > 0 ? (
+						<div className="flex items-center justify-between px-1 pt-2 text-xs text-muted-foreground">
+							<span>
+								{s.peerAgents.length} remote agent{s.peerAgents.length === 1 ? "" : "s"} reachable via paired peers.
+							</span>
+							<Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => s.openSettings("pair")}>
+								Manage in Pair →
+							</Button>
+						</div>
+					) : null}
 				</PageTabPanel>
 				<PageTabPanel value="shared">
 					<SharedInstructions />
+				</PageTabPanel>
+				<PageTabPanel value="import">
+					<ImportAgentTab imported={(id) => setOpen(id)} />
+				</PageTabPanel>
+				<PageTabPanel value="catalogs">
+					<CatalogsTab catalogsState={catalogs} onOpenAgent={(id) => setOpen(id)} />
 				</PageTabPanel>
 			</PageTabs>
 		</Page>
@@ -1650,7 +2458,12 @@ function StoragePage() {
 	const [busy, setBusy] = useState(false);
 	const [clearing, setClearing] = useState<{ agent: string; what: (typeof CLEARABLE)[number] }>();
 	const [discarding, setDiscarding] = useState<StorageReport["orphans"][number]>();
+	const [discardingAll, setDiscardingAll] = useState(false);
+	const [settling, setSettling] = useState<"all" | string>();
 	const st = storage.data;
+	const orphans = st?.orphans ?? [];
+	const orphanBytes = orphans.reduce((n, o) => n + o.bytes, 0);
+	const worktreeBusy = busy || Boolean(settling);
 	const reloadAll = () => {
 		storage.reload();
 		trash.reload();
@@ -1676,24 +2489,59 @@ function StoragePage() {
 		reloadAll();
 	};
 	const settle = async (o: StorageReport["orphans"][number], how: "fold" | "discard") => {
-		const done = await store.attempt(() => api.removeOrphan(o.path, how));
-		if (done) store.flash(how === "discard" ? `Discarded ${o.branch}.` : done.branch ? `Folded. Its work is on the branch ${done.branch}.` : "Folded. It held nothing.", "good", 5000);
-		storage.reload();
+		setSettling(o.path);
+		try {
+			const done = await store.attempt(() => api.removeOrphan(o.path, how));
+			if (done) store.flash(how === "discard" ? `Discarded ${o.branch}.` : done.branch ? `Folded. Its work is on the branch ${done.branch}.` : "Folded. It held nothing.", "good", 5000);
+			storage.reload();
+		} finally {
+			setSettling(undefined);
+		}
+	};
+	const discardAll = async () => {
+		if (!orphans.length) return;
+		setSettling("all");
+		let removed = 0;
+		let freed = 0;
+		const failed: string[] = [];
+		try {
+			for (const o of orphans) {
+				try {
+					await api.removeOrphan(o.path, "discard");
+					removed++;
+					freed += o.bytes;
+				} catch (e) {
+					failed.push(`${o.branch}: ${errText(e)}`);
+				}
+			}
+			if (failed.length === 0) {
+				store.flash(`Discarded all ${plural(removed, "abandoned worktree")} (${sizeText(freed)}).`, "good", 5000);
+			} else if (removed > 0) {
+				store.flash(`Discarded ${plural(removed, "worktree")} (${sizeText(freed)}); ${failed.length} failed (${failed[0]}).`, "warn", 7000);
+			} else {
+				store.flash(failed[0] ?? "Could not discard abandoned worktrees.", "bad", 7000);
+			}
+			storage.reload();
+		} finally {
+			setSettling(undefined);
+		}
 	};
 	const total = (a: StorageReport["agents"][number]) => a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home;
 	const own = [
 		["Database", st?.pine.database, "Saved events, tasks, and shared data that agents pass around."],
 		["Log", st?.pine.log, "Pine's behind-the-scenes activity log."],
 		["Pictures from tools", st?.pine.media, "Screenshots and images from tools, kept as long as the event log."],
+		["Image thumbnails", st?.pine.thumbs, "Cached resized image thumbnails for faster loading (capped at 128 MB)."],
 		["Undo history", st?.pine.snapshots, "Saved backups of your folders so /undo can roll changes back."],
 		["Received files", st?.pine.sources, "Files sent in through your sources, like email attachments, photos, and uploads."],
+		["Shared links", st?.pine.shares, "Active read-only conversation share links and paired guest browsers."],
 	] as const;
 
 	const cleanupList = (settings.data ?? []).filter((x) => x.key.startsWith("cleanup."));
 	const byKey = new Map(cleanupList.map((x) => [x.key, x]));
 	const pick = (keys: string[]) => keys.map((k) => byKey.get(k)).filter((x): x is Setting => Boolean(x));
 	const workspaceKeys = ["cleanup.tidy", "cleanup.idleDays", "cleanup.designDays", "cleanup.trashDays", "cleanup.reviewDays"];
-	const historyKeys = ["cleanup.conversationDays", "cleanup.ephemeralDays", "cleanup.runDays", "cleanup.worktreeDays"];
+	const historyKeys = ["cleanup.conversationDays", "cleanup.archiveDays", "cleanup.ephemeralDays", "cleanup.runDays", "cleanup.worktreeDays"];
 	const seen = new Set([...workspaceKeys, ...historyKeys]);
 	const workspaceCleanup = pick(workspaceKeys);
 	const historyCleanup = pick(historyKeys);
@@ -1702,7 +2550,6 @@ function StoragePage() {
 	return (
 		<Page
 			title="Storage"
-			lead="See how much disk space Pine and your agents use, clear out old files, and set automatic cleanup rules."
 			actions={<>
 				<Button variant="outline" disabled={busy} data-action="review" onClick={() => void review()}>Review workspaces</Button>
 				<Button variant="outline" disabled={busy} data-action="tidy" onClick={() => void tidy()}>{busy ? <Spinner data-icon="inline-start" /> : null}Tidy now</Button>
@@ -1782,10 +2629,29 @@ function StoragePage() {
 							<SettingsItemsSkeleton count={own.length} />
 						)}
 					</Section>
-					{st?.orphans.length ? (
-						<Section title="Abandoned worktrees" data-find="storage-worktrees" about="Leftover project copies (git worktrees) whose chats were deleted while they still had unsaved or unmerged changes. Fold saves the work to its git branch and removes the folder; Discard deletes both for good." flush>
+					{orphans.length ? (
+						<Section
+							title="Abandoned worktrees"
+							data-find="storage-worktrees"
+							about="Leftover project copies (git worktrees) whose chats were deleted while they still had unsaved or unmerged changes. Fold saves the work to its git branch and removes the folder; Discard deletes both for good."
+							actions={
+								orphans.length > 1 ? (
+									<Button
+										variant="destructive"
+										size="sm"
+										data-action="worktrees-discard-all"
+										disabled={worktreeBusy}
+										onClick={() => setDiscardingAll(true)}
+									>
+										{settling === "all" ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
+										{settling === "all" ? "Discarding…" : "Discard all…"}
+									</Button>
+								) : undefined
+							}
+							flush
+						>
 							<ItemGroup className={FLUSH_LIST}>
-								{st.orphans.map((o, idx) => (
+								{orphans.map((o, idx) => (
 									<Fragment key={o.path}>
 										{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 										<SettingsItem
@@ -1795,8 +2661,8 @@ function StoragePage() {
 											title={<><span className="font-mono">{o.branch}</span><Badge variant="secondary">{sizeText(o.bytes)}</Badge></>}
 											description={<span className="font-mono">{tilde(o.path)}</span>}
 											actions={<>
-												<Button variant="outline" size="sm" onClick={() => void settle(o, "fold")}>Fold</Button>
-												<Button variant="ghost" size="sm" onClick={() => setDiscarding(o)}>Discard…</Button>
+												<Button variant="outline" size="sm" disabled={worktreeBusy} onClick={() => void settle(o, "fold")}>Fold</Button>
+												<Button variant="ghost" size="sm" disabled={worktreeBusy} onClick={() => setDiscarding(o)}>Discard…</Button>
 											</>}
 										/>
 									</Fragment>
@@ -1858,6 +2724,15 @@ function StoragePage() {
 				confirmLabel="Discard"
 				onConfirm={() => discarding && settle(discarding, "discard")}
 			/>
+			<ConfirmDialog
+				open={discardingAll}
+				onOpenChange={setDiscardingAll}
+				title={`Discard all ${plural(orphans.length, "abandoned worktree")}?`}
+				description={`This deletes all ${plural(orphans.length, "folder")} (${sizeText(orphanBytes)}) and their git branches, including any unmerged work. You can't undo this.`}
+				confirmLabel="Discard all"
+				confirmAction="confirm-discard-all-worktrees"
+				onConfirm={() => void discardAll()}
+			/>
 		</Page>
 	);
 }
@@ -1891,11 +2766,11 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 			<DialogHeader>
 				<DialogTitle>Sign in to {provider}</DialogTitle>
 			</DialogHeader>
-			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
 				<ScrollContent className="flex flex-col gap-3 px-4 select-text">
 					{error || state?.error ? <Alert id={`${field}-error`} variant="destructive"><TriangleAlertIcon /><AlertDescription>{error ?? state?.error}</AlertDescription></Alert> : null}
 					{state?.lines.length ? <Printed sm text={state.lines.join("\n")} /> : null}
-					{state?.url && !state.done ? <div className="flex items-center gap-2"><Button variant="outline" onClick={() => void bridge.open(state.url!)}><ExternalLinkIcon data-icon="inline-start" />Open the sign-in page again</Button>{state.code ? <span>Code: <code className="cursor-auto font-semibold">{state.code}</code></span> : null}</div> : null}
+					{state?.url && !state.done ? <div className="flex flex-wrap items-center gap-2 wrap-anywhere"><Button variant="outline" onClick={() => void bridge.open(state.url!)}><ExternalLinkIcon data-icon="inline-start" />Open the sign-in page again</Button>{state.code ? <span>Code: <code className="cursor-auto font-semibold">{state.code}</code></span> : null}</div> : null}
 					{q && !state?.done ? (
 						q.options?.length ? (
 							<FieldSet>
@@ -1918,18 +2793,18 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 								{q.secret ? <FieldDescription>What you type stays hidden. Pine saves it in auth.json inside Pine's home folder, where no agent can read it.</FieldDescription> : null}
 							</Field>
 						)
-					) : !state?.done && !error ? (
+					) : !state?.done && !state?.error && !error ? (
 						<div className="flex items-start gap-2 text-muted-foreground"><Pulse label="Loading" className="translate-y-1.5" /> {state?.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
 					) : null}
 					{state?.done && !state.error ? (
 						<Alert data-tone="good">
 							<CheckIcon />
-							<AlertDescription>{state.models?.length ? `${plural(state.models.length, "model")} available, for example ${state.models.slice(0, 4).join(", ")}.` : "Signed in."}</AlertDescription>
+							<AlertDescription className="min-w-0 wrap-anywhere">{state.models?.length ? `${plural(state.models.length, "model")} available, for example ${state.models.slice(0, 4).join(", ")}.` : "Signed in."}</AlertDescription>
 						</Alert>
 					) : null}
 					{/* Where the agents' model could not answer, pine took one of the new ones (src/owner.ts, settleModel), and says so; else the choice is offered here, where they were just made available. */}
-					{state?.done && !state.error && state.chosen ? <div className="flex items-center gap-2"><span>Your agents now run on <b className="font-mono">{state.chosen}</b>.</span><DialogClose render={<Button variant="outline" data-action="choose-model" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Another one…</DialogClose></div> : null}
-					{state?.done && !state.error && !state.chosen && state.models?.length ? <div className="flex items-center gap-2"><DialogClose render={<Button variant="outline" data-action="choose-model" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Choose the model your agents run on…</DialogClose><span className="text-muted-foreground">Or do it later with Change on the Models page.</span></div> : null}
+					{state?.done && !state.error && state.chosen ? <div className="flex flex-wrap items-center gap-2 wrap-anywhere"><span>Your agents now run on <b className="font-mono">{state.chosen}</b>.</span><DialogClose render={<Button variant="outline" data-action="choose-model" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Another one…</DialogClose></div> : null}
+					{state?.done && !state.error && !state.chosen && state.models?.length ? <div className="flex flex-wrap items-center gap-2"><DialogClose render={<Button variant="outline" data-action="choose-model" className="h-auto min-h-8 max-w-full whitespace-normal" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Choose the model your agents run on…</DialogClose><span className="text-muted-foreground">Or do it later with Change on the Models page.</span></div> : null}
 				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter><DialogClose render={<Button variant={state?.done ? "default" : "outline"} />}>{state?.done ? "Done" : "Cancel"}</DialogClose></DialogFooter>
@@ -1937,11 +2812,41 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 	);
 }
 
+/** Open dialogs after the menu releases focus, so Cancel returns to More rather than a vanished menu item. */
+function ModelMenu({ name, children }: { name: string; children: (afterClose: (open: () => void) => void) => ReactNode }) {
+	const trigger = useRef<HTMLButtonElement>(null);
+	const pending = useRef<(() => void) | null>(null);
+	return (
+		<DropdownMenu onOpenChangeComplete={(open) => {
+			if (open || !pending.current) return;
+			const show = pending.current;
+			pending.current = null;
+			trigger.current?.focus({ preventScroll: true });
+			show();
+		}}>
+			<DropdownMenuTrigger ref={trigger} render={<Button variant="ghost" size="icon-sm" aria-label={`More options for ${name}`} />}><EllipsisIcon /></DropdownMenuTrigger>
+			<DropdownMenuContent align="end" className="w-auto max-w-(--available-width)">
+				<DropdownMenuGroup>{children((show) => { pending.current = show; })}</DropdownMenuGroup>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
+// Providers and local servers share three detail columns and a 112px action column.
+const MODEL_DETAILS = "grid min-w-0 flex-1 grid-cols-1 items-center gap-0.5 @lg/models:grid-cols-3 @lg/models:gap-3";
+const MODEL_ACTIONS = "flex shrink-0 items-center justify-end gap-2 @lg/models:w-28";
+
 /** One provider: whether you are signed in, whether it is hidden from pickers, and the way in (a sign-in in the browser, or an API key). */
 function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
+	const [dialog, setDialog] = useState<"key" | "logout">();
 	const name = providerName(p);
-	const baseAbout = p.signedIn ? `Signed in · ${plural(p.models, "model")}` : providerAbout(p) ?? (p.oauth ? (p.apiKey === false ? "Sign in with your account" : "Sign in with your account or paste an API key") : "Paste an API key to connect");
-	const about = p.hidden ? `${baseAbout} · Hidden from model pickers` : baseAbout;
+	const about = !p.signedIn && providerAbout(p);
+	const key = p.apiKey !== false;
+	const connect = !p.signedIn && (p.oauth || key);
+	const account = SUBSCRIPTIONS[p.id] ? "Subscription" : "Account";
+	const method = p.oauth ? (key ? `${account} or API key` : account) : key ? "API key" : "No sign-in method available.";
+	const visibility = p.hidden ? "Show" : "Hide";
+	const action = p.hidden ? "show-provider" : "hide-provider";
 	const toggleHidden = () =>
 		void store.attempt(() => api.setProviderHidden(p.id, !p.hidden)).then((r) => {
 			if (!r) return;
@@ -1949,37 +2854,38 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 			reload();
 		});
 	return (
-		<SettingsItem
-			variant="default"
-			data-provider={p.id}
-			data-hidden={p.hidden ? "true" : undefined}
-			title={<>
-					{name}
-					{p.signedIn ? <Badge>signed in</Badge> : null}
-					{p.hidden ? <Badge variant="secondary">hidden</Badge> : null}
-				</>}
-			description={about}
-			actions={<>
-				<Button variant="outline" size="sm" data-action={p.hidden ? "show-provider" : "hide-provider"} onClick={toggleHidden}>
-					{p.hidden ? "Show" : "Hide"}
-				</Button>
-				{p.signedIn ? (
-					<ConfirmButton label="Sign out" action="sign-out" title={`Sign out of ${name}?`} confirmLabel="Sign out" onConfirm={() => store.attempt(() => api.logout(p.id)).then((r) => r && reload())} />
-				) : null}
-				{!p.signedIn && p.oauth ? (
+		<div role="listitem" data-provider={p.id} data-hidden={p.hidden ? "true" : undefined} className="flex min-h-13 items-center gap-3 py-2.5 @lg/models:py-1.5">
+			<div className={MODEL_DETAILS}>
+				<div className="flex min-w-0 flex-wrap items-center gap-1.5">
+					<span className="font-medium wrap-anywhere">{name}</span>
+					{p.hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
+				</div>
+				<span className="text-[13px] text-muted-foreground tabular-nums">{p.signedIn ? plural(p.models, "model") : method}</span>
+				{p.signedIn ? <span className="flex items-center gap-1.5 text-[13px] text-add"><CheckIcon className="size-3.5 shrink-0" />Signed in</span> : null}
+			</div>
+			<div className={MODEL_ACTIONS}>
+				{connect ? (
 					<Dialog onOpenChange={(open) => open || reload()}>
-						<DialogTrigger render={<Button variant="outline" size="sm" />}>Sign in</DialogTrigger>
-						<DialogContent showCloseButton={false} className="sm:max-w-xl"><SignIn provider={p.id} type="oauth" reload={reload} /></DialogContent>
+						<DialogTrigger render={<Button variant="outline" size="sm" className="min-w-19" data-create={p.oauth ? undefined : ""} data-action={p.oauth ? undefined : "api-key"} />}>{p.oauth ? "Sign in" : "Add key"}</DialogTrigger>
+						<DialogContent className="sm:max-w-xl"><SignIn provider={p.id} type={p.oauth ? "oauth" : "api_key"} reload={reload} /></DialogContent>
 					</Dialog>
+				) : (
+					<Button variant="outline" size="sm" className="min-w-19" data-action={action} onClick={toggleHidden}>{visibility}</Button>
+				)}
+				{connect || p.signedIn ? (
+					<ModelMenu name={name}>{(afterClose) => <>
+						{about ? <DropdownMenuLabel className="max-w-60 whitespace-normal wrap-anywhere">{about}</DropdownMenuLabel> : null}
+						{key && (p.signedIn || p.oauth) ? <DropdownMenuItem data-action="api-key" onClick={() => afterClose(() => setDialog("key"))}>{p.signedIn ? "New API key" : "Add key"}</DropdownMenuItem> : null}
+						{connect ? <DropdownMenuItem data-action={action} onClick={toggleHidden}>{visibility}</DropdownMenuItem> : null}
+						{p.signedIn ? <DropdownMenuItem variant="destructive" data-action="sign-out" onClick={() => afterClose(() => setDialog("logout"))}>Sign out</DropdownMenuItem> : null}
+					</>}</ModelMenu>
 				) : null}
-				{p.apiKey !== false ? (
-					<Dialog onOpenChange={(open) => open || reload()}>
-						<DialogTrigger render={<Button variant="outline" size="sm" data-action="api-key" />}>{p.signedIn ? "New API key" : "API key"}</DialogTrigger>
-						<DialogContent showCloseButton={false} className="sm:max-w-xl"><SignIn provider={p.id} type="api_key" reload={reload} /></DialogContent>
-					</Dialog>
-				) : null}
-			</>}
-		/>
+				<Dialog open={dialog === "key"} onOpenChange={(open) => { if (!open) { setDialog(undefined); reload(); } }}>
+					<DialogContent className="sm:max-w-xl"><SignIn provider={p.id} type="api_key" reload={reload} /></DialogContent>
+				</Dialog>
+				<ConfirmDialog open={dialog === "logout"} onOpenChange={(open) => { if (!open) setDialog(undefined); }} title={`Sign out of ${name}?`} confirmLabel="Sign out" onConfirm={() => store.attempt(() => api.logout(p.id)).then((r) => r && reload())} />
+			</div>
+		</div>
 	);
 }
 
@@ -2103,7 +3009,7 @@ function NewModelServer({ existing, taken, made }: { existing: ModelServer[]; ta
 													description={desc}
 													actions={
 														alreadyConnected ? null : (
-															<Button variant="outline" size="sm" data-action={`connect-${s.id}`} disabled={busy} onClick={() => void connectFound(s)}>
+															<Button data-create="" size="sm" data-action={`connect-${s.id}`} disabled={busy} onClick={() => void connectFound(s)}>
 																{connectingId === s.id ? <Spinner data-icon="inline-start" /> : null}
 																Connect
 															</Button>
@@ -2145,16 +3051,12 @@ function NewModelServer({ existing, taken, made }: { existing: ModelServer[]; ta
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button disabled={!f.name.trim() || !f.url.trim() || busy} onClick={() => void add()}>{busy && !connectingId ? <><Pulse label="Loading" data-icon="inline-start" />Asking the server…</> : "Connect"}</Button>
+				<Button data-create="" disabled={!f.name.trim() || !f.url.trim() || busy} onClick={() => void add()}>{busy && !connectingId ? <><Pulse label="Loading" data-icon="inline-start" />Asking the server…</> : "Connect"}</Button>
 			</DialogFooter>
 		</>
 	);
 }
 
-/**
- * Settings > Models, in the order a newcomer needs it: what is missing, which model the agents use once there is
- * one, the subscriptions they may have, and a model on their own computer.
- */
 /** How many runs a model may be given at a time, as the choices of a select: pine's own limit first. */
 const RUNS = [1, 2, 3, 4, 6, 8, 12, 16];
 
@@ -2166,6 +3068,8 @@ const RUNS = [1, 2, 3, 4, 6, 8, 12, 16];
 function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { server: ModelServer; inUse: string[]; fallback?: string; hidden?: boolean; reload: () => void }) {
 	const [open, setOpen] = useState(false);
 	const [refreshing, setRefreshing] = useState(false);
+	const [removing, setRemoving] = useState(false);
+	const host = x.baseUrl.replace(/^https?:\/\//i, "").split("/")[0] || x.baseUrl;
 	const runs = x.runs ?? 8;
 	const numbers = (own?: number) => [...new Set([...RUNS, ...(own ? [own] : [])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: `${n} at a time` }));
 	const set = (v: string, model: string) => void store.attempt(() => api.limitModel(x.name, model, v === "default" ? null : Number(v))).then((r) => r && reload());
@@ -2187,49 +3091,45 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 		reload();
 	};
 	return (
-		<Collapsible open={open} onOpenChange={setOpen}>
-			<ItemGroup data-find={`model-server:${x.name}`} data-server={x.name} data-hidden={hidden ? "true" : undefined} className={cn(FLUSH_LIST, "overflow-hidden rounded-lg border")}>
-				<div className="flex flex-wrap items-center gap-3 bg-muted/50 px-4 py-3">
-					<CollapsibleTrigger
-						render={
-							<button
-								type="button"
-								data-action="toggle-server"
-								className="group flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-							/>
-						}
-					>
-						<ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-90" />
-						<span className="flex size-8 shrink-0 items-center justify-center rounded-sm border bg-muted [&_svg]:size-4">
-							<ServerIcon />
+		<Collapsible role="listitem" open={open} onOpenChange={setOpen} data-find={`model-server:${x.name}`} data-server={x.name} data-hidden={hidden ? "true" : undefined}>
+			<div className="flex min-h-13 items-center gap-3 py-1.5">
+				<CollapsibleTrigger data-action="toggle-server" data-action-row="" className={cn(MODEL_DETAILS, "group rounded-md py-1 text-left @lg/models:py-2")}>
+					<span className="flex min-w-0 items-start gap-2.5">
+						<ChevronRightIcon className="size-3.5 shrink-0 translate-y-0.75 text-muted-foreground group-data-panel-open:rotate-90" />
+						<span className="flex min-w-0 flex-wrap items-center gap-1.5">
+							<span className="font-medium wrap-anywhere">{x.name}</span>
+							{hidden ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><EyeOffIcon className="size-3.5 shrink-0" />Hidden</span> : null}
 						</span>
-						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-							<span className="flex flex-wrap items-center gap-2 text-sm font-medium leading-snug text-foreground">
-								<span>{x.name}</span>
-								<Badge variant="secondary">{plural(x.models.length, "model")}</Badge>
-								{hidden ? <Badge variant="secondary">hidden</Badge> : null}
-							</span>
-							<span className="truncate font-mono text-xs text-muted-foreground">{x.baseUrl}</span>
-							{inUse.length ? <span className="text-xs text-muted-foreground">Used by {inUse.join(", ")}.</span> : null}
-						</span>
-					</CollapsibleTrigger>
-					<div className="flex shrink-0 items-center gap-2">
-						<Button variant="outline" size="sm" data-action="refresh-server" disabled={refreshing} onClick={() => void refresh()}>
-							{refreshing ? <Spinner data-icon="inline-start" /> : <RotateCwIcon data-icon="inline-start" />}
-							Refresh
-						</Button>
-						<Button variant="outline" size="sm" data-action={hidden ? "show-provider" : "hide-provider"} onClick={toggleHidden}>
-							{hidden ? "Show" : "Hide"}
-						</Button>
-						<ConfirmButton
-							label="Remove"
-							title={`Remove the model server ${x.name}?`}
-							confirmLabel="Remove"
-							onConfirm={() => store.attempt(() => api.removeModelServer(x.name)).then((r) => r && (store.flash(`Removed ${x.name}.`), reload()))}
-						/>
-					</div>
+					</span>
+					<code className="text-[13px] wrap-anywhere text-muted-foreground" title={x.baseUrl}>{host}</code>
+					<span className="text-[13px] text-muted-foreground tabular-nums">{plural(x.models.length, "model")}</span>
+				</CollapsibleTrigger>
+				<div className={MODEL_ACTIONS}>
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Refresh ${x.name}`} data-action="refresh-server" disabled={refreshing} onClick={() => void refresh()} />}>
+							{refreshing ? <Spinner /> : <RotateCwIcon />}
+						</TooltipTrigger>
+						<TooltipContent>Refresh</TooltipContent>
+					</HoverTooltip>
+					<ModelMenu name={x.name}>{(afterClose) => <>
+						<DropdownMenuItem data-action={hidden ? "show-provider" : "hide-provider"} onClick={toggleHidden}>{hidden ? "Show" : "Hide"}</DropdownMenuItem>
+						<DropdownMenuItem variant="destructive" onClick={() => afterClose(() => setRemoving(true))}>Remove server</DropdownMenuItem>
+					</>}</ModelMenu>
+					<ConfirmDialog
+						open={removing}
+						onOpenChange={setRemoving}
+						title={`Remove the model server ${x.name}?`}
+						confirmLabel="Remove"
+						onConfirm={() => store.attempt(() => api.removeModelServer(x.name)).then((r) => r && (store.flash(`Removed ${x.name}.`), reload()))}
+					/>
 				</div>
-				<CollapsibleContent>
+			</div>
+			<CollapsibleContent>
+				<div className="flex flex-col gap-1 pb-3 pl-6 text-xs wrap-anywhere text-muted-foreground">
+					<code>{x.baseUrl}</code>
+					{inUse.length ? <span>Used by {inUse.join(", ")}.</span> : null}
+				</div>
+				<ItemGroup className={FLUSH_LIST}>
 					{x.models.length ? (
 						/* (Each model says how many agents may use it at once, pine's own limit unless it was given a number: one server can serve models that are set up differently.) */
 						x.models.map((m) => {
@@ -2240,15 +3140,19 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 									<SettingsItem
 										variant="default"
 										data-model={ref}
-										contentClassName="basis-full @lg/settings:basis-0"
+										className="pr-0 pl-6"
+										contentClassName="basis-full @lg/models:basis-0"
 										title={<>
 												<span className="font-mono wrap-anywhere">{m.id}</span>
 												{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
 											</>}
-										description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images ? "sees pictures" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
-										actionsClassName="w-full @lg/settings:w-48 @lg/settings:shrink-0"
+										description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images && m.video ? "sees pictures & video" : m.images ? "sees pictures" : m.video ? "sees video" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
+										actionsClassName="w-full @lg/models:w-48 @lg/models:shrink-0"
 										actionsProps={{ "data-setting": `model-runs:${ref}` }}
-										actions={<Choose id={`model-runs-${ref}`} items={[{ value: "default", label: `Pine default (${runs})` }, ...numbers(m.limit)]} value={m.limit ? String(m.limit) : "default"} onChange={(v) => set(v, m.id)} />}
+										actions={<>
+											<FieldLabel className="sr-only" htmlFor={`model-runs-${ref}`}>Simultaneous runs for {ref}</FieldLabel>
+											<Choose row id={`model-runs-${ref}`} items={[{ value: "default", label: `Pine default (${runs})` }, ...numbers(m.limit)]} value={m.limit ? String(m.limit) : "default"} onChange={(v) => set(v, m.id)} />
+										</>}
 									/>
 								</Fragment>
 							);
@@ -2259,8 +3163,8 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 							<div className="px-4 py-3 text-sm text-muted-foreground">This server lists no models.</div>
 						</>
 					)}
-				</CollapsibleContent>
-			</ItemGroup>
+				</ItemGroup>
+			</CollapsibleContent>
 		</Collapsible>
 	);
 }
@@ -2270,9 +3174,11 @@ function Models() {
 	const providers = useLoad(() => api.providers(), [LISTS.v]);
 	const servers = useLoad(() => api.modelServers(), [LISTS.v]);
 	const s = useModel(store);
-	const [tab, setTab] = useSettingsTab("models", "providers", ["providers", "acp", "decisions"], s.settingsFind?.tab);
+	const [tab, setTab] = useSettingsTab("models", "providers", MODEL_TABS.map((t) => t.id));
 	// A provider picked in the search of Settings is shown by the search of this page: without words it lists only a few.
 	const [query, setQuery] = useState(() => store.settingsFind?.filter ?? "");
+	const [showAll, setShowAll] = useState(false);
+	const searchField = useRef<HTMLInputElement>(null);
 	useEffect(() => {
 		if (s.settingsFind?.filter !== undefined) setQuery(s.settingsFind.filter);
 	}, [s.settingsFind?.filter]);
@@ -2289,12 +3195,12 @@ function Models() {
 	// Without a search: what you are signed in to, any provider you hid (so it stays easy to unhide), then the subscriptions people have.
 	// With one: each provider whose name, id or what people call it has the words ("gemini" finds Google).
 	const rank = (p: Provider) => (p.signedIn ? 0 : p.hidden ? 1 : SUBSCRIPTIONS[p.id] ? 2 : p.oauth ? 3 : 4);
-	const listed = (q ? hosted.filter((p) => providerWords(p).includes(q)) : hosted.filter((p) => rank(p) < 3)).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
-	const more = hosted.length - listed.length;
+	const usual = hosted.filter((p) => rank(p) < 3);
+	const listed = (q ? hosted.filter((p) => providerWords(p).includes(q)) : showAll || !usual.length ? hosted : usual).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
 	const anyModel = Boolean(fallback.data && fallback.data !== "none") && !stuck.some((a) => !a.model);
 	const fallbackWorks = anyModel && !stuck.some((a) => !a.ownModel);
 	return (
-		<Page title="Models" lead="Connect the AI models that power your agents using a subscription, an API key, a local server on your computer, or a coding agent you already pay for.">
+		<Page title="Models" navigation={{ tabs: MODEL_TABS, value: tab, onChange: setTab }}>
 			{/* With no model at all, connecting one is said once, not for every agent. */}
 			{stuck.some((a) => !a.model) ? <ModelNotice agent="" problem="" /> : null}
 			{stuck.filter((a) => a.model).map((a) => (
@@ -2308,67 +3214,51 @@ function Models() {
 				/>
 			))}
 
-			<PageTabs
-				value={tab}
-				onChange={setTab}
-				tabs={[
-					{ id: "providers", label: "Models & providers" },
-					{ id: "acp", label: "Coding agents" },
-					{ id: "decisions", label: "Decision models" },
-				]}
-			>
-				<PageTabPanel value="providers">
-					{!fallbackSeen ? (
-						<Section title="Default model" flush>
-							<SettingsItemsSkeleton count={1} />
-						</Section>
-					) : anyModel ? (
-						<Section title="Default model">
-							<Field orientation="responsive" data-setting="fallback-model">
-								<FieldContent className="min-w-0">
-									<FieldTitle><span className="font-mono">{fallback.data}</span></FieldTitle>
-									<FieldDescription>Every agent uses this model by default unless you pick a different one on the agent's page or inside a chat.</FieldDescription>
-								</FieldContent>
-								<Control>
-									<Button variant="outline" data-action="change" onClick={() => void store.chooseDefaultModel().then(reload)}>Change…</Button>
-								</Control>
-							</Field>
-						</Section>
-					) : null}
-
+			<PageTabPanel value="providers">
 					<Section
 						title="Subscriptions and API keys"
-						about="Online AI services you connect with an account sign-in or an API key."
 						data-find="providers"
 						flush
-						footer={providers.data && !q && more > 0 ? <p className="text-xs text-muted-foreground">{plural(more, "more provider")} available with an API key or account. Search above to find one.</p> : undefined}
-					>
-						<div className="border-b px-4 py-3">
-							<InputGroup>
-								<InputGroupAddon>
-									<SearchIcon />
-								</InputGroupAddon>
-								<InputGroupInput aria-label="Search providers" placeholder={`Search ${hosted.length || ""} providers: Gemini, Mistral, OpenRouter…`} value={query} onChange={(e) => setQuery(e.target.value)} />
+						actions={
+							<InputGroup className="w-58 max-w-full">
+								<InputGroupInput ref={searchField} aria-label="Search providers" placeholder="Search providers" value={query} onChange={(e) => setQuery(e.target.value)} />
+								<InputGroupAddon><SearchIcon /></InputGroupAddon>
 								{query ? (
 									<InputGroupAddon align="inline-end">
-										<InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => setQuery("")}><XIcon /></InputGroupButton>
+										<InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => { setQuery(""); searchField.current?.focus(); }}><XIcon /></InputGroupButton>
 									</InputGroupAddon>
 								) : null}
 							</InputGroup>
-						</div>
-						<Listed load={providers} list={providers.data ? listed : undefined} empty={<NoneYet icon={SearchIcon} title="No provider by that name">Try a different search word, or connect your own local server below.</NoneYet>}>
-							{(p) => <ProviderRow key={p.id} p={p} reload={reload} />}
-						</Listed>
+						}
+					>
+						{listed.length ? (
+							<ItemGroup className={cn(FLUSH_LIST, "@container/models px-3.5")}>
+								{listed.map((p, i) => (
+									<Fragment key={p.id}>
+										{i > 0 ? <ItemSeparator className="my-0" /> : null}
+										<ProviderRow p={p} reload={reload} />
+									</Fragment>
+								))}
+							</ItemGroup>
+						) : providers.error ? (
+							<div className="p-4"><Failed error={providers.error} /></div>
+						) : providers.data ? (
+							<NoneYet icon={SearchIcon} title={q ? "No provider by that name" : "No providers available."}>Try a different search word, or connect your own local server below.</NoneYet>
+						) : <SettingsItemsSkeleton />}
+						{!q && usual.length > 0 && usual.length < hosted.length ? (
+							<div className="px-3.5 pb-2">
+								<Button variant="ghost" size="sm" className="-ml-2.5" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? "Show fewer providers" : `Show all ${hosted.length} providers`}</Button>
+							</div>
+						) : null}
 					</Section>
 
 					<Section
-						title="Models on your own computer"
+						title="Local servers"
 						data-find="model-servers"
-						about="Run AI models right on your own computer with Ping, LM Studio, Ollama, or llama.cpp, then connect them here and pick how many chats each model handles at once."
-						flush={!servers.data && !servers.error}
+						flush
 						actions={
 							<Dialog actionsRef={connecting}>
-								<DialogTrigger render={<Button variant="outline" size="sm" />}><PlusIcon data-icon="inline-start" />Connect a server</DialogTrigger>
+								<DialogTrigger render={<Button data-create="" size="sm" />}><PlusIcon data-icon="inline-start" />Connect a server</DialogTrigger>
 								<DialogContent showCloseButton={false} className="sm:max-w-xl">
 									<NewModelServer
 										existing={servers.data ?? []}
@@ -2380,27 +3270,49 @@ function Models() {
 						}
 					>
 						{servers.data?.length ? (
-							<div className="flex flex-col gap-4">
-								{servers.data.map((x) => (
-									<ModelServerCard key={x.name} server={x} inUse={s.agents.filter((a) => (a.model ?? fallback.data ?? "").startsWith(`${x.name}/`)).map((a) => a.id)} fallback={fallback.data} hidden={Boolean(providers.data?.find((p) => p.id === x.name)?.hidden)} reload={reload} />
+							<ItemGroup className={cn(FLUSH_LIST, "@container/models px-3.5")}>
+								{servers.data.map((x, i) => (
+									<Fragment key={x.name}>
+										{i > 0 ? <ItemSeparator className="my-0" /> : null}
+										<ModelServerCard server={x} inUse={s.agents.filter((a) => (a.model ?? fallback.data ?? "").startsWith(`${x.name}/`)).map((a) => a.id)} fallback={fallback.data} hidden={Boolean(providers.data?.find((p) => p.id === x.name)?.hidden)} reload={reload} />
+									</Fragment>
 								))}
-							</div>
+							</ItemGroup>
 						) : servers.error ? (
-							<Failed error={servers.error} />
-						) : servers.data ? null : (
+							<div className="p-4"><Failed error={servers.error} /></div>
+						) : servers.data ? (
+							<p className="px-3.5 py-3 text-muted-foreground">No local servers connected.</p>
+						) : (
 							<SettingsItemsSkeleton count={1} />
 						)}
 					</Section>
-				</PageTabPanel>
 
-				<PageTabPanel value="acp">
-					<AcpSection />
-				</PageTabPanel>
+					{!fallbackSeen ? (
+						<Section title="Default model" flush>
+							<SettingsItemsSkeleton count={1} />
+						</Section>
+					) : fallback.error ? (
+						<Section title="Default model" flush><div className="p-4"><Failed error={fallback.error} /></div></Section>
+					) : anyModel ? (
+						<Section title="Default model" flush>
+							<div data-setting="fallback-model" className="flex min-h-15.5 items-center justify-between gap-3 px-3.5 py-2.5">
+								<div className="flex min-w-0 flex-col gap-0.5">
+									<code className="wrap-anywhere">{fallback.data}</code>
+									<span className="text-[13px] text-muted-foreground">Agents can override this model.</span>
+								</div>
+								<Button variant="outline" size="sm" data-action="change" onClick={() => void store.chooseDefaultModel().then(reload)}>Change…</Button>
+							</div>
+						</Section>
+					) : null}
+			</PageTabPanel>
 
-				<PageTabPanel value="decisions">
-					<DecisionModels servers={(servers.data ?? []).map((x) => x.name)} />
-				</PageTabPanel>
-			</PageTabs>
+			<PageTabPanel value="acp">
+				<AcpSection />
+			</PageTabPanel>
+
+			<PageTabPanel value="decisions">
+				<DecisionModels servers={(servers.data ?? []).map((x) => x.name)} />
+			</PageTabPanel>
 		</Page>
 	);
 }
@@ -2497,7 +3409,7 @@ function AcpSignInDialog({ acp }: { acp: AcpPrograms }) {
 							: `Sign in with your account in the browser. Pine keeps your sign-in saved privately for ${name} inside Pine's home folder.`}
 					</DialogDescription>
 				</DialogHeader>
-				<FieldGroup className="select-text">
+				<DialogFields className="select-text">
 					{s.step === "terminal" ? (
 						<CodeBlock size="sm">
 							<CodeBlockHeader>
@@ -2529,7 +3441,7 @@ function AcpSignInDialog({ acp }: { acp: AcpPrograms }) {
 					) : s.step !== "failed" && s.step !== "terminal" ? (
 						<div className="flex items-start gap-2 text-muted-foreground"><Pulse label="Loading" className="translate-y-1.5" /> {s.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
 					) : null}
-				</FieldGroup>
+				</DialogFields>
 				<DialogFooter>
 					{s.step === "terminal" ? <Button onClick={() => void acp.cancelSignIn().then(() => acp.refresh(s.id))}>Ask for models again</Button> : null}
 					{s.step === "failed" ? <Button variant="outline" onClick={() => void acp.signIn(s.id)}>Try again</Button> : null}
@@ -2610,7 +3522,7 @@ function AcpInstallDialog({ acp, close }: { acp: AcpPrograms; close: () => void 
 													...(a.vendor ? [`By ${a.vendor}.`] : []),
 													...(a.cannot ? [`Cannot be installed here: ${a.cannot}.`] : a.installed && a.installed !== a.version ? [`Version ${a.installed} is installed.`] : []),
 												]}
-												actions={a.cannot ? null : <Button variant="outline" size="sm" disabled={a.installed === a.version || Boolean(acp.busy)} onClick={() => setPicked(a)}>{a.installed && a.installed !== a.version ? "Update" : a.installed ? "Installed" : "Install"}</Button>}
+												actions={a.cannot ? null : <Button variant="outline" data-create={a.installed ? undefined : ""} size="sm" disabled={a.installed === a.version || Boolean(acp.busy)} onClick={() => setPicked(a)}>{a.installed && a.installed !== a.version ? "Update" : a.installed ? "Installed" : "Install"}</Button>}
 											/>
 										)) : <SettingsItemsSkeleton count={3} />}
 									</ItemGroup>
@@ -2641,30 +3553,40 @@ function AcpSection() {
 	const [installing, setInstalling] = useState(false);
 	const cannot = acp.list?.cannot;
 	return (
-		<Section
-			title="Agent Client Protocol"
-			data-find="acp"
-			about="Use a coding agent you already pay for, like Google Antigravity, Gemini CLI, Claude Code, or Codex, as the AI model behind a Pine agent."
-			flush
-			actions={acp.list && !cannot ? (
-				<Button variant="outline" size="sm" data-action="acp-available" onClick={() => (setInstalling(true), void acp.look())}><PlusIcon data-icon="inline-start" />Install a program…</Button>
-			) : null}
-		>
-			{cannot ? (
-				<div className={cn("p-4", acp.list?.installed?.length && "border-b")}>
-					<Alert data-acp-cannot="">
-						<TriangleAlertIcon />
-						<AlertTitle>These programs cannot run here</AlertTitle>
-						<AlertDescription>The reason: {cannot}.</AlertDescription>
-					</Alert>
-				</div>
-			) : null}
-			<Listed load={acp} list={acp.list?.installed} bars={1} empty={cannot ? null : <NoneYet icon={BotIcon} title="No program installed">Install a coding agent here, then sign in with your account to start using its models.</NoneYet>}>
-				{(p) => <AcpProgramRow key={p.id} p={p} acp={acp} />}
-			</Listed>
-			{installing ? <AcpInstallDialog acp={acp} close={() => setInstalling(false)} /> : null}
-			<AcpSignInDialog acp={acp} />
-		</Section>
+		<>
+			<Section
+				title="Agent Client Protocol"
+				data-find="acp"
+				about="Use a coding agent you already pay for, like Google Antigravity, Gemini CLI, Claude Code, or Codex, as the AI model behind a Pine agent."
+				flush
+				actions={acp.list && !cannot ? (
+					<Button data-create="" size="sm" data-action="acp-available" onClick={() => (setInstalling(true), void acp.look())}><PlusIcon data-icon="inline-start" />Install a program…</Button>
+				) : null}
+			>
+				{cannot ? (
+					<div className={cn("p-4", acp.list?.installed?.length && "border-b")}>
+						<Alert data-acp-cannot="">
+							<TriangleAlertIcon />
+							<AlertTitle>These programs cannot run here</AlertTitle>
+							<AlertDescription>The reason: {cannot}.</AlertDescription>
+						</Alert>
+					</div>
+				) : null}
+				<Listed load={acp} list={acp.list?.installed} bars={1} empty={cannot ? null : <NoneYet icon={BotIcon} title="No program installed">Install a coding agent here, then sign in with your account to start using its models.</NoneYet>}>
+					{(p) => <AcpProgramRow key={p.id} p={p} acp={acp} />}
+				</Listed>
+				{installing ? <AcpInstallDialog acp={acp} close={() => setInstalling(false)} /> : null}
+				<AcpSignInDialog acp={acp} />
+			</Section>
+			<Alert data-acp-about="">
+				<InfoIcon />
+				<AlertTitle>What is this for?</AlertTitle>
+				<AlertDescription className="flex flex-col gap-2">
+					<span>If your subscription or API key works under Providers, use that instead. It's simpler and direct. Some companies, especially Anthropic and Google, block consumer plans like Claude Pro/Max or Google AI Pro/Ultra from working directly in third-party apps, forcing you to go through their own coding agent CLIs.</span>
+					<span>ACP (Agent Client Protocol) is the workaround. Install their CLI here, sign in with your plan, and Pine runs it in a sandbox for model replies while handling your tools, approvals, and history.</span>
+				</AlertDescription>
+			</Alert>
+		</>
 	);
 }
 
@@ -2747,7 +3669,7 @@ function TypesafeRow({ decisions, reload }: { decisions: Decisions; reload: () =
 					/>
 				) : null}
 				<Dialog onOpenChange={(open) => open || reload()}>
-					<DialogTrigger render={<Button variant="outline" size="sm" />}>{signedIn ? "New API key" : "API key"}</DialogTrigger>
+					<DialogTrigger render={<Button variant="outline" size="sm" data-create={signedIn ? "" : undefined} />}>{signedIn ? "New API key" : "API key"}</DialogTrigger>
 					<DialogContent showCloseButton={false} className="sm:max-w-xl">
 						<ApiKeyDialog
 							title="Sign in to TypeSafe"
@@ -2788,13 +3710,13 @@ function ApiKeyDialog({ title, description, doneText, submitLabel, busyLabel, co
 				<DialogTitle>{title}</DialogTitle>
 				<DialogDescription>{description}</DialogDescription>
 			</DialogHeader>
-			<FieldGroup>
-				<Field data-invalid={refused ? true : undefined}>
+			<DialogFields>
+				<Field data-invalid={refused ? true : undefined} data-disabled={done || undefined}>
 					<FieldLabel htmlFor={`${field}-key`}>API key</FieldLabel>
 					<Input id={`${field}-key`} autoFocus className="font-mono" type="password" autoComplete="off" aria-invalid={refused ? true : undefined} value={key} disabled={done} onChange={(e) => (setKey(e.target.value), setRefused(""))} onKeyDown={(e) => e.key === "Enter" && key.trim() && !busy && void save()} />
 					<FieldDescription>{done ? doneText : refused || <>Get one at <Button variant="link" className="h-auto p-0" onClick={() => void bridge.open(where)}>{where.replace(/^https:\/\//, "")}</Button>.</>}</FieldDescription>
 				</Field>
-			</FieldGroup>
+			</DialogFields>
 			<DialogFooter>
 				<DialogClose render={<Button variant={done ? "default" : "outline"} />}>{done ? "Done" : "Cancel"}</DialogClose>
 				{done ? null : <Button disabled={!key.trim() || busy} onClick={() => void save()}>{busy ? <><Pulse label="Checking" data-icon="inline-start" />{busyLabel}</> : submitLabel}</Button>}
@@ -2827,7 +3749,7 @@ function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn:
 				<DialogTitle>Add a decision model</DialogTitle>
 				<DialogDescription>Give this decision model a name so your event rules can use it. To put it to work, go to Events &gt; New route &gt; Make a decision.</DialogDescription>
 			</DialogHeader>
-			<FieldGroup>
+			<DialogFields>
 				<Field>
 					<FieldLabel htmlFor={`${field}-where`}>Where it runs</FieldLabel>
 					<Choose id={`${field}-where`} items={whereItems} value={f.where} onChange={(where) => setF({ ...f, where })} />
@@ -2862,10 +3784,10 @@ function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn:
 					<Input id={`${field}-name`} className="font-mono" placeholder="decider" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
 					<FieldDescription>A short nickname your routes will use. Lowercase letters, numbers, dashes (-), and underscores (_) only.</FieldDescription>
 				</Field>
-			</FieldGroup>
+			</DialogFields>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" disabled={busy || !ready} onClick={() => void add()}>Add decision model</Button>
+				<Button data-action="submit" data-create="" disabled={busy || !ready} onClick={() => void add()}>Add decision model</Button>
 			</DialogFooter>
 		</>
 	);
@@ -2939,7 +3861,7 @@ function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" disabled={!f.name.trim() || !f.target.trim()} onClick={() => void add()}>Add server</Button>
+				<Button data-action="submit" data-create="" disabled={!f.name.trim() || !f.target.trim()} onClick={() => void add()}>Add server</Button>
 			</DialogFooter>
 		</>
 	);
@@ -2970,7 +3892,7 @@ function McpList({ agent }: { agent?: string }) {
 			flush
 			actions={
 				<Dialog actionsRef={adding}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="new-server" />}><PlusIcon data-icon="inline-start" />Add server</DialogTrigger>
+					<DialogTrigger render={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-server" />}><PlusIcon data-icon="inline-start" />Add server</DialogTrigger>
 					<DialogContent showCloseButton={false} className="sm:max-w-2xl"><NewMcpServer agent={agent} made={() => adding.current?.close()} /></DialogContent>
 				</Dialog>
 			}
@@ -2995,12 +3917,14 @@ function McpList({ agent }: { agent?: string }) {
 											{x.taints ? <Badge variant="secondary">brings in outside content</Badge> : null}
 											{x.allowTools?.length ? <Badge variant="secondary">allow: {x.allowTools.join(", ")}</Badge> : null}
 										</>}
-									description={<span className="font-mono">{x.target}</span>}
-									actions={<>
+									description={<span className="font-mono text-[13px]">{x.target}</span>}
+									actionsClassName={SELECT_ACTION_GRID}
+									actions={x.target.startsWith("bundled:") && !x.remote ? undefined : <>
 										{x.target.startsWith("bundled:") ? null : (
 											<Choose
 												row
 												id={`mcp-approve-${x.scope}-${x.name}`}
+												label={`Approval for ${x.name}`}
 												items={[
 													{ value: "never", label: "No approval" },
 													{ value: "tainted", label: "Ask after outside content" },
@@ -3010,8 +3934,8 @@ function McpList({ agent }: { agent?: string }) {
 												onChange={(approve) => void store.attempt(() => api.updateMcp(x.name, { approve: approve as "never" | "tainted" | "always" }, of)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
 											/>
 										)}
-										{x.remote ? <Button variant="outline" size="sm" data-action="sign-in" disabled={busy === x.name} onClick={() => void login(x.name, of)}>{busy === x.name ? <><Pulse label="Loading" data-icon="inline-start" />In your browser…</> : "Sign in"}</Button> : null}
-										{x.target.startsWith("bundled:") ? null : <RemoveButton what={`the MCP server ${x.name}`} onRemove={() => store.attempt(() => api.removeMcp(x.name, of)).then((r) => r && (store.flash(`Removed ${x.name}.`), changed()))} />}
+										{x.remote ? <Button variant="outline" size="sm" className="@min-[36rem]/page:order-first @min-[36rem]/page:w-23" data-action="sign-in" disabled={busy === x.name} onClick={() => void login(x.name, of)}>{busy === x.name ? <><Pulse label="Loading" data-icon="inline-start" />In your browser…</> : "Sign in"}</Button> : null}
+										{x.target.startsWith("bundled:") ? null : <RemoveButton className="col-start-2 @min-[36rem]/page:w-23" what={`the MCP server ${x.name}`} onRemove={() => store.attempt(() => api.removeMcp(x.name, of)).then((r) => r && (store.flash(`Removed ${x.name}.`), changed()))} />}
 									</>}
 								/>
 							);
@@ -3030,8 +3954,8 @@ function McpList({ agent }: { agent?: string }) {
 
 /** The engines of web search that take a key, as the app names and describes them. */
 const SEARCH_KEYS = [
-	{ engine: "brave", name: "Brave", with: "Agents can search Brave, which is great for news, recent pages, exact names, and hard-to-find sites. Each search counts toward your Brave plan.", without: "A search engine with its own big web index, great for news and recent pages. Add a Brave API key so agents can search with it." },
-	{ engine: "keenable", name: "Keenable", with: "Agents search Keenable with your key, with no hourly limit.", without: "A search engine built for AI agents, great with everyday questions. Works for free up to 1,000 searches an hour; add a key to remove that limit." },
+	{ engine: "brave", name: "Brave", with: "Each search counts toward your Brave plan.", without: "Add a key to search Brave’s web and news index." },
+	{ engine: "keenable", name: "Keenable", with: "Your key removes the hourly search limit.", without: "Free for 1,000 searches an hour. Add a key to remove the limit." },
 ] as const;
 
 /** Settings › Tools & Web › Web search: the engine agents search with when they name none, and keys for Brave and Keenable. */
@@ -3042,10 +3966,10 @@ function WebSearchSection() {
 	const setting = settings.data?.find((x) => x.key === "defaults.search");
 	const reload = () => (state.reload(), settings.reload());
 	return (
-		<Section title="Web search" data-find="web-search" about="Pick which search engine agents use by default, and add optional API keys for Brave or Keenable." flush>
-			<div className="border-b px-4 py-4">
-				<FieldGroup>{setting ? <SettingRow s={setting} reload={reload} /> : settings.error ? <Failed error={settings.error} /> : <FieldSkeleton />}</FieldGroup>
-			</div>
+		<Section title="Web search" data-find="web-search" flush>
+			<SettingsRows className="border-b px-3.5">
+				{setting ? <SettingRow s={setting} reload={reload} /> : settings.error ? <Failed error={settings.error} /> : <FieldSkeleton />}
+			</SettingsRows>
 			{state.data ? (
 				<ItemGroup className={FLUSH_LIST}>
 					{SEARCH_KEYS.map((k, idx) => (
@@ -3075,9 +3999,10 @@ function SearchKeyRow({ engine: k, state, reload }: { engine: (typeof SEARCH_KEY
 			title={<>
 					{k.name}
 					{set ? <Badge>key kept</Badge> : null}
-					{state.engine === k.engine ? <Badge variant="secondary">used when none is named</Badge> : null}
+					{state.engine === k.engine ? <Badge variant="secondary">default</Badge> : null}
 				</>}
 			description={set ? k.with : k.without}
+			actionsClassName={ACTION_GRID}
 			actions={<>
 				{set ? (
 					<ConfirmButton
@@ -3090,7 +4015,7 @@ function SearchKeyRow({ engine: k, state, reload }: { engine: (typeof SEARCH_KEY
 					/>
 				) : null}
 				<Dialog onOpenChange={(open) => open || reload()}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="api-key" />}>{set ? "New API key" : "API key"}</DialogTrigger>
+					<DialogTrigger render={<Button variant="outline" size="sm" className="col-start-2" data-create={set ? "" : undefined} data-action="api-key" />}>{set ? "New key" : "API key"}</DialogTrigger>
 					<DialogContent showCloseButton={false} className="sm:max-w-xl">
 						<ApiKeyDialog
 							title={`${k.name} API key`}
@@ -3117,7 +4042,7 @@ function BrowserToolsSection() {
 	// Checked each time this page opens: the browser may have been fetched in a terminal.
 	useEffect(() => void (local && store.checkBrowser()), [local]);
 	return (
-		<Section title="Browser" data-find="browser-tools" about="Choose which browser your agents use to open websites, click buttons, and fill out forms.">
+		<Section title="Browser" data-find="browser-tools">
 			<SettingsRows>
 				{browserSetting ? <SettingRow s={browserSetting} reload={settings.reload} /> : settings.loading ? <FieldSkeleton data-setting-key="defaults.browser" /> : null}
 				<OwnBrowser />
@@ -3134,7 +4059,7 @@ function BrowserToolsSection() {
 						</FieldContent>
 						{s.browser ? null : (
 							<Control>
-								<Button variant="outline" data-action="download" disabled={s.browserFetching} onClick={() => void s.fetchBrowser()}>{s.browserFetching ? <><Pulse label="Loading" data-icon="inline-start" />Downloading…</> : "Download"}</Button>
+								<Button data-create="" data-action="download" className="min-w-23" disabled={s.browserFetching} onClick={() => void s.fetchBrowser()}>{s.browserFetching ? <><Pulse label="Loading" data-icon="inline-start" />Downloading…</> : "Download"}</Button>
 							</Control>
 						)}
 					</Field>
@@ -3148,7 +4073,7 @@ function Mcp() {
 	useModel(LISTS);
 	const servers = useLoad(() => api.mcp(), [LISTS.v]);
 	return (
-		<Page title="Tools & Web" lead="Extra tool servers (MCP), web search engines, and browsers your agents can use.">
+		<Page title="Tools & Web">
 			<McpList />
 			<WebSearchSection />
 			<BrowserToolsSection />
@@ -3190,7 +4115,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 					<DialogTitle>{was ? was.name : "New skill"}</DialogTitle>
 					<DialogDescription>{managed ? "A saved checklist for a specific task. The agent always sees the “When to use it” summary and opens the full steps only when needed." : was?.fromExtension ? `This skill comes from the extension “${was.fromExtension}”. Update or remove that extension under Extensions to change it.` : was?.own ? `This skill lives in ${was.agent}'s own skill folder at ${tilde(was.dir)}, where ${was.agent} can edit it itself.` : was?.scope === "local" ? `This skill only exists in ${was.agent}'s chat “${was.session}”. Ask the agent in that chat if you want to change it.` : was?.standard ? `This skill comes from ~/.agents/skills at ${tilde(was.dir)} (read-only in Pine). Edit its files directly there, or disable standard skills under Settings › Skills.` : "This skill comes from a folder you added in pine.json. Edit the files directly in that folder."}</DialogDescription>
 				</DialogHeader>
-				<ScrollArea className="-mx-4 flex max-h-[65vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
 						<FieldGroup className="px-4 select-text">
 							<FieldGroup className={FORM_GRID}>
@@ -3221,7 +4146,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 				<DialogFooter>
 					{was?.managed ? <RemoveButton what={`the skill ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
 					<DialogClose render={<Button variant="outline" />}>{managed ? "Cancel" : "Close"}</DialogClose>
-					{managed ? <Button disabled={!edit.name.trim() || !edit.description.trim() || !edit.instructions.trim()} data-action="submit" onClick={() => void save()}>{was ? "Save changes" : "Add skill"}</Button> : null}
+					{managed ? <Button disabled={!edit.name.trim() || !edit.description.trim() || !edit.instructions.trim()} data-action="submit" data-create={was ? undefined : ""} onClick={() => void save()}>{was ? "Save changes" : "Add skill"}</Button> : null}
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
@@ -3246,7 +4171,7 @@ function SkillFolderDialog({ agent, workspace, close }: { agent: string; workspa
 					<DialogTitle>Add a skill folder</DialogTitle>
 					<DialogDescription>Pick a folder inside {agent}'s workspace where {agent} can write and update its own skills. Any subfolder containing a SKILL.md file counts as a skill.</DialogDescription>
 				</DialogHeader>
-				<FieldGroup>
+				<DialogFields>
 					<Field>
 						<FieldLabel htmlFor={`${field}-folder`}>Folder</FieldLabel>
 						<Input id={`${field}-folder`} className="font-mono" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="skills" onKeyDown={(e) => e.key === "Enter" && folder.trim() && void add()} />
@@ -3257,10 +4182,10 @@ function SkillFolderDialog({ agent, workspace, close }: { agent: string; workspa
 						<AlertTitle>{agent} changes these skills without asking you</AlertTitle>
 						<AlertDescription>Handy for notes and skills that grow over time. After {agent} reads outside content (like a web page), Pine asks for your OK before letting it edit these files in Safe and Manual modes, though not in Auto or Bypass modes. If you want a skill the agent can't change itself, use "New skill" instead.</AlertDescription>
 					</Alert>
-				</FieldGroup>
+				</DialogFields>
 				<DialogFooter>
 					<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-					<Button disabled={!folder.trim()} data-action="submit" onClick={() => void add()}>Add skill folder</Button>
+					<Button disabled={!folder.trim()} data-action="submit" data-create="" onClick={() => void add()}>Add skill folder</Button>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
@@ -3283,17 +4208,18 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 	};
 	const compactEmpty = Boolean(agent && list && !list.length && !mine.length);
 	return (
+		<>
+		{agent && adding ? <SkillFolderDialog agent={agent} workspace={workspace} close={() => setAdding(false)} /> : null}
 		<Section
 			title={agent ? "Skills" : "For all agents"}
 			data-find={agent ? "agent-skills" : undefined}
 			about={agent ? `Saved checklists that only ${agent} uses.` : "Saved checklists that every agent can use."}
 			flush
 			actions={<>
-					{agent ? <Button variant="outline" size="sm" data-action="new-skill-folder" onClick={() => setAdding(true)}><FolderIcon data-icon="inline-start" />Add skill folder</Button> : null}
-					<Button variant="outline" size="sm" data-action="new-skill" onClick={() => openThing({ kind: "skill", agent })}><PlusIcon data-icon="inline-start" />New skill</Button>
+					{agent ? <Button variant="outline" size="sm" className={SECTION_ACTION} data-action="add-skill-folder" onClick={() => setAdding(true)}><FolderIcon data-icon="inline-start" />Add skill folder</Button> : null}
+					<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-skill" onClick={() => openThing({ kind: "skill", agent })}><PlusIcon data-icon="inline-start" />New skill</Button>
 				</>}
 		>
-			{agent && adding ? <SkillFolderDialog agent={agent} workspace={workspace} close={() => setAdding(false)} /> : null}
 			{compactEmpty ? null : (
 				<>
 					{mine.length ? (
@@ -3339,6 +4265,7 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 				</>
 			)}
 		</Section>
+		</>
 	);
 }
 
@@ -3348,7 +4275,7 @@ function Skills() {
 	const skills = useLoad(() => api.skills(), [LISTS.v]);
 	const standardSetting = settings.data?.find((x) => x.key === "defaults.standardSkills");
 	return (
-		<Page title="Skills" lead="Reusable instructions and checklists your agents can follow again later. Tell an agent “make a skill of this”, or write one yourself here.">
+		<Page title="Skills">
 			<Section title="Standard skills" data-find="skills-standard" about="Shared read-only skills from ~/.agents/skills and from .agents/skills and .claude/skills inside an opened project folder.">
 				<SettingsRows>
 					{standardSetting ? <SettingRow s={standardSetting} reload={() => (settings.reload(), changed())} /> : settings.loading ? <FieldSkeleton data-setting-key="defaults.standardSkills" /> : null}
@@ -3402,8 +4329,8 @@ function InstallExtensionDialog({ agent, source, close }: { agent?: string; sour
 					<DialogTitle>Install an extension</DialogTitle>
 					<DialogDescription>Install a pi extension or package to add new tools and features. Pine copies it into Pine's folder, locks it to one version, and never auto-updates it.</DialogDescription>
 				</DialogHeader>
-				<FieldGroup className="select-text">
-					<Field>
+				<DialogFields className="select-text">
+					<Field data-disabled={busy || undefined}>
 						<FieldLabel htmlFor={`${field}-source`}>Source</FieldLabel>
 						<Input
 							id={`${field}-source`}
@@ -3441,11 +4368,11 @@ function InstallExtensionDialog({ agent, source, close }: { agent?: string; sour
 							</Alert>
 						</>
 					) : null}
-				</FieldGroup>
+				</DialogFields>
 				<DialogFooter>
 					<DialogClose render={<Button variant="outline" disabled={busy} />}>Cancel</DialogClose>
 					{found ? (
-						<Button disabled={busy} onClick={() => void install()}>{busy ? <Spinner data-icon="inline-start" /> : null}{busy ? "Installing" : "Install"}</Button>
+						<Button data-action="install" disabled={busy} onClick={() => void install()}>{busy ? <Spinner data-icon="inline-start" /> : null}{busy ? "Installing" : "Install"}</Button>
 					) : (
 						<Button disabled={busy || !edit.source.trim()} onClick={() => void look()}>{busy ? <Spinner data-icon="inline-start" /> : null}Look it up</Button>
 					)}
@@ -3538,7 +4465,7 @@ function ExtensionList({ agent }: { agent?: string }) {
 			data-find={agent ? "agent-extensions" : undefined}
 			about={agent ? `Extensions loaded only for ${agent}.` : "Extensions loaded for every agent."}
 			flush
-			actions={<Button variant="outline" size="sm" onClick={() => openThing({ kind: "extension", agent })}><PlusIcon data-icon="inline-start" />Install extension</Button>}
+			actions={<Button data-create="" size="sm" className={SECTION_ACTION} onClick={() => openThing({ kind: "extension", agent })}><PlusIcon data-icon="inline-start" />Install extension</Button>}
 		>
 			{compactEmpty ? null : (
 				<Listed load={all} list={list} bars={agent ? 1 : 3} empty={<NoneYet agent={agent} icon={BlocksIcon} title="No extensions">Click Install extension here, or ask the main agent (for example, “install the extension npm:name”).</NoneYet>}>
@@ -3581,7 +4508,7 @@ function FromPi() {
 							variant="default"
 							title={<>{x.name}{x.version ? <Badge variant="secondary">{x.version}</Badge> : null}</>}
 							description={short(x.description ?? x.source, 220)}
-							actions={<Button variant="outline" size="sm" onClick={() => openThing({ kind: "extension", source: x.source })}>Install</Button>}
+							actions={<Button data-create="" size="sm" onClick={() => openThing({ kind: "extension", source: x.source })}>Install</Button>}
 						/>
 					</Fragment>
 				))}
@@ -3594,7 +4521,7 @@ function Extensions() {
 	useModel(LISTS);
 	const all = useLoad(() => api.extensions(), [LISTS.v]);
 	return (
-		<Page title="Extensions" lead="Add-on programs (pi extensions and packages) that give your agents new tools or customize how they work. Extensions run inside Pine with your full computer permissions, outside the sandbox.">
+		<Page title="Extensions" lead="Extensions run inside Pine with your full computer permissions, outside the sandbox.">
 			<ExtensionList />
 			<AgentsOwn own={ownBy(all.data, (x) => x.agent, (x) => x.name)} find="extensions" about="Extensions loaded for just one agent. Click an agent to open its page." />
 			<FromPi />
@@ -3777,7 +4704,7 @@ function NewSource({ types, agent, defaultAgent, made }: { types: SourceType[]; 
 					)}
 				</ScrollContent>
 			</ScrollArea>
-			<DialogFooter>{plan ? <><Button variant="outline" onClick={() => setPlan(undefined)}>Back</Button><Button disabled={busy || plan.needs.some((n) => !values[n.name]?.trim())} data-action="submit" onClick={() => void add()}>Add source</Button></> : <><DialogClose render={<Button variant="outline" />}>Cancel</DialogClose><Button data-action="continue" disabled={busy || !f.name.trim() || !f.type} onClick={() => void check()}>Continue</Button></>}</DialogFooter>
+			<DialogFooter>{plan ? <><Button variant="outline" onClick={() => setPlan(undefined)}>Back</Button><Button disabled={busy || plan.needs.some((n) => !values[n.name]?.trim())} data-action="submit" data-create="" onClick={() => void add()}>Add source</Button></> : <><DialogClose render={<Button variant="outline" />}>Cancel</DialogClose><Button data-action="continue" disabled={busy || !f.name.trim() || !f.type} onClick={() => void check()}>Continue</Button></>}</DialogFooter>
 		</>
 	);
 }
@@ -3814,7 +4741,6 @@ function Sources({ agent }: { agent?: string }) {
 	return (
 		<Section
 			title="Sources"
-			tocTitle={agent ? undefined : "For all agents"}
 			data-find={agent ? "agent-sources" : "sources"}
 			about={agent ? `Connections that wake ${agent} up when something happens.` : "Watch folders, web pages, chats, emails, or devices and let your agents know when something happens."}
 			flush
@@ -3830,7 +4756,7 @@ function Sources({ agent }: { agent?: string }) {
 					</DropdownMenu>
 				) : null}
 				<Dialog actionsRef={adding}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="new-source" disabled={!types.data} />}><PlusIcon data-icon="inline-start" />New source</DialogTrigger>
+					<DialogTrigger render={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-source" disabled={!types.data} />}><PlusIcon data-icon="inline-start" />New source</DialogTrigger>
 					<DialogContent showCloseButton={false} className="sm:max-w-2xl">{types.data ? <NewSource types={types.data} agent={agent} made={() => (adding.current?.close(), changed())} /> : <DialogHeader><DialogTitle>New source</DialogTitle></DialogHeader>}</DialogContent>
 				</Dialog>
 			</>}
@@ -3857,10 +4783,12 @@ function Sources({ agent }: { agent?: string }) {
 										{x.description ? <>{x.description}<br /></> : null}
 										{x.error ? `not running: ${x.error}` : x.running ? (x.status ?? "running") : "idle, nobody is listening"} · {x.last ? `last event ${ago(x.last.ts)}, ${x.events} since pine started` : "no events since pine started"}
 									</>}
+								actionsClassName={SELECT_ACTION_GRID}
 								actions={agent && x.scope === "global" ? undefined : <>
 									<Choose
 										row
 										id={`source-trust-${x.scope}-${x.name}`}
+										label={`Trust for ${x.name}`}
 										items={[
 											{ value: "untrusted", label: "Outside content" },
 											{ value: "owner", label: "Trusted as you" },
@@ -3868,7 +4796,7 @@ function Sources({ agent }: { agent?: string }) {
 										value={x.trust === "owner" ? "owner" : "untrusted"}
 										onChange={(trust) => void store.attempt(() => api.setSourceTrust(x.name, trust as "owner" | "untrusted", x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
 									/>
-									<RemoveButton what={`the source ${x.name}`} onRemove={() => store.attempt(() => api.removeSource(x.name, x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Removed the source ${x.name}.`), changed()))} />
+									<RemoveButton className="col-start-2 @min-[36rem]/page:w-23" what={`the source ${x.name}`} onRemove={() => store.attempt(() => api.removeSource(x.name, x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Removed the source ${x.name}.`), changed()))} />
 								</>}
 							>
 								<div className="flex flex-wrap items-center gap-1">
@@ -3879,7 +4807,7 @@ function Sources({ agent }: { agent?: string }) {
 											<TooltipContent>Stop {w} listening</TooltipContent>
 										</HoverTooltip>
 									))}
-									{agent && who.length ? null : <Button variant="outline" size="sm" onClick={() => void subscribe(x.name)}><PlusIcon data-icon="inline-start" />{agent ? "Listen" : "Add listener"}</Button>}
+									{agent && who.length ? null : <Button data-create="" size="sm" onClick={() => void subscribe(x.name)}><PlusIcon data-icon="inline-start" />{agent ? "Listen" : "Add listener"}</Button>}
 								</div>
 							</SettingsItem>
 						);
@@ -4010,7 +4938,7 @@ export function ScheduleForm({ schedule: was, agent, defaultAgent, made }: { sch
 			<DialogFooter>
 				{was ? <RemoveButton what={`the schedule ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button disabled={busy || !f.name.trim() || (f.kind !== "start" && !f.when.trim()) || !f.task.trim()} data-action="submit" onClick={() => void save()}>{was ? "Save changes" : "Add schedule"}</Button>
+				<Button disabled={busy || !f.name.trim() || (f.kind !== "start" && !f.when.trim()) || !f.task.trim()} data-action="submit" data-create={was ? undefined : ""} onClick={() => void save()}>{was ? "Save changes" : "Add schedule"}</Button>
 			</DialogFooter>
 		</>
 	);
@@ -4028,11 +4956,10 @@ export function Schedules({ agent }: { agent?: string }) {
 	return (
 		<Section
 			title="Schedules"
-			tocTitle={agent ? undefined : "For all agents"}
 			data-find={agent ? "agent-schedules" : "schedules"}
 			about={agent ? `Tasks ${agent} runs automatically on a timer or when Pine starts.` : "Scheduled tasks sent to every agent at once. Schedules for a single agent live on that agent's page."}
 			flush
-			actions={<Button variant="outline" size="sm" data-action="new-schedule" onClick={() => openThing({ kind: "schedule", agent })}><PlusIcon data-icon="inline-start" />New schedule</Button>}
+			actions={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-schedule" onClick={() => openThing({ kind: "schedule", agent })}><PlusIcon data-icon="inline-start" />New schedule</Button>}
 		>
 			{compactEmpty ? null : (
 				<Listed load={list} list={mine} bars={agent ? 1 : 3} empty={<NoneYet agent={agent} icon={ClockIcon} title="No schedules for all agents">Most schedules belong to one agent. You'll find those on that agent's page.</NoneYet>}>
@@ -4046,7 +4973,7 @@ export function Schedules({ agent }: { agent?: string }) {
 							title={<>
 									{x.name}
 									<OnlyIn session={x.session} />
-									{x.next ? <Badge variant="secondary">next {new Date(x.next).toLocaleString("sv-SE").slice(0, 16)}</Badge> : null}
+									{x.paused ? <Badge variant="outline">paused</Badge> : x.next ? <Badge variant="secondary">next {new Date(x.next).toLocaleString("sv-SE").slice(0, 16)}</Badge> : null}
 								</>}
 							description={[
 								<><span className="font-medium text-foreground">When</span> {x.when}</>,
@@ -4297,7 +5224,7 @@ export function RouteForm({ route: was, agent, defaultAgent, made, does: first =
 			<DialogFooter>
 				{was ? <RemoveButton what={`the route ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" disabled={busy || !ready} onClick={() => void add()}>{was ? "Save changes" : "Add route"}</Button>
+				<Button data-action="submit" data-create={was ? undefined : ""} disabled={busy || !ready} onClick={() => void add()}>{was ? "Save changes" : "Add route"}</Button>
 			</DialogFooter>
 		</>
 	);
@@ -4348,11 +5275,10 @@ export function Routes({ agent }: { agent?: string }) {
 	return (
 		<Section
 			title="Routes"
-			tocTitle={agent ? undefined : "For all agents"}
 			data-find={agent ? "agent-routes" : "routes"}
 			about={agent ? `Automatic rules that react to events for ${agent}.` : "Automatic rules that react to events right away, often without even waking an agent. Most setups don't need any."}
 			flush
-			actions={<Button variant="outline" size="sm" data-action="new-route" onClick={() => openThing({ kind: "route", agent })}><PlusIcon data-icon="inline-start" />New route</Button>}
+			actions={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-route" onClick={() => openThing({ kind: "route", agent })}><PlusIcon data-icon="inline-start" />New route</Button>}
 		>
 			{compactEmpty ? null : (
 				<Listed load={list} list={mine} bars={agent ? 1 : 3} empty={<NoneYet agent={agent} icon={GitBranchIcon} title="No routes">You don't need any routes to get started. Sources and schedules work fine on their own.</NoneYet>}>
@@ -4442,7 +5368,7 @@ function EventsPage() {
 		})
 		.filter(([, what]) => what);
 	return (
-		<Page title="Events" lead="Connections, timers, and automatic rules that let your agents react on their own." actions={<Button variant="outline" onClick={() => void store.openEvents()}><AudioLinesIcon data-icon="inline-start" />Event log</Button>}>
+		<Page title="Events" actions={<Button variant="outline" onClick={() => void store.openEvents()}><AudioLinesIcon data-icon="inline-start" />Event log</Button>}>
 			<PageTabs
 				value={tab}
 				onChange={setTab}
@@ -4476,23 +5402,24 @@ function EventsPage() {
 function SharedInstructions() {
 	const files = useLoad(() => api.shared());
 	const [name, setName] = useState("AGENTS.md");
-	const [texts, setTexts] = useState<Record<string, string>>({});
-	const [busy, setBusy] = useState(false);
+	const [texts, setTexts, saved, refreshing] = usePendingEdits<string>(files.data);
+	const [writing, setWriting] = useState(false);
+	const busy = writing || refreshing;
 	const changed = (files.data ?? []).filter((f) => texts[f.name] !== undefined && texts[f.name] !== f.text);
 	const save = async () => {
-		if (!changed.length) return;
-		setBusy(true);
+		if (busy || !changed.length) return;
+		setWriting(true);
 		for (const f of changed) {
 			const done = await store.attempt(() => api.setShared(f.name, texts[f.name]));
-			if (!done) return setBusy(false);
+			if (!done) return setWriting(false);
 		}
-		setBusy(false);
+		setWriting(false);
 		store.flash(`Saved ${changed.map((f) => f.name).join(", ")}. All agents read the change from their next message on.`, "good");
-		setTexts({});
+		saved();
 		files.reload();
 	};
 	return (
-		<Section data-find="shared-instructions" title="Instructions for all agents" about="Shared files (AGENTS.md, TOOLS.md, and USER.md) that every agent reads so they all know your preferences and setup.">
+		<Section data-find="shared-instructions" contentClassName="flex flex-col gap-6" title="Instructions for all agents" about="Shared files (AGENTS.md, TOOLS.md, and USER.md) that every agent reads so they all know your preferences and setup.">
 			{files.data ? (
 				<FileTabs files={files.data.map((f) => ({ key: f.name, label: f.name, about: f.about }))} value={name} onChange={setName}>
 					{(key) => (
@@ -4504,7 +5431,7 @@ function SharedInstructions() {
 			) : files.error ? (
 				<Failed error={files.error} />
 			) : (
-				<FilesSkeleton />
+				<FilesSkeleton shared />
 			)}
 			{changed.length ? <UnsavedBar busy={busy} discard={() => setTexts({})} save={() => void save()}>Unsaved changes in {changed.map((f) => f.name).join(", ")}</UnsavedBar> : null}
 		</Section>
@@ -4531,31 +5458,32 @@ function WindowBackdropField() {
 	if (!s.windowAppearance || !options.length) return null;
 	const { material } = s.appearance;
 	const label = s.platform === "darwin" ? "Window blur" : "Window backdrop";
-	const about =
-		s.platform === "darwin"
-			? "Frosted blur behind translucent window surfaces."
-			: s.platform === "win32"
-				? "Windows 11 backdrop behind translucent window surfaces (Mica tints from wallpaper; Acrylic blurs windows behind)."
-				: "Alpha-capable window for compositors that blur behind windows (Hyprland, KWin, picom).";
+	const about = s.platform === "win32"
+		? "On Windows 11, Mica uses colors from your wallpaper. Acrylic blurs the windows behind Pine."
+		: s.platform === "linux" ? "Your compositor controls the blur behind transparent windows." : undefined;
 	const items = options.map((m) => ({ value: m.value, label: m.label }));
 	return (
 		<Field orientation="responsive" data-find="window-backdrop">
 			<FieldContent className="min-w-0">
-				<FieldLabel htmlFor={id}>{label}</FieldLabel>
-				<FieldDescription>{about}</FieldDescription>
+				<div className="flex items-center gap-1.5">
+					<FieldLabel htmlFor={id}>{label}</FieldLabel>
+					{about ? <AboutPopover label={label} text={about} /> : null}
+				</div>
 				{s.appearanceNeedsReopen ? <FieldDescription>Reopen the window to apply transparency.</FieldDescription> : null}
 			</FieldContent>
 			<Control>
 				<Select items={items} value={material} onValueChange={(v) => v && v !== material && void s.setAppearance({ material: v as WindowMaterial })}>
-					<SelectTrigger id={id} className={CONTROL}>
+					<SelectTrigger size="sm" id={id} className={PICKER}>
 						<SelectValue />
 					</SelectTrigger>
-					<SelectContent alignItemWithTrigger={false} align="end" className="min-w-60">
-						{options.map((m) => (
-							<SelectItem key={m.value} value={m.value} data-value={m.value}>
-								{m.label}
-							</SelectItem>
-						))}
+					<SelectContent alignItemWithTrigger={false} align="end" className={LIST}>
+						<SelectGroup>
+							{options.map((m) => (
+								<SelectItem key={m.value} value={m.value} data-value={m.value}>
+									{m.label}
+								</SelectItem>
+							))}
+						</SelectGroup>
 					</SelectContent>
 				</Select>
 			</Control>
@@ -4575,7 +5503,7 @@ function WindowOpacityField() {
 		<Field orientation="responsive" data-find="window-opacity" data-disabled={opaque || undefined}>
 			<FieldContent className="min-w-0">
 				<FieldLabel htmlFor={id}>Background opacity</FieldLabel>
-				<FieldDescription>{opaque ? "Turn on a window backdrop above to adjust panel and terminal opacity." : "How opaque panels and the terminal are over the window backdrop. Text and dialogs stay solid."}</FieldDescription>
+				{opaque ? <FieldDescription>{s.platform === "darwin" ? "Turn on window blur to adjust opacity." : "Choose a window backdrop to adjust opacity."}</FieldDescription> : null}
 			</FieldContent>
 			<Control>
 				<div className={cn("flex items-center gap-3", CONTROL)}>
@@ -4590,7 +5518,7 @@ function WindowOpacityField() {
 						onValueChange={(v) => s.previewAppearance({ opacity: toOpacity(v) })}
 						onValueCommitted={(v) => void s.setAppearance({ opacity: toOpacity(v) })}
 					/>
-					<span className="w-10 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{pct}%</span>
+					<output htmlFor={id} className="w-10 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{pct}%</output>
 				</div>
 			</Control>
 		</Field>
@@ -4612,17 +5540,17 @@ export function ThemePicker() {
 	return (
 		<>
 			<Field orientation="responsive" data-setting="theme">
-				<FieldContent className="min-w-0">
+				<FieldContent className="min-w-0 flex-row items-center gap-1.5">
 					<FieldLabel htmlFor={id}>Theme</FieldLabel>
-					<FieldDescription className="wrap-anywhere">Want to add a custom VS Code color theme? Drop its .json file into {folder}. Your pick is saved in Pine, so every app connected to this Pine uses the same theme.</FieldDescription>
+					<AboutPopover label="Theme" text={`All apps connected to this Pine use the same theme. To add a VS Code theme, put its JSON file in ${folder}.`} />
 				</FieldContent>
 				<Control>
 					{s.themesRead ? <Select items={items} value={s.theme} onValueChange={(v) => v && v !== s.theme && void s.setTheme(v)} disabled={!usable.length}>
-						<SelectTrigger id={id} className={CONTROL}>
-							<SelectValue />
+						<SelectTrigger size="sm" id={id} className={PICKER}>
+							<SelectValue className="min-w-0">{(v) => <span className="truncate">{items.find((t) => t.value === v)?.label ?? v}</span>}</SelectValue>
 						</SelectTrigger>
 						{/* Below the trigger, not over it: a long list next to the window's edge stays on screen. */}
-						<SelectContent alignItemWithTrigger={false} align="end" className="min-w-60">
+						<SelectContent alignItemWithTrigger={false} align="end" className={LIST}>
 							{(["dark", "light"] as const).map((kind, i) => {
 								const of = usable.filter((t) => t.kind === kind);
 								return of.length ? (
@@ -4633,7 +5561,7 @@ export function ThemePicker() {
 											{of.map((t) => (
 												<SelectItem key={t.id} value={t.id} data-value={t.id}>
 													<Swatch colors={t.colors} />
-													{t.name}
+													<Wrapped>{t.name}</Wrapped>
 												</SelectItem>
 											))}
 										</SelectGroup>
@@ -4704,7 +5632,7 @@ export function Breakable({ host }: { host: string }) {
  * The machines whose pine the app can use, their state, and a field to add one: Settings >
  * Environments, and the Gate under a bridge with no local machine, where it is the only way to a pine.
  */
-export function MachineList() {
+export function MachineList({ gate = false, section = false }: { gate?: boolean; section?: boolean }) {
 	const s = useModel(store);
 	const [host, setHost] = useState("");
 	const [error, setError] = useState<string>();
@@ -4713,7 +5641,8 @@ export function MachineList() {
 	const [forgetting, setForgetting] = useState<{ host: string; count: number }>();
 	const field = useId();
 	const state = s.service;
-	const key = s.keyToTrust;
+	// Gate already shows the error, fingerprint and recovery actions above this list.
+	const key = gate ? undefined : s.keyToTrust;
 	const here = `This ${computerWord(s.platform)}`;
 	// How to pair, or the user@host machines over SSH: never both at once (`machinesView`).
 	const shown = s.machinesShown;
@@ -4721,6 +5650,7 @@ export function MachineList() {
 	const [distros, setDistros] = useState<string[]>([]);
 	const [installed, setInstalled] = useState<{ distro: string; sandbox: string }>();
 	const [installing, setInstalling] = useState<string>();
+	const [pairingPeer, setPairingPeer] = useState<string>();
 	useEffect(() => {
 		// (A bridge without WSL, or a stand-in, may answer with anything: only a list of names counts.)
 		if (s.local) {
@@ -4771,6 +5701,23 @@ export function MachineList() {
 		if (count > 0) return void setForgetting({ host: h, count });
 		return s.forgetMachine(h);
 	};
+	const isSshHost = (h: string | undefined): h is string => Boolean(h && !isLocalHome(h) && !isPaired(h) && !h.startsWith("wsl:"));
+	const pairedPeerFor = (h: string | undefined) => (isSshHost(h) ? s.peersStatus?.peers.find((p) => p.transport === "ssh" && p.sshHost === h) : undefined);
+	const pairSshAsPeer = async (h: string) => {
+		setError(undefined);
+		setPairingPeer(h);
+		try {
+			const existing = (s.peersStatus?.peers ?? []).map((p) => p.name);
+			const alias = peerAliasFromHost(h, s.nameOf(h), existing);
+			const res = await api.peersAdd({ name: alias, sshHost: h, trust: "owner", agents: ["*"] });
+			await s.refreshPeers();
+			toast.add({ title: `Paired ${res.peer.name} as peer`, description: "Its agents are now available in your sidebar." });
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setPairingPeer(undefined);
+		}
+	};
 	/** How the pine of a row is, when it is the one the app uses; nothing is asked of the others. */
 	const status = (h?: string) => {
 		if (state.host !== h) return null;
@@ -4790,44 +5737,55 @@ export function MachineList() {
 		) : (
 			<>Pine running on <Breakable host={h} /> over SSH.</>
 		);
-	const row = (h: string | undefined) => (
-		<SettingsItem
-			key={h ?? ""}
-			data-environment={h ?? "local"}
-			media={isLocalHome(h) ? <FolderIcon /> : h?.startsWith("wsl:") ? <TerminalSquareIcon /> : h && !isPaired(h) ? <ServerIcon /> : <LaptopIcon />}
-			mediaVariant="icon"
-			// The text asks for 20rem before it shares its line: where the buttons would leave it less (a phone, the Gate, the four of a machine in error), the Item wraps them onto a line of their own.
-			contentClassName="grow basis-80"
-			// A long host (a Tailscale Funnel name and its port) wraps where it breaks naturally, and the badge goes onto the next line: neither spills out of the row. `flex` again after `line-clamp-none`, which sets `display: block`.
-			titleClassName="name line-clamp-none flex w-full min-w-0 flex-wrap"
-			title={<>
+	const row = (h: string | undefined) => {
+		const pairedPeer = pairedPeerFor(h);
+		const canPairAsPeer = s.local && !gate && isSshHost(h) && !pairedPeer;
+		return (
+			<SettingsItem
+				key={h ?? ""}
+				variant={section ? "default" : "outline"}
+				data-environment={h ?? "local"}
+				media={isLocalHome(h) ? <FolderIcon /> : h?.startsWith("wsl:") ? <TerminalSquareIcon /> : h && !isPaired(h) ? <ServerIcon /> : <LaptopIcon />}
+				mediaVariant="icon"
+				// The text asks for 20rem before it shares its line: where the buttons would leave it less (a phone, the Gate, the four of a machine in error), the Item wraps them onto a line of their own.
+				contentClassName="basis-[min(20rem,85%)]"
+				// A long host (a Tailscale Funnel name and its port) wraps where it breaks naturally, and the badge goes onto the next line: neither spills out of the row. `flex` again after `line-clamp-none`, which sets `display: block`.
+				titleClassName="name line-clamp-none flex w-full min-w-0 flex-wrap"
+				title={<>
 					{/* A machine with a name (a local home, a paired computer, one the owner renamed) is shown by it; user@host without one as written, in mono. */}
 					<span className={cn("min-w-0 wrap-anywhere", h && !isLocalHome(h) && !isPaired(h) && !h.startsWith("wsl:") && !s.prefs.names?.[h] && "font-mono")}>{h?.startsWith("wsl:") ? `${h.slice(4)} (WSL)` : h ? isLocalHome(h) || isPaired(h) || s.prefs.names?.[h] ? s.nameOf(h) : <Breakable host={h} /> : here}</span>
 					{status(h)}
+					{pairedPeer ? <Badge variant="secondary" data-slot="paired-peer">peer: {pairedPeer.name}</Badge> : null}
 					{h && isLocalHome(h) && state.host !== h && s.isLocalDaemonRunning(h) ? <Badge data-slot="local-running">running</Badge> : null}
 					{h && s.otherWindowsOn(h) > 0 ? <Badge variant="secondary" data-slot="in-another-window">in another window</Badge> : null}
 				</>}
-			description={state.host === h && state.status === "error" ? state.message : h?.startsWith("wsl:") ? `Pine inside ${h.slice(4)} (a Windows Subsystem for Linux environment on this PC), which gives agents a full sandbox.` : h ? about(h) : "Pine running right on this computer, either one you already started or one this app starts for you."}
-			actions={<>
-				{key && key.host === h ? <Button size="sm" data-slot="trust-host-key" onClick={() => void s.trustHostKey(key)}>Trust this key</Button> : null}
-				{h?.startsWith("wsl:") && state.host === h && state.status === "error" && /is not installed in/.test(state.message ?? "") && bridge.wslInstall ? (
-					<Button size="sm" data-slot="wsl-install" disabled={installing === h.slice(4)} onClick={() => void install(h.slice(4))}>
-						{installing === h.slice(4) ? <Pulse label="Installing" data-icon="inline-start" /> : null}Install pine
-					</Button>
-				) : null}
-				{state.host === h && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
-				{state.host === h ? null : <Button variant="outline" size="sm" onClick={() => void s.useMachine(h)}>Use</Button>}
-				{s.canOpenWindow ? <Button variant="outline" size="sm" data-slot="open-in-new-window" onClick={() => void s.openMachineWindow(h)}>Open in new window</Button> : null}
-				{state.host === h && s.canDisconnect ? <Button variant="outline" size="sm" data-slot="disconnect" onClick={() => void s.disconnect()}>Disconnect</Button> : null}
-				{h && s.canRename ? <Button variant="outline" size="sm" data-slot="rename-machine" onClick={() => void s.renameMachine(h)}>Rename</Button> : null}
-				{/* With no local machine to fall back on, the one in use may go when it is not reached (its host key changed, say). */}
-				{h && (state.host !== h || (!s.local && state.status === "error")) ? <Button variant="ghost" size="sm" data-action="forget" onClick={() => void forget(h)}>Forget</Button> : null}
-			</>}
-		>
+				description={!gate && state.host === h && state.status === "error" ? state.message : h?.startsWith("wsl:") ? `Pine inside ${h.slice(4)} (a Windows Subsystem for Linux environment on this PC), which gives agents a full sandbox.` : h ? about(h) : "Pine running right on this computer, either one you already started or one this app starts for you."}
+				actions={<>
+					{key && key.host === h ? <Button size="sm" data-slot="trust-host-key" onClick={() => void s.trustHostKey(key)}>Trust this key</Button> : null}
+					{h?.startsWith("wsl:") && state.host === h && state.status === "error" && /is not installed in/.test(state.message ?? "") && bridge.wslInstall ? (
+						<Button data-create="" size="sm" data-slot="wsl-install" disabled={installing === h.slice(4)} onClick={() => void install(h.slice(4))}>
+							{installing === h.slice(4) ? <Pulse label="Installing" data-icon="inline-start" /> : null}Install pine
+						</Button>
+					) : null}
+					{!gate && state.host === h && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
+					{canPairAsPeer ? (
+						<Button variant="outline" size="sm" data-slot="pair-as-peer" disabled={pairingPeer === h} onClick={() => void pairSshAsPeer(h)}>
+							{pairingPeer === h ? <Pulse label="Pairing" data-icon="inline-start" /> : null}Pair as peer
+						</Button>
+					) : null}
+					{state.host === h ? null : <Button variant="outline" size="sm" onClick={() => void s.useMachine(h)}>Use</Button>}
+					{s.canOpenWindow ? <Button variant="outline" size="sm" data-slot="open-in-new-window" onClick={() => void s.openMachineWindow(h)}>Open in new window</Button> : null}
+					{state.host === h && s.canDisconnect ? <Button variant="outline" size="sm" data-slot="disconnect" onClick={() => void s.disconnect()}>Disconnect</Button> : null}
+					{h && s.canRename ? <Button variant="outline" size="sm" data-slot="rename-machine" onClick={() => void s.renameMachine(h)}>Rename</Button> : null}
+					{/* With no local machine to fall back on, the one in use may go when it is not reached (its host key changed, say). */}
+					{h && (state.host !== h || (!s.local && state.status === "error")) ? <Button variant="ghost" size="sm" data-action="forget" onClick={() => void forget(h)}>Forget</Button> : null}
+				</>}
+			>
 				{h && reachedThrough(h, s.serviceHost) ? <ItemDescription className="line-clamp-none wrap-anywhere" data-slot="reached-through">{reachedThrough(h, s.serviceHost)}</ItemDescription> : null}
 				{key && key.host === h ? <ItemDescription className="line-clamp-none break-all select-text" data-slot="host-key-fingerprint"><code className="text-xs">{key.fingerprint}</code></ItemDescription> : null}
-		</SettingsItem>
-	);
+			</SettingsItem>
+		);
+	};
 	// Each part is a block of the column it is drawn in, a FieldGroup (Settings > Environments, the Gate): one gap
 	// between any two, which that FieldGroup says. A part with nothing to show is not drawn, so it takes no gap.
 	const rows = [...(s.local ? [undefined] : []), ...s.prefs.hosts];
@@ -4835,7 +5793,27 @@ export function MachineList() {
 	const wsl = distros.filter((d) => !s.prefs.hosts.includes(`wsl:${d}`));
 	return (
 		<>
-			{rows.length ? <div data-toc-title={shown.view === "pair" ? "Paired computers" : "Machines"} className="scroll-mt-6"><ItemGroup>{rows.map(row)}</ItemGroup></div> : null}
+			{rows.length ? (
+				section ? (
+					<Section
+						title="Switch machine"
+						about="Switch this app to manage another computer's Pine directly over SSH or WSL, or pair an SSH machine as a peer to use its agents from here."
+						data-find="pair-machines"
+						flush
+					>
+						<ItemGroup className={FLUSH_LIST}>
+							{rows.map((h, idx) => (
+								<Fragment key={h ?? ""}>
+									{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+									{row(h)}
+								</Fragment>
+							))}
+						</ItemGroup>
+					</Section>
+				) : (
+					<ItemGroup>{rows.map(row)}</ItemGroup>
+				)
+			) : null}
 			{runningLocal.length ? (
 				<FieldSet data-slot="local-daemons">
 					<FieldLegend>Running on this {computerWord(s.platform)}</FieldLegend>
@@ -4847,7 +5825,7 @@ export function MachineList() {
 								data-environment={d.host}
 								media={<FolderIcon />}
 								mediaVariant="icon"
-								contentClassName="grow basis-80"
+								contentClassName="basis-[min(20rem,85%)]"
 								titleClassName="name line-clamp-none flex w-full min-w-0 flex-wrap"
 								title={
 									<>
@@ -4856,10 +5834,10 @@ export function MachineList() {
 										{s.otherWindowsOn(d.host) > 0 ? <Badge variant="secondary" data-slot="in-another-window">in another window</Badge> : null}
 									</>
 								}
-								description={state.host === d.host && state.status === "error" ? state.message : <span className="font-mono wrap-anywhere">{tilde(d.home)}</span>}
+								description={!gate && state.host === d.host && state.status === "error" ? state.message : <span className="font-mono wrap-anywhere">{tilde(d.home)}</span>}
 								actions={
 									<>
-										{state.host === d.host && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
+										{!gate && state.host === d.host && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
 										{state.host === d.host ? null : <Button variant="outline" size="sm" onClick={() => void s.useMachine(d.host)}>Use</Button>}
 										{s.canOpenWindow ? <Button variant="outline" size="sm" data-slot="open-in-new-window" onClick={() => void s.openMachineWindow(d.host)}>Open in new window</Button> : null}
 										<Button variant="outline" size="sm" data-action="save-local" onClick={() => void addLocalHome(d.home)}><PlusIcon data-icon="inline-start" />Save</Button>
@@ -4888,7 +5866,7 @@ export function MachineList() {
 							<Item key={d} variant="outline" data-environment={`wsl:${d}`}>
 								<ItemMedia variant="icon"><TerminalSquareIcon /></ItemMedia>
 								<ItemContent><ItemTitle>{d}</ItemTitle></ItemContent>
-								<ItemActions><Button variant="outline" size="sm" onClick={() => void addWsl(d)}><PlusIcon data-icon="inline-start" />Add</Button></ItemActions>
+								<ItemActions><Button data-create="" size="sm" onClick={() => void addWsl(d)}><PlusIcon data-icon="inline-start" />Add</Button></ItemActions>
 							</Item>
 						))}
 					</ItemGroup>
@@ -4907,7 +5885,7 @@ export function MachineList() {
 					Pair another computer
 				</Button>
 			) : null}
-			{shown.view === "ssh" ? <FieldSeparator /> : null}
+			{shown.view === "ssh" && !section ? <FieldSeparator /> : null}
 			{shown.view === "ssh" ? (
 				// Where a relay is in play (the web client), it is said under the section's title, plainly, so that nobody forgets it.
 				<Section title="Add a machine" about={s.serviceHost ? <span data-slot="relay-line">{relayLine(s.serviceHost)}</span> : undefined} data-find="add-machine">
@@ -4917,7 +5895,7 @@ export function MachineList() {
 							<InputGroup>
 								<InputGroupInput id={`${field}-host`} data-field="host" className="font-mono" placeholder="you@server" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-invalid={refused ? true : undefined} value={host} onChange={(e) => (setHost(e.target.value), setRefused(undefined))} onKeyDown={(e) => e.key === "Enter" && host.trim() && void add()} />
 								<InputGroupAddon align="inline-end">
-									<InputGroupButton data-action="add" disabled={!host.trim()} onClick={() => void add()}><PlusIcon data-icon="inline-start" />Add</InputGroupButton>
+									<InputGroupButton data-create="" data-action="add" disabled={!host.trim()} onClick={() => void add()}><PlusIcon data-icon="inline-start" />Add</InputGroupButton>
 								</InputGroupAddon>
 							</InputGroup>
 							<FieldDescription>{s.local ? "Type the same address you'd use with ssh, like host, user@host, or a nickname from ~/.ssh/config. Pine connects once you pick it." : "Type the same address you'd use with ssh, like user@host or user@host:port. Pine connects once you pick it."}</FieldDescription>
@@ -4982,11 +5960,11 @@ function PairHowTo() {
 				// The button and what it does, as one stock Field: the button as wide as the column, its line under it.
 				<Field data-slot="open-app">
 					<Button data-slot="open-pine-here" onClick={() => void store.attempt(() => bridge.openApp!())}><ExternalLinkIcon data-icon="inline-start" />Open Pine on this computer</Button>
-					<FieldDescription>If the Pine app is open on this computer with Browser access turned on, this starts pairing and sends the link straight to your browser.</FieldDescription>
+					<FieldDescription>If the Pine app is open on this computer with Phones &amp; browsers turned on in Settings &gt; Pair &gt; Advanced, this starts pairing and sends the link straight to your browser.</FieldDescription>
 					{/* A preview of the web client: the app pairs here only with Test services on, which the page cannot know. */}
 					{isTestServiceHost(s.serviceHost) ? (
 						<FieldDescription data-slot="open-app-preview">
-							Turn on Test services in Pine's Browser access settings first.
+							Turn on Test services in Pine's Settings &gt; Pair &gt; Advanced first.
 						</FieldDescription>
 					) : null}
 				</Field>
@@ -5008,22 +5986,21 @@ function PairHowTo() {
 					</FieldGroup>
 				</CardContent>
 				<CardFooter>
-					<Button variant="outline" size="sm" data-slot="get-the-app" onClick={() => void store.attempt(() => bridge.open(APP_DOWNLOAD))}><ExternalLinkIcon data-icon="inline-start" />Get the Pine app</Button>
+					<Button data-create="" size="sm" data-slot="get-the-app" onClick={() => void store.attempt(() => bridge.open(APP_DOWNLOAD))}><ExternalLinkIcon data-icon="inline-start" />Get the Pine app</Button>
 				</CardFooter>
 			</Card>
 		</>
 	);
 }
 
-function Environments() {
+function Pair() {
 	const s = useModel(store);
-	const pairing = s.machinesShown.view === "pair";
 	const needs = s.local
 		? [
 				<>The other computer needs Pine installed and set up with <span className="font-mono">pine init</span>.</>,
 				<>SSH must let you sign in without typing a password, using an SSH key in ssh-agent or Tailscale SSH. Connect once from a terminal (<span className="font-mono">ssh</span> and the computer's name) first so your computer trusts it.</>,
 				<>Pine on that computer stays private and never opens a public port. This app connects over SSH and forwards a private local link to it.</>,
-				<>Switching environments leaves both running, so active agents keep working. Any remote Pine started by this app stops when you quit the app.</>,
+				<>Switching machines leaves both running, so active agents keep working. Any remote Pine started by this app stops when you quit the app.</>,
 				<>When using a remote computer, project folders point to files on that computer. The built-in terminal and Run buttons are turned off since they only run on this computer.</>,
 			]
 		: [
@@ -5032,37 +6009,27 @@ function Environments() {
 				<>The first time you connect, Pine shows the computer's fingerprint (a unique ID). Check that it matches the computer, then tap Trust.</>,
 			];
 	return (
-		<Page title="Environments" back={s.machinesShown.back ? { label: "Back to pairing", onClick: () => s.showMachines("pair") } : undefined} lead={s.local ? "Choose which computer runs Pine: this one, or another machine over SSH. You can switch anytime at the bottom of the sidebar." : pairing ? `This ${s.device} connects to Pine running on a paired computer. Switch between paired computers at the bottom of the sidebar.` : "Connect this app to Pine running on another computer over SSH. Switch between machines at the bottom of the sidebar."}>
-			<MachineList />
-			{/* In the pairing view, the list's how-to is all there is to say. */}
-			{!pairing ? (
-				<Disclosure
-					title="Machine requirements"
-					about="What needs to be set up on a remote computer before you connect over SSH."
-					data-find="machine-needs"
-					openWhen={matchesFind(s.settingsFind?.find, ["machine-needs"])}
-				>
-					<ul className="flex list-disc flex-col gap-1.5 ps-5 text-muted-foreground">
-						{needs.map((line, i) => <li key={i}>{line}</li>)}
-					</ul>
-				</Disclosure>
-			) : null}
-		</Page>
+		<PairPage
+			hasAccess={offersAccess(s)}
+			machines={<MachineList section={s.local} />}
+			machineNeeds={
+				<ul className="flex list-disc flex-col gap-1.5 ps-5 text-muted-foreground">
+					{needs.map((line, i) => <li key={i}>{line}</li>)}
+				</ul>
+			}
+		/>
 	);
 }
 
 /** What Settings > General says of a newer app, by where its update stands (`Store.updatePhase`). */
 const UPDATE_TEXT: Record<UpdatePhase["phase"], (u: UpdatePhase) => string> = {
 	waiting: () => "The new version is downloaded. Pine will restart to install it as soon as your agents finish what they're doing. Cancel the wait to restart or quit on your own time. Your Pine data stays safe.",
-	ready: () => "The new version is ready to install. Restart now, or it'll install automatically next time you quit Pine. Your Pine data stays safe.",
+	ready: (u) => `${u.interrupted ? "The previous update was interrupted because Pine reopened before it finished. " : ""}The new version is ready to install. Restart now and wait a moment for Pine to reopen, or it'll install automatically next time you quit Pine. Your Pine data stays safe.`,
+	installing: () => "Finishing the update in the background…",
 	downloading: () => "Downloading the new version of Pine…",
 	link: (u) => `${u.reason ? `${u.reason} ` : ""}You can get the new version (${newApp().what}) on GitHub: ${newApp().how}. Your Pine data stays safe.`,
 };
 
-/**
- * The top of Settings > General: this app (theme, updates, notifications) and the pine it uses (its state,
- * the log, Keep running, the command, the browser build, the home folder).
- */
 /**
  * The owner's own browser (Chrome, Brave, Edge) as the agents' browser: connect pine to the browsers of its
  * computer, then add the extension there. pine does both parts' checking; the page only says where it stands.
@@ -5074,11 +6041,7 @@ function OwnBrowser() {
 	const b = state.data;
 	const waiting = Boolean(b?.set && !b.connected);
 	// The extension answers some seconds after the browser loaded it: look again until it does.
-	useEffect(() => {
-		if (!waiting) return;
-		const timer = setInterval(state.reload, 3000);
-		return () => clearInterval(timer);
-	}, [waiting, state.reload]);
+	useInterval(state.reload, waiting && !state.loading && !busy ? 3000 : null);
 	// An older pine has no such thing: the row is left out, like any other it does not know.
 	if (state.error) return null;
 	if (!b) return <FieldSkeleton data-setting="own-browser" />;
@@ -5105,9 +6068,9 @@ function OwnBrowser() {
 				{waiting && !b.store ? <FieldDescription><span className="block font-mono wrap-anywhere">{tilde(b.folder)}</span></FieldDescription> : null}
 			</FieldContent>
 			<Control>
-				{waiting && b.store ? <Button variant="outline" data-action="extension" onClick={() => void bridge.open(b.store!)}><ExternalLinkIcon data-icon="inline-start" />Get the extension</Button> : null}
+				{waiting && b.store ? <Button data-create="" data-action="extension" onClick={() => void bridge.open(b.store!)}><ExternalLinkIcon data-icon="inline-start" />Get the extension</Button> : null}
 				{waiting && !b.store && here ? <Button variant="outline" data-action="extension" onClick={() => void bridge.reveal(b.folder)}><FolderIcon data-icon="inline-start" />Show the folder</Button> : null}
-				{b.set ? <Button variant="ghost" data-action="disconnect" disabled={busy} onClick={() => connect(false)}>Disconnect</Button> : <Button variant="outline" data-action="connect" disabled={busy} onClick={() => connect(true)}>Connect</Button>}
+				{b.set ? <Button variant="ghost" data-action="disconnect" disabled={busy} onClick={() => connect(false)}>Disconnect</Button> : <Button data-create="" data-action="connect" className="min-w-23" disabled={busy} onClick={() => connect(true)}>Connect</Button>}
 			</Control>
 		</Field>
 	);
@@ -5139,7 +6102,7 @@ export function useSettingsIndex(on: boolean): Entry[] {
 	}, [on]);
 	const access = offersAccess(s);
 	return useMemo(
-		() => entries({ local: s.local, updates: s.updates, selfUpdate: s.selfUpdate, access, windowAppearance: Boolean(s.windowAppearance) }, { ...lists, agents: s.agents, machines: s.prefs.hosts.map((host) => ({ host, name: s.nameOf(host) })) }),
+		() => entries({ local: s.local, updates: s.updates, selfUpdate: s.selfUpdate, access, windowAppearance: Boolean(s.windowAppearance), mobilePush: Boolean(bridge.pushStatus) }, { ...lists, agents: s.agents, machines: s.prefs.hosts.map((host) => ({ host, name: s.nameOf(host) })) }),
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[lists, s.agents, s.prefs.hosts, s.local, s.updates, s.selfUpdate, access, s.windowAppearance],
 	);
@@ -5147,20 +6110,11 @@ export function useSettingsIndex(on: boolean): Entry[] {
 
 /** What fits the words, as a page of its own in place of the page that was open. */
 function Found({ query, list, pick, back }: { query: string; list: Entry[]; pick: (e: Entry) => void; back: () => void }) {
-	// Up and down go from one to the next; up from the first goes back to the field.
-	const move = (e: React.KeyboardEvent<HTMLDivElement>) => {
-		if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-		const all = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-result]")];
-		const at = all.indexOf(document.activeElement as HTMLElement);
-		e.preventDefault();
-		if (e.key === "ArrowUp" && at <= 0) return back();
-		all[Math.min(all.length - 1, e.key === "ArrowDown" ? at + 1 : at - 1)]?.focus();
-	};
 	return (
 		<Page title={`“${query.trim()}”`} lead={list.length ? `${plural(list.length, "match")} in Settings. Click one to jump straight there.` : undefined}>
 			{list.length ? (
 				<Section flush>
-					<ItemGroup data-slot="settings-results" className={FLUSH_LIST} onKeyDown={move}>
+					<ItemGroup data-slot="settings-results" className={FLUSH_LIST} onKeyDown={resultKeys(back)}>
 						{list.slice(0, 60).map((e, idx) => (
 							<Fragment key={e.id}>
 								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
@@ -5206,20 +6160,18 @@ function page(section: string) {
 								? <SafetyPage />
 								: section === "storage"
 									? <StoragePage />
-									: section === "environments"
-										? <Environments />
-										: section === "access"
-											? <Access />
-											: <General />;
+									: section === "pair"
+										? <Pair />
+										: <General />;
 }
 
-function SettingsSearch({ field, query, setQuery, keys, className }: { field: React.RefObject<HTMLInputElement | null>; query: string; setQuery: (q: string) => void; keys: (e: React.KeyboardEvent<HTMLInputElement>) => void; className?: string }) {
+function SettingsSearch({ field, query, setQuery, keys, narrow }: { field: React.RefObject<HTMLInputElement | null>; query: string; setQuery: (q: string) => void; keys: (e: React.KeyboardEvent<HTMLInputElement>) => void; narrow?: boolean }) {
 	return (
-		<InputGroup className={className}>
+		<InputGroup className="min-w-0">
 			<InputGroupAddon>
 				<SearchIcon />
 			</InputGroupAddon>
-			<InputGroupInput ref={field} type="search" aria-label="Search Settings" placeholder="Search" data-slot="settings-search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
+			<InputGroupInput ref={field} type="search" className="[&::-webkit-search-cancel-button]:hidden" aria-label="Search Settings" placeholder={narrow ? "Search" : "Search settings"} data-slot="settings-search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
 			{query ? (
 				<InputGroupAddon align="inline-end">
 					<InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => (setQuery(""), field.current?.focus())}><XIcon /></InputGroupButton>
@@ -5229,26 +6181,11 @@ function SettingsSearch({ field, query, setQuery, keys, className }: { field: Re
 	);
 }
 
-interface TocEntry {
-	key: string;
-	title: string;
-	el: HTMLElement;
-}
-
-interface TocTab {
-	id: string;
-	label: string;
-	active: boolean;
-	el: HTMLElement;
-}
-
 export function Settings() {
 	const s = useModel(store);
-	useModel(SECTION_TABS);
 	const sections = offeredSections(s);
 	const offered = new Set(sections.map((x) => x.id));
-	// A section chosen while it was offered (Browser access, before the app went to another machine's pine) opens General, which the navigation marks.
-	// Legacy section names open where they live now: App → General, Instructions → Agents, Security/Limits → Safety & Limits, Cleanup → Storage.
+	// Legacy section names open where they live now: App → General, Instructions → Agents, Security/Limits → Safety & Limits, Cleanup → Storage, Environments/Browser access/Peers → Pair.
 	const current = s.settingsSection;
 	const asked =
 		current === "app"
@@ -5259,30 +6196,30 @@ export function Settings() {
 					? "safety"
 					: current === "cleanup"
 						? "storage"
-						: current;
+						: current === "environments" || current === "access" || current === "peers"
+							? "pair"
+							: current;
 	const section = offered.has(asked) ? asked : "general";
 	const [query, setQuery] = useState("");
 	const [visited, setVisited] = useState<string[]>([]);
 	if (!visited.includes(section)) setVisited([...visited, section]);
-	const [open, setOpen] = useState<Set<string>>(() => new Set([section]));
-	useEffect(() => {
-		setOpen((o) => (o.has(section) ? o : new Set(o).add(section)));
-	}, [section]);
 	const searching = query.trim() !== "";
 	const index = useSettingsIndex(searching);
-	const found = searching ? search(index, query) : [];
+	const found = useMemo(() => search(index, query), [index, query]);
 	const hits = new Set(found.map((e) => e.place.section));
 	// Two search fields like Manual.tsx: left sidebar on wide screens, top bar on narrow/mobile screens.
 	const wideField = useRef<HTMLInputElement>(null);
 	const narrowField = useRef<HTMLInputElement>(null);
 	const activeField = () => (wideField.current?.offsetParent ? wideField.current : narrowField.current);
 	const root = useRef<HTMLDivElement>(null);
-	const [toc, setToc] = useState<TocEntry[]>([]);
-	const [tocTabs, setTocTabs] = useState<TocTab[]>([]);
-	const [activeToc, setActiveToc] = useState<string>();
 
 	// ⌘F (the menu's Find) looks in Settings while they are in front.
-	useSignal("find", () => (activeField()?.focus(), activeField()?.select()));
+	useSignal("find", () => {
+		if (s.active?.kind !== "settings") return;
+		const input = activeField();
+		input?.focus();
+		input?.select();
+	});
 	const pick = (e: Entry) => (setQuery(""), goTo(e.place));
 	// What was picked is shown once its page has drawn it: scrolled to the middle and marked for a moment. A page
 	// draws what it asked the daemon for a moment later, so it is looked for a few times; then the page stays at its top.
@@ -5292,7 +6229,7 @@ export function Settings() {
 		let tries = 0;
 		const look = setInterval(() => {
 			const el = want.find ? root.current?.querySelector<HTMLElement>(`[data-active-page="true"] [data-slot=settings-page] ${want.find}`) : undefined;
-			if (!el && ++tries < 30) return;
+			if (want.find && !el && ++tries < 30) return;
 			clearInterval(look);
 			if (store.settingsFind === want) store.settingsFind = undefined;
 			if (!el) return;
@@ -5310,207 +6247,50 @@ export function Settings() {
 		};
 	}, [want, searching, section, s.settingsAgent]);
 
-	// Keep the right-hand "On this page" TOC synced with the active page's tabs, visible cards/disclosures, and scroll position.
-	// Runs in useLayoutEffect so switching sections updates before paint with zero stale-frame flicker.
-	const activeTabKey = section === "agents" && s.settingsAgent ? SECTION_TABS.get(`agent:${s.settingsAgent}`, "overview") : SECTION_TABS.get(section, "");
-	useLayoutEffect(() => {
-		if (searching) {
-			setToc([]);
-			setTocTabs([]);
-			setActiveToc(undefined);
-			return;
-		}
-		const host = root.current?.querySelector<HTMLElement>('[data-active-page="true"]');
-		const viewport = host?.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]");
-		if (!host || !viewport) return;
-
-		let scanFrame = 0;
-		let scrollFrame = 0;
-		let latest: TocEntry[] = [];
-
-		const updateActive = () => {
-			scrollFrame = 0;
-			if (!latest.length) return setActiveToc(undefined);
-			if (viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 16) {
-				return setActiveToc(latest[latest.length - 1].key);
-			}
-			const top = viewport.getBoundingClientRect().top + 48;
-			let cur = latest[0].key;
-			for (const item of latest) {
-				if (item.el.getBoundingClientRect().top > top) break;
-				cur = item.key;
-			}
-			setActiveToc(cur);
-		};
-
-		const scan = () => {
-			scanFrame = 0;
-			const tabs = [...host.querySelectorAll<HTMLElement>("[data-settings-tab]")]
-				.filter((el) => !el.closest("[hidden]"))
-				.map((el) => ({
-					id: el.dataset.settingsTab ?? "",
-					label: el.dataset.tocTabLabel || el.textContent?.trim() || "",
-					active: el.getAttribute("aria-selected") === "true" || el.hasAttribute("data-active"),
-					el,
-				}))
-				.filter((t) => t.id && t.label);
-			setTocTabs(tabs);
-
-			const nodes = [...host.querySelectorAll<HTMLElement>("[data-toc-title]")].filter(
-				(el) => el.dataset.tocTitle && !el.closest("[hidden]") && !el.closest('[data-state="inactive"]'),
-			);
-			const seen = new Map<string, number>();
-			latest = nodes.map((el) => {
-				const title = el.dataset.tocTitle!;
-				const n = (seen.get(title) ?? 0) + 1;
-				seen.set(title, n);
-				return { key: n === 1 ? title : `${title}#${n}`, title, el };
-			});
-			setToc(latest);
-			updateActive();
-		};
-
-		const scheduleScan = () => (scanFrame ||= requestAnimationFrame(scan));
-		const scheduleScroll = () => (scrollFrame ||= requestAnimationFrame(updateActive));
-
-		scan();
-		const observer = new MutationObserver(scheduleScan);
-		observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "data-toc-title", "data-state", "data-active", "aria-selected"] });
-		viewport.addEventListener("scroll", scheduleScroll, { passive: true });
-		return () => {
-			observer.disconnect();
-			viewport.removeEventListener("scroll", scheduleScroll);
-			cancelAnimationFrame(scanFrame);
-			cancelAnimationFrame(scrollFrame);
-		};
-	}, [searching, section, s.settingsAgent, activeTabKey]);
-
-	const jumpToToc = (item: TocEntry) => {
-		if (item.el.dataset.tocOpen === "false") {
-			item.el.querySelector<HTMLElement>("[data-toc-trigger]")?.click();
-		}
-		item.el.scrollIntoView({ behavior: "smooth", block: "start" });
-		setActiveToc(item.key);
-	};
-
 	const keys = (e: React.KeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "Enter" && found[0]) (e.preventDefault(), pick(found[0]));
 		else if (e.key === "ArrowDown") (e.preventDefault(), root.current?.querySelector<HTMLElement>("[data-result]")?.focus());
 		else if (e.key === "Escape" && query) (e.preventDefault(), e.stopPropagation(), setQuery(""));
 	};
 
-	const SUB_TABS: Record<string, Array<[id: string, label: string]>> = {
-		models: [["providers", "Models & providers"], ["acp", "Coding agents"], ["decisions", "Decision models"]],
-		events: [["sources", "Sources"], ["schedules", "Schedules"], ["routes", "Routes"]],
-		storage: [["usage", "Disk usage"], ["trash", "Trash"], ["cleanup", "Cleanup rules"]],
-	};
-	type SubEntry = { id: string; label: string; active: boolean; onClick: () => void };
-	const subEntries = (id: string): SubEntry[] => {
-		const tabs = SUB_TABS[id];
-		if (tabs) {
-			const cur = SECTION_TABS.get(id, tabs[0][0]);
-			return tabs.map(([tab, label]) => ({
-				id: tab,
-				label,
-				active: section === id && cur === tab,
-				onClick: () => (setQuery(""), SECTION_TABS.set(id, tab), s.setSettingsPlace(id, undefined)),
-			}));
-		}
-		if (id === "agents") {
-			const cur = SECTION_TABS.get("agents", "list");
-			return [
-				...s.agents.map((a) => ({
-					id: `agent:${a.id}`,
-					label: a.id,
-					active: section === "agents" && s.settingsAgent === a.id,
-					onClick: () => (setQuery(""), s.setSettingsPlace("agents", a.id)),
-				})),
-				{
-					id: "shared",
-					label: "Shared instructions",
-					active: section === "agents" && !s.settingsAgent && cur === "shared",
-					onClick: () => (setQuery(""), SECTION_TABS.set("agents", "shared"), s.setSettingsPlace("agents", undefined)),
-				},
-			];
-		}
-		return [];
-	};
-
 	const groups = NAV_GROUPS.map((g) => ({
 		...g,
-		items: g.sections.filter((id) => offered.has(id)).map((id) => ({ id, label: LABELS[id], icon: SECTION_ICONS[id], subs: subEntries(id) })),
+		items: sections.filter((x) => g.sections.includes(x.id)),
 	})).filter((g) => g.items.length > 0);
 
-	// Three columns where there is room (matching Manual.tsx): grouped navigation tree on the left (@3xl),
-	// centered settings page in the middle, and "On this page" outline on the right (@5xl).
-	// On narrow/mobile widths (< @3xl), collapses to a top bar with search + grouped section Select.
+	const openPage = (id: string) => {
+		setQuery("");
+		if (id === "agents") SECTION_TABS.set("agents", "list");
+		s.setSettingsPlace(id, undefined);
+	};
+
 	return (
 		<div ref={root} className="@container/settings flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border bg-background text-sm **:data-found:rounded-md **:data-found:outline-2 **:data-found:outline-offset-4 **:data-found:outline-ring">
 			{/* A provider of its own, as in Manual.tsx and shadcn's sidebar in a dialog: the page needs one where no app side bar is around it (Storybook).
 			    Its ⌘B listener changes nothing here (open is fixed and the side bar cannot collapse); the app's provider still gets the key. */}
 			<SidebarProvider open className="min-h-0 w-full min-w-0 flex-1">
-				<SidebarRoot collapsible="none" className="hidden w-60 flex-none border-r bg-muted @3xl/settings:flex">
-					<SidebarHeader className="px-2 pt-4 pb-1">
+				<SidebarRoot collapsible="none" className="hidden w-53 flex-none border-r bg-muted @3xl/settings:flex">
+					<SidebarHeader className="px-2.5 pt-4 pb-0">
 						<SettingsSearch field={wideField} query={query} setQuery={setQuery} keys={keys} />
 					</SidebarHeader>
 					<SidebarContent>
 						<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-							<ScrollContent role="navigation" aria-label="Settings sections">
+							<ScrollContent role="navigation" aria-label="Settings sections" className="pb-4">
 								{groups.map((g) => (
-									<SidebarGroup key={g.id} className="py-1.5">
-										<SidebarGroupLabel>{g.label}</SidebarGroupLabel>
+									<SidebarGroup key={g.id} className="px-2.5 pt-3 pb-0">
+										<SidebarGroupLabel className="h-7 px-2.25 text-muted-foreground">{g.label}</SidebarGroupLabel>
 										<SidebarGroupContent>
 											<SidebarMenu className="gap-0.5">
 												{g.items.map((x) => {
-													const hasActiveSub = !searching && x.subs.some((sub) => sub.active);
+													const active = !searching && section === x.id;
 													const dimmed = searching && !hits.has(x.id);
-													const openMain = () => {
-														setQuery("");
-														if (x.id === "agents") SECTION_TABS.set("agents", "list");
-														s.setSettingsPlace(x.id, undefined);
-													};
-													if (!x.subs.length) {
-														return (
-															<SidebarMenuItem key={x.id}>
-																{/* While searching, a section with nothing that fits fades; a click on one ends the search. */}
-																<SidebarMenuButton data-section={x.id} data-dimmed={dimmed || undefined} isActive={!searching && section === x.id} aria-current={!searching && section === x.id ? "page" : undefined} className={cn(dimmed && "opacity-50")} onClick={openMain}>
-																	<x.icon />
-																	<span className="truncate">{x.label}</span>
-																</SidebarMenuButton>
-															</SidebarMenuItem>
-														);
-													}
 													return (
-														<Collapsible
-															key={x.id}
-															open={open.has(x.id)}
-															onOpenChange={(now) => setOpen((o) => {
-																const n = new Set(o);
-																if (now) n.add(x.id);
-																else n.delete(x.id);
-																return n;
-															})}
-															render={<SidebarMenuItem />}
-														>
-															<SidebarMenuButton data-section={x.id} data-dimmed={dimmed || undefined} isActive={!searching && section === x.id && !hasActiveSub} aria-current={!searching && section === x.id ? "page" : undefined} className={cn(dimmed && "opacity-50")} onClick={openMain}>
+														<SidebarMenuItem key={x.id}>
+															<SidebarMenuButton data-section={x.id} data-dimmed={dimmed || undefined} isActive={active} aria-current={active ? "page" : undefined} className={cn("gap-2.25 px-2.25", dimmed && "opacity-50")} onClick={() => openPage(x.id)}>
 																<x.icon />
 																<span className="truncate">{x.label}</span>
 															</SidebarMenuButton>
-															<CollapsibleTrigger render={<SidebarMenuAction className="data-panel-open:rotate-90" aria-label={`${open.has(x.id) ? "Hide" : "Show"} sections of ${x.label}`} />}>
-																<ChevronRightIcon />
-															</CollapsibleTrigger>
-															<CollapsibleContent>
-																<SidebarMenuSub>
-																	{x.subs.map((sub) => (
-																		<SidebarMenuSubItem key={sub.id}>
-																			<SidebarMenuSubButton render={<button type="button" />} isActive={!searching && sub.active} title={sub.label} onClick={sub.onClick}>
-																				<span className="truncate">{sub.label}</span>
-																			</SidebarMenuSubButton>
-																		</SidebarMenuSubItem>
-																	))}
-																</SidebarMenuSub>
-															</CollapsibleContent>
-														</Collapsible>
+														</SidebarMenuItem>
 													);
 												})}
 											</SidebarMenu>
@@ -5524,15 +6304,15 @@ export function Settings() {
 
 				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 					{/* Narrower than desktop sidebar (mobile / narrow panel): search and grouped section picker above the page, matching Manual.tsx. */}
-					<div className="flex flex-none flex-wrap items-center gap-2 border-b px-3 py-2.5 @3xl/settings:hidden">
-						<SettingsSearch field={narrowField} query={query} setQuery={setQuery} keys={keys} className="max-w-72 min-w-40 flex-1" />
+					<div className="grid flex-none grid-cols-1 items-center gap-2 border-b px-4 py-2.5 @min-[19rem]/settings:grid-cols-2 @lg/settings:px-8 @3xl/settings:hidden">
+						<SettingsSearch field={narrowField} query={query} setQuery={setQuery} keys={keys} narrow />
 						<Select
 							value={section}
-							onValueChange={(v) => v && (setQuery(""), s.setSettingsPlace(v, undefined))}
+							onValueChange={(v) => v && openPage(v)}
 							items={sections.map((x) => ({ value: x.id, label: x.label }))}
 						>
-							<SelectTrigger aria-label="Settings section" className="max-w-72 min-w-40 flex-1">
-								<SelectValue />
+							<SelectTrigger aria-label="Settings section" className="w-full min-w-0">
+								<SelectValue className="min-w-0">{(v) => <span className="truncate">{LABELS[v]}</span>}</SelectValue>
 							</SelectTrigger>
 							<SelectContent>
 								{groups.map((g) => (
@@ -5570,86 +6350,506 @@ export function Settings() {
 								</Activity>
 							);
 						})}
-
-						{/* Right column: "On this page" outline always stays mounted beside the content (@5xl/settings), matching Manual.tsx. */}
-						{!searching ? (
-							<nav aria-label="On this page" data-slot="settings-toc" className="hidden w-52 flex-none flex-col border-l @5xl/settings:flex">
-								<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-									<ScrollContent>
-										<SidebarGroup className="pt-6">
-											<SidebarGroupLabel>On this page</SidebarGroupLabel>
-											<SidebarGroupContent>
-												{tocTabs.length > 0 ? (
-													<SidebarMenu>
-														{tocTabs.map((t) => {
-															const showSubs = t.active && toc.length > 0 && !(toc.length === 1 && toc[0].title.toLowerCase() === t.label.toLowerCase());
-															return (
-																<SidebarMenuItem key={t.id}>
-																	<SidebarMenuButton
-																		size="sm"
-																		data-toc-tab={t.id}
-																		isActive={t.active && !showSubs}
-																		title={t.label}
-																		onClick={() => t.el.click()}
-																	>
-																		<span className="truncate">{t.label}</span>
-																	</SidebarMenuButton>
-																	{showSubs ? (
-																		<SidebarMenuSub>
-																			{toc.map((item) => (
-																				<SidebarMenuSubItem key={item.key}>
-																					<SidebarMenuSubButton
-																						render={<button type="button" />}
-																						size="sm"
-																						data-toc-item={item.key}
-																						isActive={activeToc === item.key}
-																						title={item.title}
-																						onClick={() => jumpToToc(item)}
-																					>
-																						<span className="truncate">{item.title}</span>
-																					</SidebarMenuSubButton>
-																				</SidebarMenuSubItem>
-																			))}
-																		</SidebarMenuSub>
-																	) : null}
-																</SidebarMenuItem>
-															);
-														})}
-													</SidebarMenu>
-												) : toc.length > 0 ? (
-													<SidebarMenu>
-														{toc.map((item) => (
-															<SidebarMenuItem key={item.key}>
-																<SidebarMenuButton
-																	size="sm"
-																	data-toc-item={item.key}
-																	isActive={activeToc === item.key}
-																	title={item.title}
-																	onClick={() => jumpToToc(item)}
-																>
-																	<span className="truncate">{item.title}</span>
-																</SidebarMenuButton>
-															</SidebarMenuItem>
-														))}
-													</SidebarMenu>
-												) : (
-													<SidebarMenu>
-														{Array.from({ length: 3 }, (_, i) => (
-															<SidebarMenuItem key={i}>
-																<SidebarMenuSkeleton />
-															</SidebarMenuItem>
-														))}
-													</SidebarMenu>
-												)}
-											</SidebarGroupContent>
-										</SidebarGroup>
-									</ScrollContent>
-								</ScrollArea>
-							</nav>
-						) : null}
 					</div>
 				</div>
 			</SidebarProvider>
 		</div>
+	);
+}
+
+/** Platform-native push controls rendered on Android and iOS in place of the desktop toggle. */
+function MobilePushFields({
+	field,
+	connected,
+	onSyncNotify,
+}: {
+	field: string;
+	connected: boolean;
+	onSyncNotify: (enabled: boolean) => void;
+}) {
+	const [status, setStatus] = useState<PushStatus | undefined>();
+	const [busy, setBusy] = useState(false);
+	const [testing, setTesting] = useState(false);
+	const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | undefined>();
+
+	useEffect(() => {
+		let live = true;
+		void bridge.pushStatus?.().then((s) => {
+			if (!live || !s) return;
+			setStatus(s);
+			store.setPushStatus(s);
+			onSyncNotify(s.enabled && s.permission === "granted");
+		}).catch(() => {});
+		return () => {
+			live = false;
+		};
+	}, []);
+
+	const toggleEnabled = async (next: boolean) => {
+		if (!bridge.pushEnable || busy) return;
+		setBusy(true);
+		setTestMsg(undefined);
+		try {
+			const updated = await bridge.pushEnable(next);
+			setStatus(updated);
+			store.setPushStatus(updated);
+			onSyncNotify(updated.enabled && updated.permission === "granted");
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const toggleLive = async (next: boolean) => {
+		if (!bridge.pushSetLiveActivities || busy) return;
+		setBusy(true);
+		try {
+			const updated = await bridge.pushSetLiveActivities(next);
+			setStatus(updated);
+			store.setPushStatus(updated);
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const sendTest = async () => {
+		if (!bridge.pushTest || testing) return;
+		setTesting(true);
+		setTestMsg(undefined);
+		try {
+			const res = await bridge.pushTest();
+			setTestMsg(res.ok ? { ok: true, text: "Test notification sent." } : { ok: false, text: res.error || "Could not send test notification." });
+		} catch (e) {
+			setTestMsg({ ok: false, text: errText(e) });
+		} finally {
+			setTesting(false);
+		}
+	};
+
+	const isIos = status?.platform === "ios";
+	const denied = status?.permission === "denied";
+	const enabled = !!status?.enabled && status.permission === "granted";
+	const needsFirebase = status?.platform === "android" && status.firebaseReady === false;
+
+	return (
+		<>
+			<Field orientation="responsive" data-find="notifications">
+				<FieldContent className="min-w-0">
+					<FieldTitle>
+						<FieldLabel htmlFor={`${field}-notify`}>System notifications</FieldLabel>
+						{denied ? <Badge variant="destructive" className="h-4">blocked in OS</Badge> : null}
+						{!denied && needsFirebase ? <Badge variant="secondary" className="h-4">local build</Badge> : null}
+						{enabled && !needsFirebase ? <Badge className="h-4">on</Badge> : null}
+					</FieldTitle>
+					<FieldDescription>
+						{denied
+							? "Allow Pine in system notification settings to receive end-to-end encrypted alerts for approvals, questions, and finished turns."
+							: needsFirebase
+								? "This debug build has no Firebase config (google-services.json), so background FCM delivery is unavailable."
+								: "End-to-end encrypted push alerts with inline approvals and quick reply. Silenced automatically while Pine Desktop is focused."}
+					</FieldDescription>
+					{testMsg ? <FieldDescription>{testMsg.text}</FieldDescription> : null}
+				</FieldContent>
+				<Control>
+					{denied ? (
+						<Button variant="outline" onClick={() => void bridge.pushOpenSettings?.()}>
+							<ExternalLinkIcon data-icon="inline-start" />
+							System settings
+						</Button>
+					) : null}
+					{enabled && connected && !needsFirebase ? (
+						<Button variant="outline" disabled={testing} onClick={() => void sendTest()}>
+							{testing ? <Spinner data-icon="inline-start" /> : <ZapIcon data-icon="inline-start" />}
+							Send test
+						</Button>
+					) : null}
+					<Switch
+						id={`${field}-notify`}
+						checked={enabled}
+						disabled={busy || denied}
+						onCheckedChange={(checked) => void toggleEnabled(checked)}
+					/>
+				</Control>
+			</Field>
+			{enabled ? (
+				<Field orientation="responsive" data-find="live-activities">
+					<FieldContent className="min-w-0">
+						<FieldTitle>
+							<FieldLabel htmlFor={`${field}-live-activities`}>{isIos ? "Live Activities" : "Live Updates"}</FieldLabel>
+						</FieldTitle>
+						<FieldDescription>
+							{isIos
+								? "Show active agent progress on the Lock Screen and Dynamic Island. Only minimal status (agent name, step count, timer) is sent."
+								: "Show an ongoing progress notification while an agent works (promoted Live Updates on Android 16)."}
+						</FieldDescription>
+					</FieldContent>
+					<Control>
+						{!isIos && status?.promotedAllowed === false ? (
+							<Button variant="outline" onClick={() => void bridge.pushOpenSettings?.("live")}>
+								<ExternalLinkIcon data-icon="inline-start" />
+								Allow live updates
+							</Button>
+						) : null}
+						<Switch
+							id={`${field}-live-activities`}
+							checked={status?.liveActivities !== false}
+							disabled={busy}
+							onCheckedChange={(checked) => void toggleLive(checked)}
+						/>
+					</Control>
+				</Field>
+			) : null}
+		</>
+	);
+}
+
+function formatVoiceMb(bytes: number): string {
+	const mb = bytes / (1024 * 1024);
+	return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+}
+
+function voicePackLanguages(langs: string[]): string {
+	if (langs.length > 6) return `${langs.length} languages`;
+	return langs.map((l) => l.toUpperCase()).join(", ");
+}
+
+/** On-device neural TTS voice selector and downloadable voice packs (Desktop / Android / iOS). */
+function VoiceModelsField({
+	field,
+	voiceLanguage,
+}: {
+	field: string;
+	voiceLanguage?: string;
+}) {
+	const [state, setState] = useState<VoiceModelsState | undefined>();
+	const [busyId, setBusyId] = useState<string | undefined>();
+	const [error, setError] = useState<string | undefined>();
+
+	useEffect(() => {
+		let live = true;
+		void bridge.voiceModelsStatus?.().then((next) => {
+			if (live && next) setState(next);
+		}).catch((e) => {
+			if (live) setError(errText(e));
+		});
+		const off = bridge.onVoiceModels?.((next) => {
+			if (live) setState(next);
+		});
+		return () => {
+			live = false;
+			off?.();
+		};
+	}, []);
+
+	const run = async (id: string, fn: () => Promise<VoiceModelsState> | undefined) => {
+		setBusyId(id);
+		setError(undefined);
+		try {
+			const next = await fn();
+			if (next) setState(next);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusyId(undefined);
+		}
+	};
+
+	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	const speechActive = snap.speakingSource !== "none";
+
+	const models = state?.models ?? [];
+	const installed = models.filter((m) => m.status === "installed");
+	const active = state?.active ?? "system";
+	const activePack = models.find((m) => m.id === active && m.status === "installed");
+
+	const previewVoice = () => {
+		if (speechActive) return;
+		const pref = (voiceLanguage ?? "").trim();
+		const prefBase = pref.toLowerCase().split(/[-_]/)[0] ?? "";
+		let lang: string;
+		let useFrench: boolean;
+		if (activePack && activePack.languages.length > 0) {
+			if (prefBase === "fr" && activePack.languages.includes("fr")) {
+				lang = pref || "fr-FR";
+				useFrench = true;
+			} else if (prefBase === "en" && activePack.languages.includes("en")) {
+				lang = pref || "en-US";
+				useFrench = false;
+			} else if (activePack.languages.includes("fr") && !activePack.languages.includes("en")) {
+				lang = "fr-FR";
+				useFrench = true;
+			} else if (activePack.languages.includes("en")) {
+				lang = "en-US";
+				useFrench = false;
+			} else {
+				lang = activePack.languages[0];
+				useFrench = lang.toLowerCase().startsWith("fr");
+			}
+		} else {
+			useFrench = prefBase === "fr";
+			lang = useFrench ? (pref || "fr-FR") : "en-US";
+		}
+		const text = useFrench
+			? "Bonjour, voici votre voix Pine hors ligne."
+			: "Hello, this is your offline Pine voice.";
+		setError(undefined);
+		void bridge.speechClaim?.().catch(() => {});
+		void bridge.speak?.(text, {
+			id: `settings-preview-${Date.now()}`,
+			language: lang,
+			flush: true,
+		})?.catch((e) => setError(errText(e)));
+	};
+
+	const selectItems = [
+		{ value: "system", label: "System (OS default)" },
+		...installed.map((m) => ({ value: m.id, label: m.name })),
+	];
+
+	const formatPackMeta = (m: VoiceModelInfo) => {
+		const size = m.status === "installed" && m.installedBytes > 0 ? formatVoiceMb(m.installedBytes) : formatVoiceMb(m.sizeBytes);
+		return `${voicePackLanguages(m.languages)} · ${size}`;
+	};
+
+	return (
+		<>
+			<Field orientation="responsive" data-find="voice-models">
+				<FieldContent className="min-w-0">
+					<FieldLabel htmlFor={`${field}-voice-model`}>Speech voice</FieldLabel>
+					<FieldDescription>
+						Download an on-device neural voice pack for natural offline speech. Falls back to the system voice for unsupported languages.
+					</FieldDescription>
+					{error ? <FieldDescription>{error}</FieldDescription> : null}
+				</FieldContent>
+				<Control>
+					<Choose
+						id={`${field}-voice-model`}
+						row
+						value={activePack ? activePack.id : "system"}
+						items={selectItems}
+						onChange={(val) => void run("select", () => bridge.voiceModelSelect?.(val || "system"))}
+					/>
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={speechActive}
+						title={speechActive ? "Stop Read Aloud before testing a voice" : undefined}
+						onClick={previewVoice}
+					>
+						<Volume2Icon data-icon="inline-start" />
+						Test
+					</Button>
+				</Control>
+			</Field>
+			{models.length > 0 ? (
+				<Field orientation="vertical" data-find="voice-model-packs">
+					<FieldContent className="min-w-0">
+						<FieldTitle>
+							<FieldLabel>On-device voice packs</FieldLabel>
+							<Badge variant="secondary">
+								{formatVoiceMb(state?.totalBytes ?? 0)} / {formatVoiceMb(state?.maxBytes ?? 300 * 1024 * 1024)}
+							</Badge>
+						</FieldTitle>
+						<FieldDescription>
+							Verified with SHA-256 on download; synthesis stays 100% offline on this device.
+						</FieldDescription>
+					</FieldContent>
+					<ItemGroup className="w-full gap-2">
+						{models.map((m) => {
+							const pct = Math.round((m.progress ?? 0) * 100);
+							const isActive = active === m.id && m.status === "installed";
+							const busy = busyId === m.id;
+							return (
+								<Item key={m.id} size="sm" variant="outline">
+									<ItemContent className="min-w-0">
+										<ItemTitle>
+											<span>{m.name}</span>
+											<Badge variant="secondary">{m.license}</Badge>
+											{isActive ? <Badge>active</Badge> : null}
+										</ItemTitle>
+										<ItemDescription>
+											{formatPackMeta(m)}
+											{m.licenseNote ? ` — ${m.licenseNote}` : ""}
+										</ItemDescription>
+										{m.status === "error" && m.error ? (
+											<ItemDescription>{m.error}</ItemDescription>
+										) : null}
+										{m.status === "downloading" ? (
+											<Progress value={pct} className="w-full">
+												<ProgressValue />
+											</Progress>
+										) : null}
+									</ItemContent>
+									<ItemActions>
+										{m.status === "downloading" ? (
+											<Button variant="outline" size="sm" disabled={busy} onClick={() => void run(m.id, () => bridge.voiceModelCancel?.(m.id))}>
+												<XIcon data-icon="inline-start" />
+												Cancel
+											</Button>
+										) : m.status === "installed" ? (
+											<>
+												{!isActive ? (
+													<Button variant="outline" size="sm" disabled={busy} onClick={() => void run(m.id, () => bridge.voiceModelSelect?.(m.id))}>
+														Use
+													</Button>
+												) : null}
+												<Button
+													variant="ghost"
+													size="icon-sm"
+													disabled={busy}
+													aria-label={`Delete ${m.name}`}
+													onClick={() => void run(m.id, () => bridge.voiceModelDelete?.(m.id))}
+												>
+													<Trash2Icon />
+												</Button>
+											</>
+										) : (
+											<Button variant="outline" size="sm" disabled={busy} onClick={() => void run(m.id, () => bridge.voiceModelDownload?.(m.id))}>
+												{busy ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
+												Download
+											</Button>
+										)}
+									</ItemActions>
+								</Item>
+							);
+						})}
+					</ItemGroup>
+				</Field>
+			) : null}
+		</>
+	);
+}
+
+function wakeWordBadge(state: WakeWordState): { label: string; variant: "default" | "secondary" | "destructive" } | undefined {
+	if (state.state === "listening") return { label: "Listening", variant: "default" };
+	if (state.state === "starting") return { label: "Starting…", variant: "secondary" };
+	if (state.state === "downloading") return { label: "Downloading…", variant: "secondary" };
+	if (state.state === "paused") {
+		const why =
+			state.pauseReason === "dictating"
+				? "Paused · dictating"
+				: state.pauseReason === "speaking"
+					? "Paused · reading aloud"
+					: state.pauseReason === "sleep"
+						? "Paused · sleep"
+						: "Paused";
+		return { label: why, variant: "secondary" };
+	}
+	if (state.state === "error") return { label: "Error", variant: "destructive" };
+	return undefined;
+}
+
+function WakeWordField({ field }: { field: string }) {
+	const [state, setState] = useState<WakeWordState | undefined>();
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | undefined>();
+
+	useEffect(() => {
+		let live = true;
+		void bridge.wakeWordStatus?.().then((next) => {
+			if (live && next) setState(next);
+		}).catch((e) => {
+			if (live) setError(errText(e));
+		});
+		const off = bridge.onWakeWord?.((next) => {
+			if (live) setState(next);
+		});
+		return () => {
+			live = false;
+			off?.();
+		};
+	}, []);
+
+	if (!state?.supported) return null;
+
+	const run = async (fn: () => Promise<WakeWordState> | undefined) => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const next = await fn();
+			if (next) setState(next);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const badge = wakeWordBadge(state);
+	const pct = Math.round((state.progress ?? 0) * 100);
+	const shownError = error ?? state.error;
+	const sizeLabel = formatVoiceMb(state.installedBytes > 0 ? state.installedBytes : state.modelSizeBytes);
+
+	return (
+		<>
+			<Field orientation="horizontal" data-find="wake-word">
+				<FieldContent className="min-w-0">
+					<FieldTitle>
+						<FieldLabel htmlFor={`${field}-wake-word`}>Wake word</FieldLabel>
+						{badge ? <Badge variant={badge.variant}>{badge.label}</Badge> : null}
+					</FieldTitle>
+					<FieldDescription>
+						Listen on-device while Pine is open and start dictation when you say the wake phrase (never auto-sent). Pauses during dictation and Read Aloud.
+					</FieldDescription>
+					{state.modelStatus === "downloading" ? (
+						<div className="flex w-full items-center gap-2 pt-1">
+							<Progress value={pct} className="w-full">
+								<ProgressValue />
+							</Progress>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={busy}
+								onClick={() => void run(() => bridge.wakeWordCancelDownload?.())}
+							>
+								<XIcon data-icon="inline-start" />
+								Cancel
+							</Button>
+						</div>
+					) : null}
+					{shownError ? <FieldDescription>{shownError}</FieldDescription> : null}
+				</FieldContent>
+				<Switch
+					id={`${field}-wake-word`}
+					checked={state.enabled}
+					disabled={busy}
+					onCheckedChange={(on) => void run(() => bridge.wakeWordSetEnabled?.(on))}
+				/>
+			</Field>
+			{state.enabled || state.modelStatus === "installed" ? (
+				<Field orientation="responsive" data-find="wake-word-phrase">
+					<FieldContent className="min-w-0">
+						<FieldLabel htmlFor={`${field}-wake-word-phrase`}>Wake phrase</FieldLabel>
+						<FieldDescription>
+							{state.phrase === "pine"
+								? `Shorter to say, but may trigger more often during normal speech. Zipformer KWS 3M · ${state.license} · ${sizeLabel}.`
+								: `Two syllables for fewer false triggers. Zipformer KWS 3M · ${state.license} · ${sizeLabel}.`}
+						</FieldDescription>
+					</FieldContent>
+					<Control>
+						<Choose
+							id={`${field}-wake-word-phrase`}
+							row
+							value={state.phrase}
+							items={[
+								{ value: "hey-pine", label: "Hey Pine" },
+								{ value: "pine", label: "Pine" },
+							]}
+							onChange={(val) => void run(() => bridge.wakeWordSetPhrase?.((val === "pine" ? "pine" : "hey-pine") as WakeWordPhrase))}
+						/>
+						{state.modelStatus === "installed" ? (
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								disabled={busy}
+								aria-label="Delete wake-word model"
+								onClick={() => void run(() => bridge.wakeWordDeleteModel?.())}
+							>
+								<Trash2Icon />
+							</Button>
+						) : null}
+					</Control>
+				</Field>
+			) : null}
+		</>
 	);
 }

@@ -51,6 +51,8 @@ export interface Background {
 	command: string;
 	/** Where its output goes. The agent's file: the daemon reads it only through the agent's sandbox. */
 	output: string;
+	/** Optional board task ID held by the conversation when this command started. */
+	boardTask?: number;
 	started: number;
 	/** Where the answer of the task that started it goes. The answer about its end goes there too. */
 	reply?: ReplyTarget;
@@ -74,10 +76,11 @@ const LOOK_EVERY_MS = 2000;
  * whatever differs from one command to the next is an argument, and the agent's command is one
  * argument of the shell that runs inside the sandbox (`RUN`). When the command has ended, this
  * shell writes the exit code into pine's home, so that a daemon started later knows it too.
+ * The daemon sends a blank line once both records are on disk. EOF before that cancels the launch.
  * A stop is a signal to the whole group. `trap :` lets this shell outlive it and note how the
  * command ended; for what it starts the signal has its usual meaning again.
  */
-const WATCH = 'trap : TERM; note=$1; shift; "$@"; code=$?; echo "$code" > "$note"; exit "$code"';
+const WATCH = 'read -r || exit 1; trap : TERM; note=$1; shift; "$@" </dev/null; code=$?; echo "$code" > "$note"; exit "$code"';
 /** Windows: export PINE_GROUP=<winpid> before running the command so everything it spawns stays in the group. */
 const WATCH_WIN = `_pine_g=; read -r _pine_g < /proc/$$/winpid 2>/dev/null || :; export PINE_GROUP=\${_pine_g:-$$}; unset PINE_GROUP_LEADER _pine_g; ${WATCH}`;
 /** Inside the sandbox, fixed as well: the output file is made there, so the system decides where it may lie. */
@@ -258,20 +261,12 @@ export function grouped(rows: Row[], ids: Set<number>): Row[] {
 	return rows;
 }
 
-function filterPorts(all: Map<number, number[]>, pids: number[]): Map<number, number[]> {
-	const found = new Map<number, number[]>();
-	for (const pid of pids) {
-		const list = all.get(pid);
-		if (list?.length) found.set(pid, list);
-	}
-	return found;
-}
-
 /** The TCP ports each of these processes listens on. lsof where there is one (macOS, most Linux systems), ss otherwise. (Windows gets ports from the helper in the same snapshot.) */
 function listening(pids: number[]): Map<number, number[]> {
 	const found = new Map<number, number[]>();
+	const wanted = new Set(pids);
 	const add = (pid: number, port: number) => {
-		if (!pids.includes(pid) || !(port > 0)) return;
+		if (!wanted.has(pid) || !(port > 0)) return;
 		const list = found.get(pid) ?? [];
 		if (!list.includes(port)) list.push(port);
 		found.set(pid, list);
@@ -315,6 +310,7 @@ export class Programs {
 	/** Those of them that an earlier daemon started: this one is not their parent and has to look. */
 	private adopted = new Set<string>();
 	private telling = new Map<string, NodeJS.Timeout>();
+	private probing = new Map<string, NodeJS.Timeout>();
 	private looking?: NodeJS.Timeout;
 	private closed = false;
 	private count = 0;
@@ -381,7 +377,49 @@ export class Programs {
 		this.jobs.delete(job.token);
 		this.jobPorts.delete(job.token);
 		this.adopted.delete(job.token);
+		this.clearProbe(job.token);
 		for (const kind of ["json", "exit"] as const) fs.rmSync(this.record(job.token, kind), { force: true });
+	}
+
+	private clearProbe(token: string): void {
+		const timer = this.probing.get(token);
+		if (!timer) return;
+		clearTimeout(timer);
+		this.probing.delete(token);
+	}
+
+	/** Populates `jobPorts` for running background jobs from a process snapshot so parked servers stay quiet without waiting for `list()`. */
+	private inspectJobPorts(jobs: Background[], snap: Snapshot): void {
+		const groups = jobs.map((job) => ({ job, rows: snap.rows.filter((r) => r.group === job.id) })).filter((g) => g.rows.length > 0);
+		if (!groups.length) return;
+		const ports = snap.ports ?? listening(groups.flatMap((g) => g.rows.map((r) => r.pid)));
+		const changed = new Set<string>();
+		for (const { job, rows } of groups) {
+			const found = [...new Set(rows.flatMap((r) => ports.get(r.pid) ?? []))].sort((a, b) => a - b);
+			const hadPorts = (this.jobPorts.get(job.token)?.length ?? 0) > 0;
+			const hasPorts = found.length > 0;
+			this.jobPorts.set(job.token, found);
+			if (hasPorts) this.clearProbe(job.token);
+			if (hadPorts !== hasPorts) changed.add(job.conversation);
+		}
+		for (const conversation of changed) this.onChange?.(conversation);
+	}
+
+	/** Briefly probes a newly started background command so a dev server that binds a port after startup goes quiet even when its tab is closed. */
+	private schedulePortProbe(job: Background, delays = [2000, 6000]): void {
+		this.clearProbe(job.token);
+		if (this.closed || !delays.length) return;
+		const [delay, ...rest] = delays;
+		const timer = setTimeout(() => {
+			this.probing.delete(job.token);
+			if (this.closed || job.ended || job.stopped || this.jobs.get(job.token) !== job) return;
+			if ((this.jobPorts.get(job.token)?.length ?? 0) > 0) return;
+			const snap = this.snapshot(new Set([job.id]));
+			if (snap) this.inspectJobPorts([job], snap);
+			if (!(this.jobPorts.get(job.token)?.length ?? 0) && rest.length) this.schedulePortProbe(job, rest);
+		}, delay);
+		timer.unref?.();
+		this.probing.set(job.token, timer);
 	}
 
 	/**
@@ -390,21 +428,30 @@ export class Programs {
 	 * group of its own, and the daemon notes that group itself, from what the system said when
 	 * it started the shell. Returns at once.
 	 */
-	start(o: { conversation: string; agent: string; command: string; prefix: string[]; cwd: string; env: NodeJS.ProcessEnv; dir: string; reply?: ReplyTarget; tainted?: string }): Background {
+	start(o: { conversation: string; agent: string; command: string; prefix: string[]; cwd: string; env: NodeJS.ProcessEnv; dir: string; reply?: ReplyTarget; tainted?: string; boardTask?: number }): Background {
 		if (this.running(o.conversation).length >= MAX_BACKGROUND) throw new Error(`${MAX_BACKGROUND} commands of this conversation are running in the background already. Stop one with stop_program, or go on when one has ended.`);
 		const token = `${Date.now().toString(36)}${(this.count++).toString(36)}`;
 		const shell = bin("bash");
-		const child = spawn(shell, ["-c", WINDOWS ? WATCH_WIN : WATCH, "pine-background", forShell(this.record(token, "exit")), ...o.prefix, shell, "-c", RUN, shell, forShell(o.dir), `${token}.log`, o.command], { cwd: o.cwd, env: this.env(o.env), detached: true, stdio: "ignore", windowsHide: true });
+		const child = spawn(shell, ["-c", WINDOWS ? WATCH_WIN : WATCH, "pine-background", forShell(this.record(token, "exit")), ...o.prefix, shell, "-c", RUN, shell, forShell(o.dir), `${token}.log`, o.command], { cwd: o.cwd, env: this.env(o.env), detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
 		child.on("error", () => {});
+		child.stdin.on("error", () => {});
 		if (!child.pid) throw new Error(`the command could not be started in ${o.cwd}`);
 		// The daemon does not wait for it, and it goes on when the daemon stops.
 		child.unref();
-		const job: Background = { id: child.pid, token, conversation: o.conversation, agent: o.agent, command: o.command, output: path.join(o.dir, `${token}.log`), started: Date.now(), reply: o.reply, tainted: o.tainted };
+		const job: Background = { id: child.pid, token, conversation: o.conversation, agent: o.agent, command: o.command, output: path.join(o.dir, `${token}.log`), ...(o.boardTask !== undefined ? { boardTask: o.boardTask } : {}), started: Date.now(), reply: o.reply, tainted: o.tainted };
+		try {
+			this.save(job);
+			fs.appendFileSync(this.file(o.conversation), `${child.pid} ${Math.floor(job.started / 1000)}\n`);
+		} catch (e) {
+			child.stdin.destroy();
+			this.drop(job);
+			throw e;
+		}
 		this.jobs.set(token, job);
-		this.save(job);
-		fs.appendFileSync(this.file(o.conversation), `${child.pid}\n`);
 		child.once("exit", (code, signal) => this.settle(job, { code: code ?? undefined, signal: signal ?? undefined, seconds: Math.round((Date.now() - job.started) / 1000) }));
+		child.stdin.end("\n");
 		this.onChange?.(o.conversation);
+		this.schedulePortProbe(job);
 		return job;
 	}
 
@@ -437,6 +484,7 @@ export class Programs {
 		// A daemon that has stopped notes nothing more: the next one finds the exit code its shell wrote.
 		if (this.closed || job.ended || this.jobs.get(job.token) !== job) return;
 		this.adopted.delete(job.token);
+		this.clearProbe(job.token);
 		job.ended = ended;
 		// What the agent stopped itself, the tool has told it. A conversation that was reset is told nothing.
 		if (job.stopped === "agent" || job.stopped === "reset") {
@@ -480,24 +528,19 @@ export class Programs {
 		} catch {
 			// nothing was kept
 		}
-		const ids = new Set<number>();
+		const pending: Background[] = [];
 		for (const name of names) {
 			try {
-				ids.add(Number(JSON.parse(fs.readFileSync(path.join(this.dir, "background", name), "utf8"))?.id));
+				const job: Background = JSON.parse(fs.readFileSync(path.join(this.dir, "background", name), "utf8"));
+				if (job?.token && `${job.token}.json` === name && !this.jobs.has(job.token)) pending.push(job);
 			} catch {}
 		}
-		const snap = names.length ? this.snapshot(ids) : { rows: [] };
-		for (const name of names) {
-			let job: Background;
-			try {
-				job = JSON.parse(fs.readFileSync(path.join(this.dir, "background", name), "utf8"));
-			} catch {
-				continue;
-			}
-			if (!job?.token || this.jobs.has(job.token)) continue;
+		const ids = new Set(pending.filter((job) => !job.ended).map((job) => job.id));
+		const snap = ids.size ? this.snapshot(ids) : undefined;
+		const leaders = new Map(snap?.rows.map((r) => [r.pid, r]));
+		for (const job of pending) {
 			// The process list could not be read: whether it is still there cannot be said now. Its record stays for the next start.
 			if (!job.ended && !snap) continue;
-			const all = snap?.rows ?? [];
 			this.jobs.set(job.token, job);
 			if (job.ended) {
 				this.remind(job.conversation);
@@ -505,11 +548,16 @@ export class Programs {
 			}
 			// Still the shell that was started for it: its command line names this record. A
 			// process that merely has the same number is something else.
-			const leader = all.find((r) => r.pid === job.id);
+			const leader = leaders.get(job.id);
 			if (leader?.group === job.id && leader.command.includes(job.token)) this.adopted.add(job.token);
 			this.look(job);
 		}
+		if (snap && this.adopted.size) {
+			const surviving = [...this.adopted].map((t) => this.jobs.get(t)).filter((j): j is Background => Boolean(j && !j.ended && !j.stopped));
+			if (surviving.length) this.inspectJobPorts(surviving, snap);
+		}
 		if (this.adopted.size && !this.closed) {
+			clearInterval(this.looking);
 			this.looking = setInterval(() => {
 				for (const token of [...this.adopted]) this.look(this.jobs.get(token)!);
 				if (!this.adopted.size) clearInterval(this.looking);
@@ -558,8 +606,13 @@ export class Programs {
 	/** The daemon stops. What is in the background goes on, and what is known about it stays for the next start. */
 	close(): void {
 		this.closed = true;
+		// Detached children can outlive a daemon. Their exit listeners must not retain its manager.
+		this.onChange = undefined;
+		this.onEnded = undefined;
 		for (const timer of this.telling.values()) clearTimeout(timer);
 		this.telling.clear();
+		for (const timer of this.probing.values()) clearTimeout(timer);
+		this.probing.clear();
 		clearInterval(this.looking);
 	}
 
@@ -595,20 +648,21 @@ export class Programs {
 	}
 
 	/** What this conversation's commands left running. Groups with nothing left in them are forgotten on the way. */
-	list(conversation: string): Program[] {
+	private leftRunning(conversation: string): { left: Array<{ id: number; rows: Row[]; job?: Background }>; ports?: Map<number, number[]> } {
 		const groups = this.groupRecords(conversation);
-		if (!groups.length) return [];
-		const snap = this.snapshot(new Set(groups.map((g) => g.id)));
+		if (!groups.length) return { left: [] };
+		const ids = new Set(groups.map((g) => g.id));
+		const snap = this.snapshot(ids);
 		// The process list could not be read: nothing can be said, and nothing is forgotten.
-		if (!snap) return [];
-		const all = snap.rows;
+		if (!snap) return { left: [] };
+		const byGroup = Map.groupBy(snap.rows.filter((r) => ids.has(r.group)), (r) => r.group);
 		const nowSec = Math.floor(Date.now() / 1000);
 		const dead = new Set<number>();
 		const left: Array<{ id: number; rows: Row[]; job?: Background }> = [];
 		const background = new Map(this.running(conversation).map((j) => [j.id, j]));
 		for (const { id, notedAt } of groups) {
 			const maxAge = notedAt !== undefined ? Math.max(15, nowSec - notedAt + 15) : undefined;
-			const rows = all.filter((r) => r.group === id && (maxAge === undefined || r.seconds <= maxAge));
+			const rows = (byGroup.get(id) ?? []).filter((r) => maxAge === undefined || r.seconds <= maxAge);
 			if (!rows.length) {
 				dead.add(id);
 				continue;
@@ -630,18 +684,23 @@ export class Programs {
 				fs.rmSync(this.file(conversation), { force: true });
 			}
 		}
-		const pids = left.flatMap((p) => p.rows.map((r) => r.pid));
-		const ports = snap.ports ? filterPorts(snap.ports, pids) : listening(pids);
+		return { left, ports: snap.ports };
+	}
+
+	list(conversation: string): Program[] {
+		const { left, ports: known } = this.leftRunning(conversation);
+		const ports = known ?? listening(left.flatMap((p) => p.rows.map((r) => r.pid)));
 		let portsChanged = false;
 		const programs = left.map(({ id, rows, job }) => {
 			// The program is what listens; failing that, what has been there longest.
-			const main = rows.find((r) => ports.has(r.pid)) ?? [...rows].sort((a, b) => b.seconds - a.seconds || a.pid - b.pid)[0];
-			const program = { id, command: main.command, processes: rows.length, ports: [...new Set(rows.flatMap((r) => ports.get(r.pid) ?? []))].sort((a, b) => a - b), seconds: Math.max(...rows.map((r) => r.seconds)) };
+			const oldest = rows.reduce((a, b) => (b.seconds > a.seconds || (b.seconds === a.seconds && b.pid < a.pid) ? b : a));
+			const main = rows.find((r) => ports.get(r.pid)?.length) ?? oldest;
+			const program = { id, command: main.command, processes: rows.length, ports: [...new Set(rows.flatMap((r) => ports.get(r.pid) ?? []))].sort((a, b) => a - b), seconds: oldest.seconds };
 			if (job) {
-				const hadPorts = (this.jobPorts.get(job.token)?.length ?? 0) > 0;
-				const hasPorts = program.ports.length > 0;
+				const previous = this.jobPorts.get(job.token) ?? [];
 				this.jobPorts.set(job.token, program.ports);
-				if (hadPorts !== hasPorts) portsChanged = true;
+				if (program.ports.length) this.clearProbe(job.token);
+				if (previous.length !== program.ports.length || previous.some((port, i) => port !== program.ports[i])) portsChanged = true;
 			}
 			// A background command is named by what the agent ran, and the shell that waits for it is not counted.
 			return job ? { ...program, command: job.command, processes: Math.max(1, rows.length - 1), background: true, output: job.output } : program;
@@ -655,7 +714,11 @@ export class Programs {
 	 * `by` says who stops a background command, which decides whether its conversation is told.
 	 */
 	stop(conversation: string, id: number, by: "owner" | "agent" | "reset" = "owner"): boolean {
-		if (!this.list(conversation).some((p) => p.id === id)) return false;
+		if (!this.leftRunning(conversation).left.some((p) => p.id === id)) return false;
+		return this.stopGroup(conversation, id, by);
+	}
+
+	private stopGroup(conversation: string, id: number, by: "owner" | "agent" | "reset"): boolean {
 		const job = this.running(conversation).find((j) => j.id === id);
 		const signal = (name: NodeJS.Signals) => {
 			if (WINDOWS) return this.endGroup(id);
@@ -673,7 +736,7 @@ export class Programs {
 			this.onChange?.(conversation);
 		}
 		setTimeout(() => {
-			if (this.list(conversation).some((p) => p.id === id)) signal("SIGKILL");
+			if (this.leftRunning(conversation).left.some((p) => p.id === id)) signal("SIGKILL");
 		}, 2000).unref?.();
 		return true;
 	}
@@ -700,8 +763,8 @@ export class Programs {
 
 	/** Stop everything a conversation left running: it is being reset or removed. */
 	stopAll(conversation: string): number {
-		const running = this.list(conversation);
-		for (const p of running) this.stop(conversation, p.id, "reset");
+		const { left: running } = this.leftRunning(conversation);
+		for (const p of running) this.stopGroup(conversation, p.id, "reset");
 		let changed = false;
 		// Nothing is told to a conversation that is no longer what it was.
 		for (const job of [...this.jobs.values()]) {

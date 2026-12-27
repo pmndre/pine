@@ -1,10 +1,12 @@
 import path from "node:path";
 import { type Component, ScrollView, truncateToWidth, visibleWidth, VStack, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { boardOverallProgress, formatProgress, progressPercent, sortBoardTasks } from "../boards.ts";
 import type { TranscriptEntry } from "../types.ts";
 import { errText, programName, since } from "../util.ts";
 import type { BoardItem, BoardView, Client } from "./client.ts";
 import { highlightCode } from "./highlight.ts";
 import { halfBlocks, isImageFile, prepare } from "./picture.ts";
+import { asText as plain } from "./text.ts";
 import { c, tilde } from "./theme.ts";
 
 // The pane beside a conversation: what changed in its folder according to git, the files there,
@@ -64,8 +66,6 @@ interface State {
 	task?: number;
 }
 
-const NOT_TEXT = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b[P^_X][\s\S]*?\x1b\\|\x1b[@-Z\\-_]|\t|[\x00-\x09\x0b-\x1f\x7f\x80-\x9f]/g;
-const plain = (s: string) => s.replace(NOT_TEXT, (w) => (w === "\t" ? "  " : ""));
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const took = (ms?: number) => (ms === undefined ? "" : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
 
@@ -181,7 +181,7 @@ export class CodePane {
 	/** Show one of the views, from its top level. Without a view: whatever was shown last, read again. */
 	show(view?: PaneView): void {
 		const s = this.state;
-		if (!s) return this.build();
+		if (!s) return this.stop();
 		if (view) {
 			s.view = view;
 			s.scope = undefined;
@@ -212,16 +212,20 @@ export class CodePane {
 		void this.load(true);
 	}
 
-	/** The conversation shown changed its folder: what was read from the old one is not shown any more. */
-	forget(target: PaneTarget): void {
-		const view = this.states.get(`${target.agent}:${target.session}`)?.view;
-		this.states.delete(`${target.agent}:${target.session}`);
-		if (view && this.state) this.state.view = view;
-		this.show();
+	/** A background tab changing folders must not change or reload the pane in front. */
+	forget(target: PaneTarget, closed = false): void {
+		const key = `${target.agent}:${target.session}`;
+		const view = this.states.get(key)?.view;
+		this.states.delete(key);
+		if (closed || !view) return;
+		this.states.set(key, { view, dirs: new Map(), expanded: new Set([""]) });
+		const active = this.target();
+		if (active?.agent === target.agent && active.session === target.session) this.show();
 	}
 
 	/** Something happened that may have changed what is shown (a tool ran, a task ended): read it again in a moment. */
 	touch(): void {
+		if (!this.target()) return;
 		clearTimeout(this.timer);
 		this.timer = setTimeout(() => void this.load(false), 350);
 		this.timer.unref?.();
@@ -229,11 +233,25 @@ export class CodePane {
 
 	stop(): void {
 		clearTimeout(this.timer);
+		this.turn++;
+		this.rows.rows = [];
+		this.rows.invalidate();
+	}
+
+	/** Reuse the status bar's poll so programs disappear even if no further tool runs. */
+	programs(list: NonNullable<State["programs"]>): void {
+		const s = this.state;
+		if (s?.view !== "running") return;
+		s.programs = list;
+		if (s.stopping) for (const id of s.stopping) if (!list.some((p) => p.id === id)) s.stopping.delete(id);
+		s.error = s.loading = undefined;
+		this.build();
 	}
 
 	// ---- reading ---------------------------------------------------------------------------------
 
 	private async load(visibly: boolean): Promise<void> {
+		clearTimeout(this.timer);
 		const t = this.target();
 		const s = this.state;
 		if (!t || !s) return this.build();
@@ -245,6 +263,7 @@ export class CodePane {
 		try {
 			if (s.view === "changes" && s.scope === "turn") {
 				const last = await this.client.turn(t.agent, t.session);
+				if (turn !== this.turn) return;
 				const diff = s.diff ? await this.client.turnDiff(t.agent, t.session, s.diff.file).catch(() => undefined) : undefined;
 				if (turn !== this.turn) return;
 				s.turn = last;
@@ -252,38 +271,45 @@ export class CodePane {
 				if (s.diff) Object.assign(s.diff, { lines: diff ? diffLines(diff.diff) : [], truncated: diff?.truncated });
 			} else if (s.view === "changes") {
 				const changes = await this.client.changes(t.agent, t.session);
+				if (turn !== this.turn) return;
 				const diff = s.diff ? await this.client.diff(t.agent, t.session, s.diff.file).catch(() => undefined) : undefined;
 				if (turn !== this.turn) return;
 				s.changes = changes;
 				s.root = changes.root;
 				if (s.diff) Object.assign(s.diff, { lines: diff ? diffLines(diff.diff) : [], truncated: diff?.truncated });
 			} else if (s.view === "files") {
-				const dirs = new Map<string, Array<{ name: string; dir: boolean; size: number }>>();
-				for (const dir of [...s.expanded].sort()) {
-					const got = await this.client.tree(t.agent, t.session, dir).catch(() => undefined);
-					if (got) dirs.set(dir, got.entries);
-				}
 				const root = s.root ?? (await this.client.folder(t.agent, t.session).then((f) => f.folder ?? f.workspace).catch(() => undefined));
-				const file = s.file ? await this.fileRows(t, s.file.path) : undefined;
 				if (turn !== this.turn) return;
-				s.dirs = dirs;
 				s.root = root;
-				if (s.file) s.file.rows = file;
+				if (s.file) {
+					const rows = await this.fileRows(t, s.file.path);
+					if (turn !== this.turn) return;
+					s.file.rows = rows;
+				} else {
+					const dirs: State["dirs"] = new Map();
+					for (const dir of [...s.expanded].sort()) {
+						const got = await this.client.tree(t.agent, t.session, dir).catch(() => undefined);
+						if (turn !== this.turn) return;
+						if (got) dirs.set(dir, got.entries);
+					}
+					s.dirs = dirs;
+				}
 			} else if (s.view === "board") {
 				// The conversation's own board first, then those with a name that it can use: a handful at most.
 				const briefs = (await this.client.boards(t.agent, t.session)).slice(0, 6);
+				if (turn !== this.turn) return;
 				const views = (await Promise.all(briefs.map((b) => this.client.board(b.id).catch(() => undefined)))).filter((v): v is BoardView => Boolean(v));
 				if (turn !== this.turn) return;
 				s.boards = views;
 			} else if (s.view === "running") {
 				const programs = await this.client.programs(t.agent, t.session);
 				if (turn !== this.turn) return;
-				s.programs = programs;
-				if (s.stopping) for (const id of [...s.stopping]) if (!programs.some((p) => p.id === id)) s.stopping.delete(id);
+				return this.programs(programs);
 			} else {
 				const tasks = (await this.client.history(t.agent, t.session, 8)).filter((x) => x.depth === 0).reverse();
 				const calls: Call[] = [];
 				for (const task of tasks) {
+					if (turn !== this.turn) return;
 					if (task.meta?.stats && !task.meta.stats.tools.length) continue;
 					const got = await this.client.output(task.id).catch(() => undefined);
 					let n = 0;
@@ -409,7 +435,8 @@ export class CodePane {
 		if (s.file) {
 			rows.push(this.back(s.file.path, (x) => (x.file = undefined)));
 			rows.push({ text: "" });
-			rows.push(...(s.file.rows ?? [{ text: c.gray("reading …") }]));
+			if (s.file.rows) for (const row of s.file.rows) rows.push(row);
+			else rows.push({ text: c.gray("reading …") });
 			return;
 		}
 		if (!s.dirs.has("")) return void rows.push({ text: c.gray(s.loading ?? "this folder cannot be read") });
@@ -441,12 +468,16 @@ export class CodePane {
 		if (shown) return this.taskRows(shown.v, shown.t, rows);
 		for (const v of s.boards) {
 			const n = v.board.counts;
-			const all = n.open + n.taken + n.done + n.failed + n.blocked;
-			rows.push({ text: `${c.bold(boardTitle(v))} ${c.gray(all ? `${n.done} of ${all} done` : "no tasks")}` });
+			const overall = boardOverallProgress(v.tasks);
+			rows.push({ text: `${c.bold(boardTitle(v))} ${c.gray(overall ? `${overall.done} of ${overall.total} done` : "no tasks")}` });
 			const parts = [n.taken ? c.yellow(`${n.taken} in progress`) : "", n.blocked ? c.yellow(`${n.blocked} waiting for an answer`) : "", n.open ? `${n.open} to do` : "", n.failed ? c.red(`${n.failed} failed`) : "", n.notes ? c.gray(`${n.notes} note${n.notes === 1 ? "" : "s"}`) : ""].filter(Boolean);
 			if (parts.length) rows.push({ text: `  ${parts.join(c.gray(" · "))}` });
-			for (const t of v.tasks.slice(-200)) rows.push({ text: `${taskMark(t)} ${c.gray(`#${t.id}`)} ${oneLine(t.text)}`, run: () => this.go((x) => (x.task = t.id)) }, { text: c.gray(`    ${taskState(t)}`) });
-			if (v.tasks.length > 200) rows.push({ text: c.gray(`  the newest 200 of ${v.tasks.length} tasks`) });
+			const tasks = sortBoardTasks(v.tasks);
+			for (const t of tasks.slice(0, 200)) {
+				rows.push({ text: `${taskMark(t)} ${c.gray(`#${t.id}`)} ${oneLine(t.text)}`, run: () => this.go((x) => (x.task = t.id)) }, { text: c.gray(`    ${taskState(t)}`) });
+				if (t.progress) rows.push({ text: `    ${progressLine(t.progress)}` });
+			}
+			if (tasks.length > 200) rows.push({ text: c.gray(`  showing 200 of ${tasks.length} tasks`) });
 			const notes = v.notes.filter((x) => x.about === undefined).slice(-12);
 			if (notes.length) rows.push({ text: c.gray("  notes for all") });
 			for (const x of notes) rows.push({ text: `${oneLine(x.text, 600)}`, gutter: c.gray(`  ${plain(who(x))}: `), wrap: true });
@@ -458,6 +489,7 @@ export class CodePane {
 	private taskRows(v: BoardView, t: BoardItem, rows: Row[]): void {
 		rows.push(this.back(`task #${t.id}`, (x) => (x.task = undefined)));
 		rows.push({ text: c.gray(`${plain(boardTitle(v))} · posted by ${plain(who(t))} · ${plain(taskState(t))}${t.outside ? " · holds outside content" : ""}`), wrap: true });
+		if (t.progress) rows.push({ text: progressLine(t.progress), wrap: true });
 		rows.push({ text: "" });
 		for (const line of plain(t.text).split("\n")) rows.push({ text: line, wrap: true });
 		if (t.result) {
@@ -497,9 +529,8 @@ export class CodePane {
 			s.stopping.delete(id);
 			s.error = errText(e);
 		}
-		// It ends a moment after it was asked to.
-		this.touch();
-		setTimeout(() => void this.load(false), 2500).unref?.();
+		// Longer stops are picked up by the status bar's regular poll.
+		if (s === this.state && s.view === "running") this.touch();
 	}
 
 	private outputRows(s: State, rows: Row[]): void {
@@ -604,6 +635,17 @@ function taskState(t: BoardItem): string {
 		: t.state === "failed" ? "failed"
 		: "";
 	return [check, state].filter(Boolean).join(" · ");
+}
+
+/** Compact ASCII bar + sanitized progress summary for TUI `/board`. */
+function progressLine(p: NonNullable<BoardItem["progress"]>): string {
+	const pct = progressPercent(p);
+	const summary = plain(formatProgress(p));
+	if (pct === undefined) return c.cyan(summary);
+	const width = 12;
+	const filled = Math.round((pct / 100) * width);
+	const bar = `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
+	return `${c.cyan(`[${bar}]`)} ${c.gray(summary)}`;
 }
 
 const STATUS: Record<string, string> = { M: "changed", A: "added", D: "deleted", R: "renamed", "?": "new, not tracked by git yet" };

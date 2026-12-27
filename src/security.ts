@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { type AgentConfig, agentDesignsDir, agentSkillsDir, conversationsDir, globalSkillsDir, type Level, mainAgentId, PINE_ROOT, type PineConfig, sharedFiles, unsandboxed, WORKSPACE_FILES } from "./config.ts";
 import type { DenialTools } from "./access.ts";
-import type { PersistOffer } from "./permissions.ts";
+import { globMatch, type PersistOffer } from "./permissions.ts";
 import { bwrapArgs, Guard, helperArgs, jailed, type Protected, protectedNow, SESSIONS } from "./sandbox-linux.ts";
 import type { Bus } from "./store.ts";
 import { type Logger, truncate } from "./util.ts";
@@ -41,7 +41,7 @@ export const isInside = (root: string, p: string) => {
 };
 
 /** Files that steer an agent or the daemon. A run that has seen outside content must not change them. */
-const INSTRUCTION_FILES = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "SYSTEM.md"];
+export const INSTRUCTION_FILES = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "SYSTEM.md"];
 const INSTRUCTION_DIRS = [".pi", ".agents", ".claude/skills", ".git/hooks"];
 
 export interface Roots {
@@ -101,7 +101,15 @@ export interface Roots {
 	 * spilled large tool outputs under `.system_generated`). Filled in dynamically by the session.
 	 */
 	acpRead?: string[];
+	/**
+	 * Read-only folder of files this agent's browser downloaded (`data/downloads/<agent>`).
+	 * Written only by pine's browser server; read-only to the agent so it cannot plant symlinks.
+	 */
+	downloads?: string;
 }
+
+/** Where pine keeps files downloaded by an agent's browser (`data/downloads/<agent>`). */
+export const browserDownloadsDir = (dataDir: string, agentId: string): string => path.join(dataDir, "downloads", agentId);
 
 /**
  * pine's `open` and `xdg-open` for programs in a sandbox (`sandbox-bin/`): first on their PATH and
@@ -126,7 +134,7 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 	// Write access always implies read access, both in path checks and in the OS sandbox.
 	const ownedWrite = [...new Set([workspace, designsDir, realish(sandboxHome), ...agent.sandbox.write.map(realish), ...keepsUser])];
 	// And pine's `open` for the sandbox (SANDBOX_BIN), which hands a web address to the owner's browser through pine.
-	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
+	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), realish(path.join(PINE_ROOT, "skills")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
 	return {
 		ownDirs: skillFolders(cfg, agent),
 		workspace,
@@ -141,9 +149,10 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 		secrets: [path.join(home, ".env"), path.join(home, "auth.json"), path.join(home, "models.json"), path.join(home, "pine.json"), realish(cfg.dataDir)],
 		others: Object.values(cfg.agents)
 			.filter((a) => a.id !== agent.id)
-			.flatMap((a) => [realish(a.workspace), realish(agentDesignsDir(a))])
+			.flatMap((a) => [realish(a.workspace), realish(agentDesignsDir(a)), realish(conversationsDir(a))])
 			.filter((w) => ![...ownedRead, ...ownedWrite].some((own) => isInside(own, w) || isInside(w, own))),
 		sources: [],
+		downloads: realish(browserDownloadsDir(cfg.dataDir, agent.id)),
 	};
 }
 
@@ -163,18 +172,19 @@ export function received(cfg: PineConfig, roots: Roots, dirs: string[]): string[
  * How far a call reaches.
  * normal:     the agent's own folders, inside the sandbox ("safe" and "manual").
  * restricted: the same, and its instruction files are read-only (the run has handled outside content).
- * open:       no sandbox: the whole user account ("auto" and "bypass", in a conversation of the
- *             owner's). pine's home and pine's own code stay closed, by the checks in this file
- *             and in actions.ts, not by the operating system.
+ * open:       no sandbox: the whole user account ("auto", in a conversation of the owner's).
+ *             pine's home and pine's own code stay closed, by the checks in this file and in
+ *             actions.ts, not by the operating system.
  * open-restricted: the same reach, in a conversation that has read outside content. Writing
  *             agent instruction files or git hooks and configuration asks the owner through the gate.
+ * bypass:     no sandbox and no path restrictions ("bypass", in an owner conversation).
  */
-export type SandboxVariant = "normal" | "restricted" | "open" | "open-restricted";
-export const isOpen = (v: SandboxVariant | boolean): v is "open" | "open-restricted" => v === "open" || v === "open-restricted";
+export type SandboxVariant = "normal" | "restricted" | "open" | "open-restricted" | "bypass";
+export const isOpen = (v: SandboxVariant | boolean): v is "open" | "open-restricted" | "bypass" => v === "open" || v === "open-restricted" || v === "bypass";
 /** The two variants a sandbox is made for. `true` is "restricted", `false` "normal". */
 export type Boxed = "normal" | "restricted" | boolean;
 
-/** pine's own program files. Never writable by an agent, in any mode. */
+/** pine's own program files. Never writable by an agent outside bypass mode. */
 const PINE_CODE = realish(PINE_ROOT);
 
 /** Why a file tool may not touch `target`, or undefined when it may. */
@@ -197,6 +207,7 @@ export const BETWEEN_AGENTS =
 	'Agents never open each other\'s files. To get files from that agent, hand it a task with delegate that says which files you need: it gives you copies with give_files, and the answer says where they are. To give it files of yours, name them in "files" of delegate.';
 
 export function checkPath(roots: Roots, kind: "read" | "write", given: string, cwd: string, variant: SandboxVariant | boolean): string | undefined {
+	if (variant === "bypass") return undefined;
 	const target = tilde(given);
 	const p = realish(path.isAbsolute(target) ? target : path.join(cwd, target));
 	// The file tools take a relative path from where they start (`roots.cwd`), whatever `cwd` says.
@@ -207,6 +218,9 @@ export function checkPath(roots: Roots, kind: "read" | "write", given: string, c
 		// What a source received for this agent is read, wherever it lies. It is not written: pine keeps and deletes it.
 		const fromSource = roots.sources.some((s) => isInside(s, resolved));
 		if (fromSource && kind === "read") return undefined;
+		// What this agent's browser downloaded lies in pine's data folder: read-only, never written.
+		const fromDownload = Boolean(roots.downloads && isInside(roots.downloads, resolved));
+		if (fromDownload) return kind === "read" ? undefined : `${target} is a file the browser downloaded. You can read it, not change it: copy it into your workspace (${roots.workspace}) and work on the copy`;
 		if (roots.secrets.some((s) => isInside(s, resolved))) return fromSource ? `${target} is a file an event source received. You can read it, not change it: copy it into your workspace (${roots.workspace}) and work on the copy` : `${target} is not accessible to agents`;
 		// Spilled tool outputs of the conversation's ACP session (e.g. Antigravity's .system_generated): read-only, never written.
 		const fromAcp = (roots.acpRead ?? []).some((s) => isInside(s, resolved));
@@ -269,7 +283,7 @@ export function outsidePath(roots: Roots, kind: "read" | "write", given: string,
  */
 export function shellRefuses(roots: Roots, kind: "read" | "write", p: string): boolean {
 	if (kind === "write") return !roots.write.some((r) => isInside(r, p));
-	return isInside(realish(os.homedir()), p) && ![...roots.read, ...roots.sources, ...(roots.acpRead ?? [])].some((r) => isInside(r, p));
+	return isInside(realish(os.homedir()), p) && ![...roots.read, ...roots.sources, ...(roots.acpRead ?? []), ...(roots.downloads ? [roots.downloads] : [])].some((r) => isInside(r, p));
 }
 
 /**
@@ -465,10 +479,10 @@ export function sandboxProfile(_cfg: PineConfig, agent: AgentConfig, roots: Root
 		// What no run writes, in any variant (`Roots.fixed`): a worktree's pointers to its git folder,
 		// and the worktrees of other conversations that lie in the folder.
 		...(roots.fixed?.length || roots.folder ? [`(deny file-write* ${subpaths(roots.fixed ?? [])}${roots.folder ? ` (regex #"^${rx(roots.folder)}/(.*/)?\\.pine/worktrees(/|$)")` : ""}${said})`] : []),
-		// What its event sources received and read-only ACP session output folders: read, and nothing more.
+		// What its event sources received, browser downloads, and read-only ACP session output folders: read, and nothing more.
 		// The folders on the way there can be seen to exist, which a program that resolves a path needs, and not listed.
 		...(() => {
-			const ro = [...roots.sources, ...(roots.acpRead ?? [])];
+			const ro = [...roots.sources, ...(roots.acpRead ?? []), ...(roots.downloads && present(roots.downloads) ? [roots.downloads] : [])];
 			return ro.length
 				? [
 						`(allow file-read* ${subpaths(ro)})`,
@@ -679,6 +693,7 @@ export function sandboxArgv(cfg: PineConfig, agent: AgentConfig, roots: Roots, v
 			fixed: [...(roots.fixed ?? []), ...(roots.folder ? [path.join(roots.folder, ".pine", "worktrees")] : [])].filter(present),
 			sources: roots.sources.filter(present),
 			acpRead: (roots.acpRead ?? []).filter(present),
+			downloads: roots.downloads && present(roots.downloads) ? roots.downloads : undefined,
 			network: net,
 			sharedTmp: agent.sandbox.sharedTmp,
 			variant: v,
@@ -728,7 +743,7 @@ export function findTools(): Promise<void> {
 	toolsFound ??= new Promise((resolve) => {
 		const find = (tool: string, then: () => void) => {
 			try {
-				execFile("/usr/bin/xcrun", ["--find", tool], { timeout: 20_000 }, () => then()).on("error", () => then());
+				execFile("/usr/bin/xcrun", ["--find", tool], { timeout: 20_000 }, then);
 			} catch {
 				then();
 			}
@@ -740,7 +755,7 @@ export function findTools(): Promise<void> {
 					resolve();
 					find("python3", () => find("make", () => find("cc", () => {})));
 				});
-			}).on("error", () => resolve());
+			});
 		} catch {
 			resolve();
 		}
@@ -815,10 +830,7 @@ export function shellEnv(agent: AgentConfig, roots: Roots, sessionEnv: NodeJS.Pr
 
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
-/** Glob with `*` only, anchored. */
-export function globMatch(pattern: string, value: string): boolean {
-	return new RegExp(`^${pattern.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[\\s\\S]*")}$`).test(value);
-}
+export { globMatch };
 
 /** "tool" or "tool:argument-glob". The argument is the command, topic, agent or path the call is about. */
 export function matchesToolPattern(patterns: readonly string[], tool: string, subject: string): boolean {
@@ -831,6 +843,9 @@ export function matchesToolPattern(patterns: readonly string[], tool: string, su
 /** The part of a tool call a person needs to see to judge it. */
 export function toolSubject(tool: string, input: any): string {
 	if (!input || typeof input !== "object") return "";
+	if (Array.isArray(input.paths) && input.paths.length && (tool.endsWith("__browser_file_upload") || tool.endsWith("__browser_drop") || tool === "browser_file_upload" || tool === "browser_drop")) {
+		return input.paths.filter((p: unknown): p is string => typeof p === "string").join(", ");
+	}
 	const v = tool === "download" ? input.url : tool === "send" ? input.source : (input.command ?? input.topic ?? input.agent ?? input.path ?? input.url ?? input.key ?? input.query ?? input.app);
 	return typeof v === "string" ? v : "";
 }
@@ -990,7 +1005,6 @@ export interface ApprovalRequest {
 	root?: number;
 	/** Provenance resolved by the daemon from the owning conversation (so multi-agent UIs can show and group requests). */
 	session?: string;
-	group?: string;
 	folder?: string;
 	branch?: string;
 	title?: string;
@@ -1017,7 +1031,7 @@ export interface ApprovalRequest {
 	 * Values only the owner has and that must not pass through a model: a password, a token. The
 	 * owner types them where the question is shown. A yes without them is not a yes.
 	 */
-	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
+	inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>;
 	/** A choice of a sign-in's (`sign_in`) rather than a permission: the one picked comes back as the input `answer`. */
 	choices?: string[];
 }
@@ -1026,6 +1040,8 @@ export interface ApprovalRequest {
 export interface QuestionOption {
 	label: string;
 	description?: string;
+	/** Local image, video, or audio path inside the agent's workspace, designs, or conversation folder (never a URL). */
+	media?: string;
 }
 
 export interface ApprovalDecision {
@@ -1040,7 +1056,7 @@ export interface ApprovalDecision {
 }
 
 /** Provenance fields attached to an approval request from its owning conversation. */
-export type ApprovalContext = Partial<Pick<ApprovalRequest, "session" | "group" | "folder" | "branch" | "title">>;
+export type ApprovalContext = Partial<Pick<ApprovalRequest, "session" | "folder" | "branch" | "title">>;
 
 /** Human-in-the-loop gate. Requests are events; anything that can reach the owner may answer them. */
 export class Approvals {
@@ -1056,7 +1072,7 @@ export class Approvals {
 		this.timeoutMs = timeoutMs;
 	}
 
-	/** Supplies conversation provenance (session, group, folder, branch, title) for every incoming request. */
+	/** Supplies conversation provenance (session, folder, branch, title) for every incoming request. */
 	setContext(fn: (req: ApprovalRequest) => ApprovalContext | undefined): void {
 		this.contextFor = fn;
 	}
@@ -1066,27 +1082,36 @@ export class Approvals {
 	 * action nobody looked at.
 	 */
 	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal): Promise<ApprovalDecision> {
-		const details = clipDetails(r.details);
-		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), ...(details ? { details } : {}), id: crypto.randomBytes(4).toString("hex"), expires: Date.now() + this.timeoutMs };
+		if (signal?.aborted) return Promise.resolve({ allow: false, by: "aborted", always: false });
+		let id: string;
+		do id = crypto.randomBytes(4).toString("hex"); while (this.open.has(id));
+		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), details: clipDetails(r.details), id, expires: Date.now() + this.timeoutMs };
 		const ctx = this.contextFor?.(req);
 		if (ctx) {
 			if (ctx.session && !req.session) req.session = ctx.session;
-			if (ctx.group && !req.group) req.group = ctx.group;
 			if (ctx.folder && !req.folder) req.folder = ctx.folder;
 			if (ctx.branch && !req.branch) req.branch = ctx.branch;
 			if (ctx.title && !req.title) req.title = ctx.title;
 		}
-		return new Promise((resolve) => {
-			const finish = (allow: boolean, by: string, always = false, values?: Record<string, string>, persist = false) => {
-				const entry = this.open.get(req.id);
-				if (!entry) return;
+		return new Promise((resolve, reject) => {
+			const onAbort = () => finish(false, "aborted");
+			const close = () => {
 				clearTimeout(entry.timer);
-				this.open.delete(req.id);
+				signal?.removeEventListener("abort", onAbort);
+				this.open.delete(id);
+			};
+			const finish = (allow: boolean, by: string, always = false, values?: Record<string, string>, persist = false) => {
+				if (this.open.get(id) !== entry) return;
+				close();
 				const persisted = allow && persist && req.persist !== undefined;
 				const remembered = allow && (always || persisted) && req.remember !== undefined;
 				// What the owner typed goes to whoever asked, and nowhere else: not into this event.
-				this.bus.publish("approval/decided", { id: req.id, allow, by, agent: req.agent, tool: req.tool, always: remembered || undefined, remember: remembered ? req.remember : undefined, persist: persisted ? req.persist : undefined }, { source: "approvals" });
-				resolve({ allow, by, always: remembered, ...(persisted ? { persist: true } : {}), values: allow ? values : undefined });
+				try {
+					this.bus.publish("approval/decided", { id, allow, by, agent: req.agent, tool: req.tool, always: remembered || undefined, remember: remembered ? req.remember : undefined, persist: persisted ? req.persist : undefined }, { source: "approvals" });
+					resolve({ allow, by, always: remembered, ...(persisted ? { persist: true } : {}), values: allow ? values : undefined });
+				} catch (error) {
+					reject(error);
+				}
 			};
 			const arm = () => {
 				const timer = setTimeout(() => finish(false, "timeout"), this.timeoutMs);
@@ -1103,16 +1128,21 @@ export class Approvals {
 					entry.timer = arm();
 				},
 			};
-			this.open.set(req.id, entry);
-			signal?.addEventListener("abort", () => finish(false, "aborted"), { once: true });
-			this.log.info(`approval ${req.id} requested: ${req.agent} wants ${req.tool} (${req.why})`);
-			this.bus.publish("approval/requested", req, { source: "approvals" });
+			this.open.set(id, entry);
+			signal?.addEventListener("abort", onAbort, { once: true });
+			try {
+				this.log.info(`approval ${id} requested: ${req.agent} wants ${req.tool} (${req.why})`);
+				this.bus.publish("approval/requested", req, { source: "approvals" });
+			} catch (error) {
+				close();
+				reject(error);
+			}
 		});
 	}
 
 	/** The fields of an open request that a yes has to come with and that `values` does not have. */
 	missing(id: string, values?: Record<string, string>): string[] {
-		return (this.open.get(id)?.req.inputs ?? []).filter((i) => !String(values?.[i.name] ?? "").trim()).map((i) => i.name);
+		return (this.open.get(id)?.req.inputs ?? []).filter((i) => !i.optional && !String(values?.[i.name] ?? "").trim()).map((i) => i.name);
 	}
 
 	/** Returns false when the id is unknown or already answered, or when a yes lacks what the request asks the owner to type. */

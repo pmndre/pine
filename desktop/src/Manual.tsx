@@ -7,7 +7,7 @@ import { BookOpenIcon, ChevronLeftIcon, ChevronRightIcon, SearchIcon } from "luc
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -17,6 +17,9 @@ import { Sidebar as SidebarRoot, SidebarContent, SidebarGroup, SidebarGroupConte
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { api, type ManualChapter, type ManualHit, type ManualText } from "./api.ts";
+import { manualLiteral, useManualSearch } from "./hooks/use-manual-search.ts";
+import { stripMarkdown } from "./text.ts";
+import { resultKeys } from "./lists.tsx";
 import { Markdown } from "./markdown.tsx";
 import { store, useModel, useSignal } from "./model.ts";
 import { useLoad } from "./use-load.ts";
@@ -40,8 +43,12 @@ function resolve(href: string, here: string, book: ManualChapter[] | undefined, 
 	return { chapter, section: found?.id ?? exact };
 }
 
-/** The line a search matched, as words: the table's bars and the code marks of Markdown taken out. */
-const plainLine = (line: string) => line.replace(/`/g, "").replace(/\s*\|\s*/g, " · ").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").trim();
+/** Leave code out of the Markdown cleanup. Only bars between table cells become separators. */
+function plainLine(line: string) {
+	const code: string[] = [];
+	const prose = line.replace(/(`{1,2})([^`]+)\1/g, (_, _ticks, text: string) => `\0${code.push(manualLiteral(text)) - 1}\0`);
+	return stripMarkdown(prose.replace(/(?<!\\)\|/g, " · ")).replace(/\0(\d+)\0/g, (mark, i) => code[i] ?? mark);
+}
 
 export function Manual() {
 	const s = useModel(store);
@@ -52,8 +59,11 @@ export function Manual() {
 	const text = useLoad(() => api.manualChapter(chapterId), [chapterId]);
 	const shown = text.data?.id === chapterId ? text.data : undefined;
 	const [query, setQuery] = useState("");
-	const searching = query.trim() !== "";
-	const [hits, setHits] = useState<{ q: string; list: ManualHit[] }>();
+	const term = query.trim();
+	const searching = term !== "";
+	const { hits, error, retry } = useManualSearch(term, 150);
+	// A palette result can open a section while this tab is still showing search results.
+	useEffect(() => setQuery(""), [at.n]);
 	const [current, setCurrent] = useState<string>();
 	const [open, setOpen] = useState<Set<string>>(() => new Set([at.chapter]));
 	// The search is in the left column where there is room and above the text where there is not: two fields, one shown.
@@ -65,16 +75,12 @@ export function Manual() {
 	const page = useRef<HTMLDivElement>(null);
 
 	// ⌘F (the menu's Find) searches the manual while it is in front.
-	useSignal("find", () => (field()?.focus(), field()?.select()));
-
-	// The search asks the daemon once the typing pauses; what it found stays until the next answer.
-	useEffect(() => {
-		const q = query.trim();
-		if (!q) return setHits(undefined);
-		let live = true;
-		const t = setTimeout(() => void api.manualSearch(q).then((list) => live && setHits({ q, list }), () => live && setHits({ q, list: [] })), 150);
-		return () => ((live = false), clearTimeout(t));
-	}, [query]);
+	useSignal("find", () => {
+		if (s.active?.kind !== "manual") return;
+		const input = field();
+		input?.focus();
+		input?.select();
+	});
 
 	// The chapter in front is open in the list on the left, and in sight there.
 	// Block bodies: a newer Chromium's scrollIntoView returns a promise, which React would take for the effect's clean-up.
@@ -106,7 +112,10 @@ export function Manual() {
 		row.scrollIntoView({ block: "center" });
 		row.setAttribute("data-found", "");
 		const t = setTimeout(() => row.removeAttribute("data-found"), 1600);
-		return () => clearTimeout(t);
+		return () => {
+			clearTimeout(t);
+			row.removeAttribute("data-found");
+		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [at.n, shown, searching]);
 
@@ -138,7 +147,7 @@ export function Manual() {
 	} }), [chapterId, chapters, shown]);
 	const pick = (h: ManualHit) => go({ chapter: h.chapter, section: h.section, row: h.row ? h.title : undefined });
 	const keys = (e: React.KeyboardEvent<HTMLInputElement>) => {
-		if (e.key === "Enter" && hits?.list[0]) (e.preventDefault(), pick(hits.list[0]));
+		if (e.key === "Enter" && hits?.[0]) (e.preventDefault(), pick(hits[0]));
 		else if (e.key === "ArrowDown") (e.preventDefault(), root.current?.querySelector<HTMLElement>("[data-result]")?.focus());
 		else if (e.key === "Escape" && query) (e.preventDefault(), e.stopPropagation(), setQuery(""));
 	};
@@ -181,7 +190,7 @@ export function Manual() {
 																			<SidebarMenuSub>
 																				{c.sections.map((x) => (
 																					<SidebarMenuSubItem key={x.id}>
-																						<SidebarMenuSubButton render={<button type="button" />} isActive={!searching && c.id === chapterId && sub(current) === x.id} title={x.title} onClick={() => go({ chapter: c.id, section: x.id })}>
+																						<SidebarMenuSubButton render={<button type="button" />} className="w-full" isActive={!searching && c.id === chapterId && sub(current) === x.id} title={x.title} onClick={() => go({ chapter: c.id, section: x.id })}>
 																							<span className="truncate">{x.title}</span>
 																						</SidebarMenuSubButton>
 																					</SidebarMenuSubItem>
@@ -226,10 +235,10 @@ export function Manual() {
 						) : <Skeleton className="h-8 w-48" />}
 					</div>
 					<div className="flex min-h-0 min-w-0 flex-1">
-						<ScrollArea ref={page} className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade" key={searching ? "search" : "text"}>
+						<ScrollArea ref={page} className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade" key={searching ? `search:${term}` : "text"}>
 							<ScrollContent className="flex min-h-full flex-col">
 								{searching ? (
-									<Found query={query} hits={hits} titleOf={titleOf} pick={pick} back={() => field()?.focus()} />
+									<Found query={term} hits={hits} error={error} retry={retry} titleOf={titleOf} pick={pick} back={() => field()?.focus()} />
 								) : book.error || text.error ? (
 									<Empty className="h-full">
 										<EmptyHeader>
@@ -277,7 +286,7 @@ export function Manual() {
 																<SidebarMenuSub>
 																	{x.sections.map((y) => (
 																		<SidebarMenuSubItem key={y.id}>
-																			<SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={current === y.id} title={y.title} onClick={() => go({ chapter: chapterId, section: y.id })}>
+																			<SidebarMenuSubButton render={<button type="button" />} className="w-full" size="sm" isActive={current === y.id} title={y.title} onClick={() => go({ chapter: chapterId, section: y.id })}>
 																				<span className="truncate">{y.title}</span>
 																			</SidebarMenuSubButton>
 																		</SidebarMenuSubItem>
@@ -312,23 +321,23 @@ function Search({ field, query, setQuery, keys, className }: { field: React.RefO
 }
 
 /** What a search found, the best first: where each part stands and the line of it that matched. */
-function Found({ query, hits, titleOf, pick, back }: { query: string; hits?: { q: string; list: ManualHit[] }; titleOf: (id: string) => string; pick: (h: ManualHit) => void; back: () => void }) {
-	// Up and down go from one to the next; up from the first goes back to the field.
-	const move = (e: React.KeyboardEvent<HTMLDivElement>) => {
-		if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-		const all = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-result]")];
-		const at = all.indexOf(document.activeElement as HTMLElement);
-		e.preventDefault();
-		if (e.key === "ArrowUp" && at <= 0) return back();
-		all[Math.min(all.length - 1, e.key === "ArrowDown" ? at + 1 : at - 1)]?.focus();
-	};
+function Found({ query, hits, error, retry, titleOf, pick, back }: { query: string; hits?: ManualHit[]; error?: string; retry: () => void; titleOf: (id: string) => string; pick: (h: ManualHit) => void; back: () => void }) {
 	return (
 		<div data-slot="manual-results" className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 pt-8 pb-10 @lg/manual:px-10">
 			<header className="flex flex-col gap-1">
-				<h1 className="text-xl font-semibold tracking-tight">{`“${query.trim()}”`}</h1>
-				{hits?.list.length ? <p className="text-muted-foreground">The best matches in the manual. Pick one to read it.</p> : null}
+				<h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{`“${query}”`}</h1>
+				{hits?.length ? <p className="text-muted-foreground">The best matches in the manual. Pick one to read it.</p> : null}
 			</header>
-			{!hits ? (
+			{error ? (
+				<Empty>
+					<EmptyHeader>
+						<EmptyMedia variant="icon"><SearchIcon /></EmptyMedia>
+						<EmptyTitle>Could not search the manual</EmptyTitle>
+						<EmptyDescription>{error}</EmptyDescription>
+					</EmptyHeader>
+					<EmptyContent><Button variant="outline" size="xs" onClick={retry}>Try again</Button></EmptyContent>
+				</Empty>
+			) : !hits ? (
 				<ItemGroup aria-busy="true" aria-label="Searching the manual">
 					{[0, 1, 2].map((i) => (
 						<Item key={i} variant="outline" size="sm">
@@ -339,12 +348,12 @@ function Found({ query, hits, titleOf, pick, back }: { query: string; hits?: { q
 						</Item>
 					))}
 				</ItemGroup>
-			) : hits.list.length ? (
-				<ItemGroup onKeyDown={move}>
-					{hits.list.map((h) => (
+			) : hits.length ? (
+				<ItemGroup onKeyDown={resultKeys(back)}>
+					{hits.map((h) => (
 						<Item key={h.id} data-result={h.id} variant="outline" size="sm" render={<button type="button" />} onClick={() => pick(h)}>
-							<ItemContent className="min-w-0">
-								<ItemTitle className="flex-wrap">{h.title}</ItemTitle>
+							<ItemContent className="min-w-0 wrap-anywhere">
+								<ItemTitle className="max-w-full flex-wrap">{h.title}</ItemTitle>
 								<ItemDescription className="line-clamp-1">{[titleOf(h.chapter), ...h.where.split(" › ").slice(1)].filter(Boolean).join(" › ")}</ItemDescription>
 								<ItemDescription className="line-clamp-2">{plainLine(h.line)}</ItemDescription>
 							</ItemContent>

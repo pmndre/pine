@@ -43,7 +43,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { onLines, options } from "./lib.ts";
-import { hostMatches, hostPort, isLocalName, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
+import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
+import { chromeDownloadDirs, matchDownloadedFile, matchesDownloadName } from "./chrome.ts";
+import { hostMatches, hostPort, isLocalName, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
 	headed?: boolean;
@@ -61,6 +63,11 @@ interface BrowserOptions {
 	 * the owner allowed for this conversation. Agents cannot write there.
 	 */
 	localFile?: string;
+	/**
+	 * Set by pine, not by the owner: pine's own HTTP control port, which the guard refuses
+	 * on local and private-resolving targets.
+	 */
+	controlPort?: number | null;
 	/**
 	 * Set by pine, not by the owner: this is one of the owner's own conversations, so the agent may
 	 * put the browser on the owner's screen (browser_show, browser_hide).
@@ -91,6 +98,11 @@ interface BrowserOptions {
 	 * so idle sessions never spawn `@playwright/mcp` until a browser tool is called. Agents cannot write there.
 	 */
 	cacheDir?: string | null;
+	/**
+	 * Set by pine, not by the owner: a daemon-owned folder where finished browser downloads are
+	 * moved out of the temporary scratch directory so the agent can read them.
+	 */
+	downloadDir?: string | null;
 	browser?: string;
 	executablePath?: string;
 	caps?: string;
@@ -98,8 +110,10 @@ interface BrowserOptions {
 	extraArgs?: string[];
 }
 
-/** Never offered: they execute code in this process or hand local files to a page. */
-export const ALWAYS_BLOCKED = ["browser_run_code_unsafe", "browser_file_upload", "browser_drop", "browser_install", "browser_storage_state", "browser_set_storage_state"];
+/** Never offered: they execute code in this process or touch browser binaries/raw state files. */
+export const ALWAYS_BLOCKED = ["browser_run_code_unsafe", "browser_install", "browser_storage_state", "browser_set_storage_state"];
+/** Local-file upload tools: offered only in owner conversations (`window: true`) and path-gated by the daemon. */
+export const UPLOAD_TOOLS = ["browser_file_upload", "browser_drop"];
 /**
  * This server asks Playwright for its "storage" tools to carry a login from a hidden browser to a
  * visible one. To an agent they are offered only where the owner asked for them (`caps`).
@@ -126,12 +140,12 @@ export const CHROME_TOOLS = [
 	{
 		name: "browser_to_chrome",
 		description:
-			"Move your browser into your owner's own browser (Chrome, Brave or Edge): a tab group named pine there, with your owner's logins. Call it first, before you open anything, when your owner says \"my browser\", \"Chrome\" or \"Brave\" or speaks of a tab of theirs, and when a site refuses this browser, shows a captcha or needs a login your owner has. You work only in the tabs of that group; your owner drags a tab into the group to hand it to you. It stays this way for this conversation.",
+			"Switch to Pine in Chrome: opens a \"pine\" tab group inside your owner's real browser (Chrome, Brave or Edge) where all their logins, cookies, and auth are already present. When Pine in Chrome is connected and not already active (shown in <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals/dashboards, anything needing login or auth) — or when your owner says \"my browser\", \"Chrome\" or \"Brave\" or speaks of a tab of theirs. You work only in the tabs of that group; your owner drags a tab into the group to hand it to you. It stays this way for this conversation.",
 		inputSchema: { type: "object", properties: {} },
 	},
 	{
 		name: "browser_to_pine",
-		description: "Move your browser back from your owner's own browser to pine's own. The tabs you opened there are closed; your owner's tabs stay open.",
+		description: "Switch back from your owner's real browser (Pine in Chrome) to Pine's built-in Playwright browser (isolated, no personal logins). ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome. Tabs you opened in your owner's browser are closed; their own tabs stay open.",
 		inputSchema: { type: "object", properties: {} },
 	},
 ];
@@ -142,27 +156,34 @@ export const NO_CHROME =
 /** Enough to read and operate a page; keeps the tool list short for small models. */
 export const CORE_TOOLS = [
 	"browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_find", "browser_click", "browser_type", "browser_fill_form",
-	"browser_press_key", "browser_select_option", "browser_hover", "browser_wait_for", "browser_tabs", "browser_handle_dialog", "browser_close",
+	"browser_press_key", "browser_select_option", "browser_hover", "browser_wait_for", "browser_tabs", "browser_handle_dialog", "browser_file_upload", "browser_drop", "browser_close",
 	// To look at a page the way a person does, and to see why it does not work: an agent that builds a page needs both.
 	"browser_take_screenshot", "browser_console_messages",
 	// The pointer at a free position, for what has no element to name: a canvas, a map, a drawing, a game. (This server
 	// asks Playwright for them anyway, its "vision" tools, to pass on the owner's own hand: `caps` in start.)
-	"browser_mouse_move_xy", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_wheel",
+	"browser_mouse_move_xy", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_wheel", "browser_input",
 ];
 
 export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile">): boolean {
 	if (ALWAYS_BLOCKED.includes(name) || (o.block ?? []).includes(name)) return false;
 	if (isWindowTool(name)) return o.window === true;
 	if (isChromeTool(name)) return o.window === true && typeof o.chromeFile === "string";
+	if (UPLOAD_TOOLS.includes(name) && o.window !== true) return false;
 	if (STORAGE_TOOLS.test(name) && !hasCap(o.caps, "storage")) return false;
 	const tools = o.tools ?? "core";
 	return tools === "all" ? true : (tools === "core" ? CORE_TOOLS : tools).includes(name);
 }
 
-type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile">;
+export type LookupFn = (host: string) => Promise<Array<{ address: string; family?: number }>>;
+
+type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile" | "controlPort"> & {
+	lookup?: LookupFn;
+};
 
 /** What the agent is told when a local address is refused in a conversation where the owner can be asked. */
 export const ASK_HINT = "A local address needs your owner's yes. Open it with browser_navigate (for example http://localhost:3000) and your owner is asked";
+/** What the agent is told when a private-resolving hostname is refused in an owner conversation. */
+export const PRIVATE_DNS_HINT = 'To allow a private-network hostname, add a "browser:local" permission rule for its host:port or open it directly in the browser bar';
 
 /** The local addresses the owner allowed for this conversation. Read each time: a yes applies at once. */
 function allowedLocal(o: GuardOptions): string[] {
@@ -176,23 +197,71 @@ function allowedLocal(o: GuardOptions): string[] {
 }
 
 /**
- * Resolve a host and return what the browser may connect to, or throw. For a public name that is
- * the address it resolved to; for a local address the owner allowed (host and port), the host as given.
+ * Resolve a host and return every vetted IP address the browser may connect to, or throw.
+ * DNS is ALWAYS resolved for hostnames (even owner-approved local/private names) so every
+ * resolved IP is checked against cloud metadata, pine's control port, and loopback (unless
+ * the hostname itself is loopback), and the proxy connects using only the pinned IP(s).
  */
-export async function vet(host: string, o: GuardOptions, port?: number): Promise<string> {
+async function vetAll(host: string, o: GuardOptions, port?: number): Promise<Array<{ address: string; family: number }>> {
 	const name = normalizeHost(host);
 	if (hostMatches(o.denyHosts, name)) throw new Error(`${name} is on the deny list`);
 	if (o.allowHosts?.length && !hostMatches(o.allowHosts, name)) throw new Error(`${name} is not on the allow list`);
-	if (!o.allowPrivate && (isLocalName(name) || (net.isIP(name) && isPrivateAddress(name)))) {
-		// Only a host that is local by its own name can be allowed: a name that has to be looked up
-		// could point somewhere else tomorrow.
-		if (port !== undefined && allowedLocal(o).includes(hostPort(name, port))) return name;
-		throw new Error(`${name} is a ${isLocalName(name) ? "local name" : "private address"}`);
+	if (isMetadataHost(name)) throw new Error(`${name} is a cloud metadata / link-local private address`);
+
+	const allowed = port !== undefined && allowedLocal(o).some((entry) => entry.toLowerCase() === hostPort(name, port));
+	const isIp = net.isIP(name);
+	const localByName = isLocalName(name) || (isIp !== 0 && isPrivateAddress(name));
+	const controlPort = typeof o.controlPort === "number" && o.controlPort > 0 ? o.controlPort : undefined;
+
+	if (controlPort !== undefined && port === controlPort && localByName) {
+		throw new Error(`${hostPort(name, port)} is pine's own control port`);
 	}
-	const addrs = net.isIP(name) ? [{ address: name }] : await dns.promises.lookup(name, { all: true });
+	if (!o.allowPrivate && localByName && !allowed) {
+		throw new Error(`${name} is a ${isIp ? "private address" : "local name"}`);
+	}
+
+	const rawAddrs = isIp
+		? [{ address: name, family: isIp }]
+		: await (o.lookup ? o.lookup(name) : dns.promises.lookup(name, { all: true }));
+	const addrs = rawAddrs.map((a) => {
+		const address = normalizeHost(a.address);
+		const family = a.family ?? net.isIP(address);
+		if (!family) throw new Error(`${name} resolved to an invalid address (${a.address})`);
+		return { address, family };
+	});
 	if (!addrs.length) throw new Error(`${name} does not resolve`);
-	if (!o.allowPrivate && addrs.some((a) => isPrivateAddress(a.address))) throw new Error(`${name} resolves to a private address`);
-	return addrs[0].address;
+
+	const nameIsLoopback = isLoopbackHost(name);
+	for (const a of addrs) {
+		if (isMetadataHost(a.address)) {
+			throw new Error(`${name} resolves to a cloud metadata / link-local private address`);
+		}
+		if (controlPort !== undefined && port === controlPort && (isLocalName(name) || isPrivateAddress(a.address))) {
+			throw new Error(`${hostPort(name, port)} is pine's own control port`);
+		}
+		if (!nameIsLoopback && (isLoopbackHost(a.address) || isUnspecifiedAddress(a.address))) {
+			throw new Error(`${name} resolves to a loopback address`);
+		}
+	}
+	if (!o.allowPrivate && !allowed && addrs.some((a) => isPrivateAddress(a.address))) {
+		throw new Error(`${name} resolves to a private address`);
+	}
+	return addrs;
+}
+
+/** Resolve a host and return the vetted/pinned IP address the browser may connect to, or throw. */
+export async function vet(host: string, o: GuardOptions, port?: number): Promise<string> {
+	return (await vetAll(host, o, port))[0].address;
+}
+
+/** Return only the already-vetted addresses so Node never performs a second DNS lookup on connect. */
+function pinnedLookup(addrs: Array<{ address: string; family: number }>): net.LookupFunction {
+	return (_hostname, opts, cb) => {
+		const list = opts.family ? addrs.filter((a) => a.family === opts.family) : addrs;
+		const chosen = list.length ? list : addrs;
+		if (opts.all) return cb(null, chosen);
+		cb(null, chosen[0].address, chosen[0].family);
+	};
 }
 
 /**
@@ -211,6 +280,18 @@ export const NO_WAY_AROUND = [
 	"--no-pings",
 ];
 
+/** Both browser servers are private to this machine. Reject startup if the port cannot be bound. */
+async function listen(server: http.Server): Promise<number> {
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			server.off("error", reject);
+			resolve();
+		});
+	});
+	return (server.address() as net.AddressInfo).port;
+}
+
 /** A forward proxy that only lets vetted destinations through. */
 export async function startGuardProxy(o: GuardOptions, log: (line: string) => void = () => {}) {
 	const refused: string[] = [];
@@ -218,7 +299,14 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 	const deny = (what: string, why: unknown) => {
 		const reason = why instanceof Error ? why.message : String(why);
 		// Where the owner can be asked, say how. Elsewhere there is nothing the agent can do.
-		const line = `${what}: ${reason}${o.localFile && / is a (local name|private address)$/.test(reason) ? `. ${ASK_HINT}` : ""}`;
+		const hint = o.localFile
+			? / is a (local name|private address)$/.test(reason)
+				? `. ${ASK_HINT}`
+				: / resolves to a private address$/.test(reason)
+					? `. ${PRIVATE_DNS_HINT}`
+					: ""
+			: "";
+		const line = `${what}: ${reason}${hint}`;
 		refused.push(line);
 		if (refused.length > 200) refused.shift();
 		log(`refused ${line}`);
@@ -226,23 +314,29 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 	};
 	const server = http.createServer(async (req, res) => {
 		// Plain http through the proxy arrives as an absolute URL.
+		req.on("error", () => res.destroy());
 		let url: URL;
 		try {
 			url = new URL(req.url ?? "");
 			if (url.protocol !== "http:") throw new Error("only http and https are proxied");
-			const address = await vet(url.hostname, o, Number(url.port || 80));
+			const port = Number(url.port || 80);
+			const addrs = await vetAll(url.hostname, o, port);
+			if (res.destroyed) return;
 			const headers = { ...req.headers };
 			delete headers["proxy-connection"];
 			delete headers["proxy-authorization"];
-			const upstream = http.request({ host: address, port: Number(url.port || 80), method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host } }, (up) => {
+			const target = addrs.length === 1
+				? { host: addrs[0].address, port }
+				: { host: normalizeHost(url.hostname), port, lookup: pinnedLookup(addrs), autoSelectFamily: true };
+			const upstream = http.request({ ...target, method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host } }, (up) => {
 				if (!res.headersSent) res.writeHead(up.statusCode ?? 502, up.headers);
+				up.on("error", () => res.destroy());
 				up.pipe(res);
 			});
 			upstream.on("error", () => {
 				if (!res.headersSent) res.writeHead(502).end();
 				else res.destroy();
 			});
-			req.on("error", () => upstream.destroy());
 			res.on("close", () => {
 				if (!res.writableEnded) upstream.destroy();
 			});
@@ -252,13 +346,19 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 			else res.destroy();
 		}
 	});
+	// CONNECT sockets leave the HTTP server's pool, so closeAllConnections alone misses them.
+	const tunnels = new Set<net.Socket>();
 	server.on("connect", async (req, client: net.Socket, head) => {
+		tunnels.add(client);
+		client.once("close", () => tunnels.delete(client));
+		client.on("error", () => client.destroy());
 		const m = (req.url ?? "").match(/^(.+):(\d+)$/);
 		try {
 			if (!m) throw new Error("bad CONNECT target");
-			const address = await vet(m[1], o, Number(m[2]));
+			const port = Number(m[2]);
+			const addrs = await vetAll(m[1], o, port);
 			if (client.destroyed) return;
-			const upstream = net.connect(Number(m[2]), address, () => {
+			const onConnect = () => {
 				if (client.destroyed) {
 					upstream.destroy();
 					return;
@@ -267,22 +367,25 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 				if (head.length) upstream.write(head);
 				upstream.pipe(client);
 				client.pipe(upstream);
-			});
-			const close = () => {
-				upstream.destroy();
-				client.destroy();
 			};
-			upstream.on("error", close);
+			const upstream = addrs.length === 1
+				? net.connect(port, addrs[0].address, onConnect)
+				: net.connect({ host: normalizeHost(m[1]), port, lookup: pinnedLookup(addrs), autoSelectFamily: true }, onConnect);
+			upstream.on("error", () => upstream.destroy());
 			upstream.on("close", () => client.destroy());
-			client.on("error", close);
 			client.on("close", () => upstream.destroy());
 		} catch (e) {
 			deny(req.url ?? "?", e);
 			if (!client.destroyed) client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
 		}
 	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	return { port: (server.address() as net.AddressInfo).port, refused, close: () => new Promise<void>((r) => (server.closeAllConnections(), server.close(() => r()))) };
+	const port = await listen(server);
+	const close = () => new Promise<void>((resolve) => {
+		server.close(() => resolve());
+		server.closeAllConnections();
+		for (const socket of tunnels) socket.destroy();
+	});
+	return { port, refused, close };
 }
 
 /**
@@ -296,13 +399,119 @@ export function inlineFiles(text: string, scratch: string, limit = 24_000): stri
 		try {
 			const real = fs.realpathSync(file);
 			if (!real.startsWith(root + path.sep)) return whole;
-			const bytes = fs.readFileSync(real);
-			// A screenshot or a PDF: the picture itself comes with the result, its bytes are not text.
-			if (bytes.subarray(0, 4096).includes(0)) return `${label}: saved as ${real}`;
-			const content = bytes.toString("utf8");
 			const max = /snapshot/i.test(label) ? limit : 2000;
-			const body = content.length > max ? `${content.slice(0, max)}\n[cut: ${content.length - max} more characters; use browser_find to locate things on a long page]` : content;
-			return `${label}:\n${body.trimEnd()}`;
+			const stat = fs.statSync(real);
+			if (!stat.isFile()) return whole;
+			// Three bytes per UTF-16 code unit cover any UTF-8 text. Don't read a whole screenshot or log.
+			const bytes = Buffer.allocUnsafe(Math.min(stat.size, Math.max(8192, max * 3 + 3)));
+			const fd = fs.openSync(real, "r");
+			let read: number;
+			try {
+				read = fs.readSync(fd, bytes);
+			} finally {
+				fs.closeSync(fd);
+			}
+			if (bytes.subarray(0, Math.min(read, 4096)).includes(0)) return `${label}: saved as ${real}`;
+			const content = bytes.toString("utf8", 0, read);
+			if (content.length <= max && read === stat.size) return `${label}:\n${content.trimEnd()}`;
+			const preview = content.slice(0, max);
+			const more = read === stat.size ? `${content.length - max} more characters` : `${stat.size - Buffer.byteLength(preview)} more bytes`;
+			return `${label}:\n${preview}\n[cut: ${more}; use browser_find to locate things on a long page]`;
+		} catch {
+			return whole;
+		}
+	});
+}
+
+/** Maximum size of a single browser download moved into the agent's download folder (500 MB). */
+const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
+/** Maximum size of a single local file staged for browser upload (500 MB). */
+const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+/** Filenames treated as instructions by pine or coding agents: downloaded copies are prefixed so they never collide. */
+const INSTRUCTION_NAMES = new Set(["agents.md", "soul.md", "tools.md", "memory.md", "user.md", "skill.md", "claude.md", "gemini.md", "cursorrules", ".cursorrules"]);
+
+/** Sanitize a downloaded file's name to a plain, non-instruction basename. */
+function safeDownloadName(raw: string): string {
+	let name = path.basename(String(raw ?? "").replace(/[\\/]+$/, "")).replace(/[^A-Za-z0-9._ -]+/g, "_").trim().slice(-120).replace(/^\.+/, "") || "download";
+	if (INSTRUCTION_NAMES.has(name.toLowerCase())) name = `download-${name}`;
+	return name;
+}
+
+/**
+ * Playwright MCP confines file access to its `--output-dir` (`scratch`). Copy validated upload
+ * files into a fresh subfolder of `scratch` preserving each file's basename so `<input type="file">`
+ * sees the original filename while Playwright's own root restriction stays intact.
+ */
+export function stageUploads(paths: unknown[], scratch: string, seq: number): { staged: string[]; dir: string } {
+	const dir = path.join(scratch, "uploads", String(seq));
+	const staged: string[] = [];
+	const used = new Set<string>();
+	try {
+		for (const raw of paths) {
+			if (typeof raw !== "string" || !raw.trim()) throw new Error("Each entry in paths must be a non-empty file path.");
+			const expanded = /^~(?:\/|\\)/.test(raw.trim()) ? path.join(os.homedir(), raw.trim().slice(2)) : raw.trim();
+			let real: string;
+			try {
+				real = fs.realpathSync(expanded);
+			} catch {
+				throw new Error(`File not found: ${raw}`);
+			}
+			const stat = fs.statSync(real);
+			if (!stat.isFile()) throw new Error(`Not a regular file: ${raw}`);
+			if (stat.size > MAX_UPLOAD_BYTES) throw new Error(`File is too large to upload (over 500 MB): ${raw}`);
+			const base = path.basename(real) || "file";
+			const sub = used.has(base.toLowerCase()) ? path.join(dir, String(staged.length + 1)) : dir;
+			used.add(base.toLowerCase());
+			fs.mkdirSync(sub, { recursive: true, mode: 0o700 });
+			const dest = path.join(sub, base);
+			fs.copyFileSync(real, dest);
+			staged.push(dest);
+		}
+		return { staged, dir };
+	} catch (e) {
+		fs.rmSync(dir, { recursive: true, force: true });
+		throw e;
+	}
+}
+
+/**
+ * Playwright saves downloaded files into this server's temporary scratch folder (which is outside
+ * the agent's sandbox and deleted on restart/close) and prints `- Downloaded file <name> to "<path>"`.
+ * Move finished downloads from `scratch` into `downloadDir` and rewrite the reported path so the
+ * agent can read them directly.
+ */
+export function collectDownloads(text: string, scratch: string, downloadDir?: string | null): string {
+	if (!downloadDir || !text.includes("Downloaded file ")) return text;
+	let root: string;
+	try {
+		root = fs.realpathSync(scratch);
+	} catch {
+		return text;
+	}
+	return text.replace(/^(- Downloaded file )(.+?)( to ")((?:\/|[A-Za-z]:\\)[^"\r\n]+)(")$/gm, (whole, head, label, mid, file, tail) => {
+		try {
+			const real = fs.realpathSync(file);
+			if (!real.startsWith(root + path.sep)) return whole;
+			const stat = fs.statSync(real);
+			if (!stat.isFile() || stat.size > MAX_DOWNLOAD_BYTES) return whole;
+			fs.mkdirSync(downloadDir, { recursive: true, mode: 0o700 });
+			const base = safeDownloadName(label || path.basename(real));
+			const ext = path.extname(base);
+			const stem = base.slice(0, base.length - ext.length);
+			let dest = path.join(downloadDir, base);
+			for (let n = 2; n < 10_000; n++) {
+				try {
+					fs.copyFileSync(real, dest, fs.constants.COPYFILE_EXCL);
+					break;
+				} catch (e: any) {
+					if (e?.code !== "EEXIST") throw e;
+					dest = path.join(downloadDir, `${stem}-${n}${ext}`);
+				}
+			}
+			try {
+				fs.unlinkSync(real);
+			} catch {}
+			return `${head}${label}${mid}${dest}${tail}`;
 		} catch {
 			return whole;
 		}
@@ -615,11 +824,15 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 	const body = (req: http.IncomingMessage) =>
 		new Promise<any>((resolve, reject) => {
 			let text = "";
+			const limit = 200_000;
+			req.setEncoding("utf8");
 			req.on("data", (chunk) => {
+				if (text.length > limit) return;
 				text += chunk;
-				if (text.length > 200_000) reject(new Error("too long"));
+				if (text.length > limit) reject(new Error("too long"));
 			});
 			req.on("end", () => {
+				if (text.length > limit) return;
 				try {
 					resolve(JSON.parse(text || "{}"));
 				} catch (e) {
@@ -651,19 +864,29 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 			json({ error: e instanceof Error ? e.message : String(e) }, 400);
 		}
 	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const port = (server.address() as net.AddressInfo).port;
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	// Whole or not at all: the daemon may be reading at this moment.
-	fs.writeFileSync(`${file}.tmp`, JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
-	fs.renameSync(`${file}.tmp`, file);
+	const port = await listen(server);
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		// Whole or not at all: the daemon may be reading at this moment.
+		fs.writeFileSync(tmp, JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
+		fs.renameSync(tmp, file);
+	} catch (e) {
+		server.close();
+		server.closeAllConnections();
+		fs.rmSync(tmp, { force: true });
+		throw e;
+	}
 	return {
 		port,
 		token,
 		close: () => {
-			fs.rmSync(file, { force: true });
-			server.closeAllConnections();
 			server.close();
+			server.closeAllConnections();
+			try {
+				// A replacement browser may already have published its own door.
+				if (JSON.parse(fs.readFileSync(file, "utf8")).token === token) fs.rmSync(file, { force: true });
+			} catch {}
 		},
 	};
 }
@@ -693,6 +916,8 @@ export interface BrowserServer {
 	openInHost?(host: string, index: number, url: string): Promise<boolean>;
 	/** Tells the owner's own browser at `host` that the agent is done there: the tabs pine opened are closed, the owner's stay. */
 	bye?(host: string): Promise<void>;
+	/** Tabs currently attached in the owner's own browser for this room (read-only, never creates a tab). */
+	chromeTabs?(host: string): Promise<Array<{ title: string; url: string }> | undefined>;
 	/** Optional cache file and key for Playwright's `tools/list` so idle sessions never spawn `@playwright/mcp` until a browser tool is called. */
 	toolsCache?: ToolsCache;
 }
@@ -789,14 +1014,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let maskedGlow = false;
 	/** The address of the page that is open, to open it again after a restart. */
 	let page: string | undefined;
+	let restoring = false;
 	/** The client's first message, said again to a browser that is started later. */
 	let hello: any;
-	const retired = new Set<ChildProcess>();
+	const retired = new WeakSet<ChildProcess>();
 	const own = new Map<string, { child: ChildProcess; resolve: (msg: any) => void }>();
 	let ownIds = 0;
 	/** The tabs as the agent last saw them, while the browser has a window. */
 	let seen: Tabs | undefined;
-	const listIds = new Set<unknown>();
+	const listIds = new Map<unknown, ChildProcess>();
 	// A browser is one page at a time: calls that a model issues in parallel are run one after another,
 	// otherwise the second navigation would abort the first.
 	const waiting: any[] = [];
@@ -806,9 +1032,14 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let child: ChildProcess | undefined;
 	let starting: { promise: Promise<ChildProcess>; token: { cancelled: boolean } } | undefined;
 
-	const failOwn = (forChild?: ChildProcess, message = "the browser ended") => {
-		for (const entry of [...own.values()]) {
-			if (!forChild || entry.child === forChild) entry.resolve({ error: { message } });
+	const failOwn = (forChild: ChildProcess, message = "the browser ended") => {
+		for (const entry of own.values()) {
+			if (entry.child === forChild) entry.resolve({ error: { message } });
+		}
+		for (const [id, target] of listIds) {
+			if (target !== forChild) continue;
+			listIds.delete(id);
+			io.send({ jsonrpc: "2.0", id, error: { code: -32603, message } });
 		}
 	};
 	const resetState = () => {
@@ -831,14 +1062,33 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			target.kill();
 		} catch {}
 	};
-	const filterTools = (raw: any[]) => [...raw.filter((t: any) => toolAllowed(t.name, o)), ...[...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o))];
+	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
+	// Never forward a caller's code or filename to Playwright's script runner. Only the
+	// checked plan crosses the private IPC channel, once, for the current guarded call.
+	let playing: { call: any; id: number; plan?: BrowserPlan } | undefined;
+	const cancelledInput = new WeakSet<object>();
+	const cancelInput = (call: object) => {
+		cancelledInput.add(call);
+		if (playing && playing.call === call && child?.connected) {
+			playing.plan = undefined;
+			child.send({ id: playing.id }, () => {});
+		}
+	};
 
 	const start = (): ChildProcess => {
 		const c = io.launch(headed, hosted);
-		c.on("exit", () => {
+		c.on("message", (msg: any) => {
+			if (child !== c || !c.connected || !playing || playing.call !== inFlight || msg?.input !== playing.id) return;
+			c.send({ id: playing.id, plan: playing.plan, hosted: !!hosted }, () => {});
+			playing.plan = undefined;
+		});
+		// A failed spawn emits error and close, but no exit. A pipe can also break during shutdown.
+		c.stdin?.on("error", () => {});
+		c.on("error", (e) => failOwn(c, e.message));
+		c.once("close", () => {
 			failOwn(c);
 			if (retired.delete(c)) return;
-			if (child === c) child = undefined;
+			if (child === c) { child = undefined; playing = undefined; }
 			if (closing || !hello) return io.ended();
 			const now = Date.now();
 			recentExits = recentExits.filter((t) => now - t < 10_000);
@@ -880,7 +1130,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			}
 			return c;
 		} catch (e) {
-			if (child === c) retireChild(c);
+			if (!closing && child === c) retireChild(c);
 			throw e;
 		}
 	};
@@ -914,6 +1164,30 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		return { ok: !msg.error && !msg.result?.isError, text: inlineFiles(textOf(msg), io.scratch) };
 	};
 
+	const forward = (msg: any) => {
+		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
+			msg.params.arguments.key = browserShortcut(msg.params.arguments.key);
+		}
+		if (UPLOAD_TOOLS.includes(String(msg.params?.name)) && Array.isArray(msg.params?.arguments?.paths) && msg.params.arguments.paths.length > 0) {
+			try {
+				const { staged } = stageUploads(msg.params.arguments.paths, io.scratch, ++ownIds);
+				return write({ jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: { ...msg.params, arguments: { ...msg.params.arguments, paths: staged } } });
+			} catch (e) {
+				return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: (e as Error).message }], isError: true } }, msg);
+			}
+		}
+		if (msg.params?.name !== BROWSER_INPUT.name) return write(msg);
+		try {
+			if (cancelledInput.has(msg)) throw new Error("Browser input cancelled.");
+			const plan = browserPlan(msg.params.arguments, (name) => toolAllowed(name, o), o.images !== false);
+			playing = { call: msg, id: ++ownIds, plan };
+			const code = `async page => page.pineInput(${playing.id})`;
+			write({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name: "browser_run_code_unsafe", arguments: { code, _meta: { json: true } } } });
+		} catch (e) {
+			answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: (e as Error).message }], isError: true } }, msg);
+		}
+	};
+
 	/** The tabs as last observed: returned immediately by view.state() while another call is in flight. */
 	let lastTabs: Tabs | undefined;
 	/** The tabs as they are: their addresses in order, and which one the agent works in. */
@@ -927,6 +1201,9 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (ms && ms > 0) glowShown = true;
 		await ask("tools/call", { name: "browser_run_code_unsafe", arguments: { code: AGENT_GLOW.replace("__GLOW__", () => literal({ ms, mask })) } }, 5000).catch(() => {});
 	};
+	/** Read-only snapshot of tabs currently open in Pine in Chrome (never calls Playwright's ensureTab). */
+	const chromeLive = async (): Promise<Array<{ title: string; url: string }> | undefined> => (inChrome && hosted && io.chromeTabs ? io.chromeTabs(hosted).catch(() => undefined) : undefined);
+
 	/**
 	 * With a window, the owner uses the same browser. Before a call of the agent's, look whether
 	 * the tabs are still as the agent last saw them. If not, the agent is moved to the tab that
@@ -936,6 +1213,22 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const guarded = async (msg: any) => {
 		const startedChild = child;
 		try {
+			const toolName = String(msg.params?.name ?? "");
+			// If the owner already closed the Chrome tab group, clear local state before calling
+			// browser_tabs(list) — Playwright's ensureTab() would otherwise recreate an about:blank tab group.
+			const liveChrome = await chromeLive();
+			if (inFlight !== msg || child !== startedChild) return;
+			if (liveChrome !== undefined && liveChrome.length === 0) {
+				resetState();
+				if (toolName === "browser_close" || (toolName === "browser_tabs" && (msg.params?.arguments?.action === "close" || msg.params?.arguments?.action === "list"))) {
+					if (!waiting.length) retireChild();
+					if (hosted && msg.params?.arguments?.action !== "list") void io.bye?.(hosted).catch(() => {});
+					return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: toolName === "browser_close" ? "No open page." : "No open tabs." }] } }, msg);
+				}
+				return void forward(msg);
+			}
+			// Never block browser_close on owner-tab changes.
+			if (toolName === "browser_close") return void forward(msg);
 			const now = seen ? await tabsNow(10_000) : undefined;
 			if (inFlight !== msg || child !== startedChild) return;
 			const front = now && seen ? changedTab(seen, now) : undefined;
@@ -948,7 +1241,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					}
 				}
 				if (inFlight !== msg || child !== startedChild) return;
-				write(payload);
+				forward(payload);
 			};
 			if (!now || front === undefined) return void (await dispatch(msg));
 			if (front !== now.current) await call("browser_tabs", { action: "select", index: front }, 10_000);
@@ -1001,7 +1294,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const run = () => {
 			if (inFlight !== current) return;
 			if (headed || hosted || shared) return void guarded(current);
-			write(current);
+			forward(current);
 		};
 		if (!child || starting) {
 			return void ensureChild()
@@ -1015,7 +1308,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const unsaid = (): string[] => {
 		const fresh: string[] = [];
 		for (const line of io.refused) {
-			const what = line.match(/^(.*?): \S+ is a (?:local name|private address)/)?.[1];
+			const what = line.match(/^(.*?): \S+ (?:is a (?:local name|private address)|resolves to a private address)/)?.[1];
 			if (!what) continue;
 			let address = what;
 			try {
@@ -1142,7 +1435,22 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
 		// Only accept Playwright's structured ### Page header, never raw page output from console/find tools.
 		const toolName = current?.params?.name;
-		if (toolName !== "browser_console_messages" && toolName !== "browser_find") {
+		if (current && !mine && toolName === BROWSER_INPUT.name) {
+			playing = undefined;
+			try {
+				const response = JSON.parse(textOf(msg));
+				if (msg.result?.isError || response.error) throw new Error(response.error || "The input stopped. Check the page before retrying.");
+				const { captures, scale } = JSON.parse(response.result);
+				const content: any[] = [{ type: "text", text: `Input sent. Page scale: ${Number(scale).toFixed(2)}×. Check the result before the next edit.` }];
+				if (o.images !== false) for (const data of captures) content.push({ type: "image", mimeType: "image/jpeg", data });
+				if (response.page) content.push({ type: "text", text: `### Page\n${response.page}` });
+				msg.result = { content };
+			} catch (error) {
+				const text = error instanceof SyntaxError ? "Playwright didn't confirm the input. Check the page before retrying." : (error as Error).message;
+				msg = { jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text }], isError: true } };
+			}
+		}
+		if (!restoring && toolName !== "browser_console_messages" && toolName !== "browser_find") {
 			for (const part of msg.result?.content ?? []) {
 				if (part.type !== "text" || typeof part.text !== "string") continue;
 				const url = part.text.match(/^### Page\r?\n- Page URL: (\S+)/m)?.[1];
@@ -1160,7 +1468,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (closed) ((page = undefined), (lastTabs = undefined), (glowShown = false), (maskedGlow = false), (navigating = undefined));
 		else if (current) navigating = undefined;
 		if (closed && inChrome && hosted) void io.bye?.(hosted).catch(() => {});
-		for (const part of msg.result?.content ?? []) if (part.type === "text" && typeof part.text === "string") part.text = inlineFiles(part.text, io.scratch);
+		for (const part of msg.result?.content ?? []) if (part.type === "text" && typeof part.text === "string") part.text = collectDownloads(inlineFiles(part.text, io.scratch), io.scratch, o.downloadDir);
 		if (msg.result?.content && io.refused.length && msg.result.isError) msg.result.content.push({ type: "text", text: `pine: the browser was refused ${io.refused.at(-1)}` });
 		// What a page reached for by itself and did not get, the agent would otherwise only meet as an
 		// error of the page's own ("Establishing a tunnel via proxy server failed") and take for something else.
@@ -1181,17 +1489,28 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (closed && !waiting.length) retireChild();
 			return answered(msg, current);
 		}
-		void tabsNow(10_000)
-			.then(async (tabs) => {
-				if (headed && !hosted) {
-					if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
-					else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
+		const after = async () => {
+			// If the last Chrome tab was just closed (by browser_tabs close or by the owner),
+			// do not call tabsNow() — Playwright's ensureTab() would immediately recreate the tab group.
+			if (inChrome) {
+				const liveChrome = await chromeLive();
+				if (liveChrome !== undefined && liveChrome.length === 0) {
+					resetState();
+					if (!waiting.length) retireChild();
+					return;
 				}
-				// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
-				// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
-				const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;
-				if (!unseen) seen = tabs;
-			})
+			}
+			const tabs = await tabsNow(10_000);
+			if (headed && !hosted) {
+				if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
+				else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
+			}
+			// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
+			// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
+			const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;
+			if (!unseen) seen = tabs;
+		};
+		void after()
 			.catch(() => {})
 			.finally(() => answered(msg, current));
 	};
@@ -1246,6 +1565,25 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const view: BrowserView = {
 		embed: (on) => void (embedded = on),
 		state: () => {
+			if (inChrome) {
+				if (page === undefined || !child) return Promise.resolve(pack(undefined));
+				if (!io.chromeTabs || !hosted) return Promise.resolve(pack(lastTabs ?? { tabs: [{ title: "", url: page }], current: 0 }));
+				if (stating) return stating;
+				// Never call browser_tabs(list) via Playwright for Pine in Chrome: if the owner closed the
+				// tab group, Playwright's ensureTab() would recreate it immediately with about:blank.
+				return (stating = chromeLive()
+					.then((live) => {
+						if (live !== undefined && live.length === 0) {
+							if (inFlight === undefined && waiting.length === 0) {
+								resetState();
+								retireChild();
+							}
+							return pack(undefined);
+						}
+						return pack(live ? { tabs: live, current: Math.min(lastTabs?.current ?? 0, Math.max(0, live.length - 1)) } : lastTabs);
+					})
+					.finally(() => (stating = undefined)));
+			}
 			if (page === undefined || !child) return Promise.resolve(pack(undefined));
 			if (stating) return stating;
 			// Never queue periodic polls behind an in-flight call or restart, and coalesce concurrent polls into one:
@@ -1270,7 +1608,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				try {
 					// Only a picture this server asked for, where it asked for it.
 					const real = fs.realpathSync(file);
-					return real.startsWith(fs.realpathSync(io.scratch) + path.sep) && path.basename(real) === shot ? fs.readFileSync(real) : undefined;
+					return real.startsWith(fs.realpathSync(io.scratch) + path.sep) && path.basename(real) === shot && fs.statSync(real).size < 20_000_000 ? fs.readFileSync(real) : undefined;
 				} catch {
 					return undefined;
 				}
@@ -1280,7 +1618,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				// The app's own browser has the panel's size already: nothing is laid out for a picture.
 				const ops = cleanOps(given).filter((op) => !(hosted && op.do === "size"));
 				// In their own browser the owner's hand is on the page itself: none comes through a UI of pine's.
-				if (!child || inChrome || page === undefined || !ops.length) return where();
+				if (inChrome) return pack(lastTabs);
+				if (!child || page === undefined || !ops.length) return where();
 				// Looking is not touching: the pointer over the page, the wheel and the size of the room leave the agent's page where it was.
 				if (ops.some((op) => !["move", "wheel", "size"].includes(op.do))) await touch();
 				let error: string | undefined;
@@ -1406,11 +1745,12 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const state = path.join(io.scratch, `state-${process.pid}-${Date.now()}.json`);
 		try {
 			const kept = carry && at !== undefined && !failure(await ask("tools/call", { name: "browser_storage_state", arguments: { filename: state } }, 5000));
+			// The replacement starts with no page. Its navigation reply arrives before its tab list.
+			restoring = true;
+			resetState();
 			await restart(false, host);
 			if (left) await io.bye?.(left).catch(() => {});
 			inChrome = toChrome && host !== undefined;
-			page = undefined;
-			lastTabs = undefined;
 			if (kept) await ask("tools/call", { name: "browser_set_storage_state", arguments: { filename: state } }, 10_000);
 			// Never auto-navigate the owner's unproxied Chrome to a non-http(s) or local/private address.
 			const safeAt =
@@ -1422,12 +1762,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (safeAt !== undefined && !failure(await ask("tools/call", { name: "browser_navigate", arguments: { url: safeAt } }, 60_000))) {
 				// A host's browser is the owner's too: populate lastTabs/seen before flipping `open` to true.
 				seen = host ? await tabsNow() : undefined;
-				page = safeAt;
-			} else {
-				seen = undefined;
+				if (child) page = safeAt;
 			}
-			shared = false;
 		} finally {
+			restoring = false;
 			fs.rmSync(state, { force: true });
 		}
 	};
@@ -1443,6 +1781,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				wantChrome = false;
 				if (!inChrome) return say("The browser is pine's own already.");
 				const nextHost = await io.host?.();
+				const liveChrome = await chromeLive();
+				if (liveChrome !== undefined && liveChrome.length === 0) resetState();
 				if (!child && page === undefined) {
 					const left = hosted;
 					hosted = nextHost;
@@ -1474,13 +1814,14 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 	};
 
+	let hostPoll: NodeJS.Timeout | undefined;
 	if (io.host || io.chrome) {
 		let moving = false;
 		const look = async () => {
 			if (moving || closing) return;
 			const chrome = wantChrome ? await io.chrome?.().catch(() => undefined) : undefined;
 			const want = chrome ?? (await io.host?.().catch(() => undefined));
-			if (want === hosted) return;
+			if (closing || want === hosted) return;
 			if (!child && !starting) {
 				hosted = want;
 				inChrome = chrome !== undefined && want !== undefined;
@@ -1491,14 +1832,17 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			moving = false;
 		};
 		if (io.initialHost === undefined) void look();
-		setInterval(() => void look(), 2000).unref();
+		hostPoll = setInterval(() => void look(), 2000).unref();
 	}
 
 	return {
 		view,
 		child: () => child,
 		close: () => {
+			if (closing) return;
 			closing = true;
+			if (inFlight?.params?.name === BROWSER_INPUT.name) cancelInput(inFlight);
+			clearInterval(hostPoll);
 			if (starting) {
 				starting.token.cancelled = true;
 				starting = undefined;
@@ -1514,6 +1858,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			} catch {
 				return void (child?.stdin && !child.stdin.destroyed && child.stdin.writable && child.stdin.write(`${line}\n`));
 			}
+			if (!msg || closing) return;
 			if (msg.method === "initialize") {
 				hello = msg;
 				if (!child && !starting) {
@@ -1553,24 +1898,29 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					});
 					return;
 				}
-				listIds.add(msg.id);
+				listIds.set(msg.id, child);
 			}
 			if (msg.method === "notifications/cancelled" && msg.params?.requestId !== undefined) {
 				const reqId = msg.params.requestId;
 				const queued = waiting.findIndex((w) => !w.job && w.id === reqId);
 				if (queued >= 0) return void waiting.splice(queued, 1);
 				if (inFlight && !inFlight.job && inFlight.id === reqId) {
+					// During startup Playwright hasn't seen the call, so forwarding a cancellation would do nothing.
+					if (starting) {
+						starting.token.cancelled = true;
+						starting = undefined;
+						inFlight = undefined;
+						retireChild();
+						return next();
+					}
 					const cancelled = inFlight;
 					const stuckChild = child;
-					if (stuckChild) write(msg);
+					if (cancelled.params?.name === BROWSER_INPUT.name) cancelInput(cancelled);
+					else if (stuckChild) write(msg);
 					// If Playwright ignores cancellation and stays wedged, retire the child so subsequent calls are not starved.
 					setTimeout(() => {
 						if (inFlight !== cancelled || closing) return;
 						inFlight = undefined;
-						if (starting) {
-							starting.token.cancelled = true;
-							starting = undefined;
-						}
 						resetState();
 						retireChild(stuckChild ?? child);
 						next();
@@ -1646,10 +1996,99 @@ export async function appBrowser(file: string): Promise<string | undefined> {
 	return answers ? url : undefined;
 }
 
+/**
+ * Loopback hook that copies completed Pine-in-Chrome downloads from the owner's Downloads folder into
+ * Playwright's `cdpDownloads` folder. Runs inside `mcp/browser.ts` (pine's process) rather than
+ * `mcp/chrome.ts` (which inherits the browser's macOS TCC restrictions on `~/Downloads`).
+ */
+async function startChromeDownloadHook(cdpDownloads: string): Promise<{ url: string; close(): void }> {
+	const token = crypto.randomBytes(32).toString("hex");
+	const snapshots = new Map<string, Map<string, { mtimeMs: number; size: number }>>();
+	const SAFE_GUID = /^[A-Za-z0-9._-]{1,128}$/;
+	const snapshot = (dirs: string[], suggestedFilename: string) => {
+		const snap = new Map<string, { mtimeMs: number; size: number }>();
+		for (const dir of dirs) {
+			let names: string[];
+			try {
+				names = fs.readdirSync(dir);
+			} catch {
+				continue;
+			}
+			for (const name of names) {
+				if (!matchesDownloadName(name, suggestedFilename)) continue;
+				const full = path.join(dir, name);
+				try {
+					const st = fs.statSync(full);
+					if (st.isFile()) snap.set(full, { mtimeMs: st.mtimeMs, size: st.size });
+				} catch {}
+			}
+		}
+		return snap;
+	};
+	const server = http.createServer(async (req, res) => {
+		const reply = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+		if (req.headers.origin !== undefined || req.method !== "POST") return void reply(403, { ok: false });
+		const parts = (req.url ?? "/").slice(1).split("/");
+		const said = Buffer.from(parts[0] ?? "");
+		if (parts.length !== 2 || said.length !== token.length || !crypto.timingSafeEqual(said, Buffer.from(token))) return void reply(403, { ok: false });
+		const action = parts[1];
+		let raw = "";
+		for await (const chunk of req) {
+			raw += chunk;
+			if (raw.length > 16_384) return void reply(413, { ok: false });
+		}
+		let body: { guid?: unknown; suggestedFilename?: unknown; browser?: unknown; startedAt?: unknown; receivedBytes?: unknown };
+		try {
+			body = JSON.parse(raw || "{}");
+		} catch {
+			return void reply(400, { ok: false });
+		}
+		const guid = typeof body.guid === "string" && SAFE_GUID.test(body.guid) ? body.guid : undefined;
+		const suggestedFilename = typeof body.suggestedFilename === "string" && body.suggestedFilename ? body.suggestedFilename : "download";
+		const browser = typeof body.browser === "string" ? body.browser : "";
+		if (!guid) return void reply(400, { ok: false });
+		const dirs = chromeDownloadDirs(browser);
+		if (action === "start") {
+			if (snapshots.size > 64) snapshots.clear();
+			snapshots.set(guid, snapshot(dirs, suggestedFilename));
+			return void reply(200, { ok: true });
+		}
+		if (action === "finish") {
+			const before = snapshots.get(guid) ?? new Map();
+			snapshots.delete(guid);
+			const startedAt = typeof body.startedAt === "number" ? body.startedAt : Date.now() - 5_000;
+			const receivedBytes = typeof body.receivedBytes === "number" ? body.receivedBytes : 0;
+			let found: string | undefined;
+			for (const waitMs of [0, 50, 100, 200, 400]) {
+				if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+				found = matchDownloadedFile(dirs, suggestedFilename, before, startedAt, receivedBytes);
+				if (found) break;
+			}
+			if (!found) return void reply(200, { ok: false });
+			try {
+				fs.mkdirSync(cdpDownloads, { recursive: true });
+				fs.copyFileSync(found, path.join(cdpDownloads, guid));
+				return void reply(200, { ok: true });
+			} catch {
+				return void reply(200, { ok: false });
+			}
+		}
+		reply(404, { ok: false });
+	});
+	await new Promise<void>((resolve, reject) => (server.once("listening", resolve), server.once("error", reject), server.listen(0, "127.0.0.1")));
+	const port = (server.address() as net.AddressInfo).port;
+	return { url: `http://127.0.0.1:${port}/${token}`, close: () => (server.closeAllConnections(), server.close()) };
+}
+
 if (import.meta.main) {
 	const o = options<BrowserOptions>();
 	const cli = path.join(path.dirname(createRequire(import.meta.url).resolve("@playwright/mcp")), "cli.js");
 	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-"));
+	// Playwright's CDP mode sets downloadsPath = <output-dir>/traces and sends noDefaults: true
+	// (skipping Browser.setDownloadBehavior), so create traces/ and pass it on the CDP endpoint.
+	const cdpDownloads = path.join(scratch, "traces");
+	fs.mkdirSync(cdpDownloads, { recursive: true });
+	const dlHook = o.chromeFile && o.window ? await startChromeDownloadHook(cdpDownloads) : undefined;
 	const proxy = await startGuardProxy(o, (line) => process.stderr.write(`[pine browser] ${line}\n`));
 	const caps = [...new Set(["storage", "vision", ...(o.caps ?? "").split(",").map((c) => c.trim()).filter(Boolean)])].join(",");
 	// Playwright's server takes switches for the browser from a configuration file only.
@@ -1663,6 +2102,7 @@ if (import.meta.main) {
 	const args = (headed: boolean, host?: string) => [
 		cli,
 		"--config", headed ? sealed : dense,
+		"--init-page", path.join(import.meta.dirname, `browser-player${path.extname(import.meta.filename)}`),
 		"--output-dir", scratch,
 		"--ignore-roots",
 		"--file-paths", "absolute",
@@ -1672,8 +2112,8 @@ if (import.meta.main) {
 		"--image-responses", o.images === false ? "omit" : "allow",
 		"--caps", caps,
 		...(o.extraArgs ?? []),
-		// The app's browser: its tabs of this conversation, which the app puts behind this server's guard (the proxy's port goes along).
-		...(host ? ["--cdp-endpoint", `${host}/${encodeURIComponent(o.room!)}?proxy=${proxy.port}`] : own(headed)),
+		// The app's browser or Pine in Chrome: pass the guard proxy port and Playwright's CDP downloads folder.
+		...(host ? ["--cdp-endpoint", `${host}/${encodeURIComponent(o.room!)}?proxy=${proxy.port}&downloads=${encodeURIComponent(cdpDownloads)}${dlHook ? `&dlHook=${encodeURIComponent(dlHook.url)}` : ""}`] : own(headed)),
 	];
 	const own = (headed: boolean) => [
 		"--proxy-server", `http://127.0.0.1:${proxy.port}`,
@@ -1687,6 +2127,7 @@ if (import.meta.main) {
 	let door: { close(): void } | undefined;
 	const stop = () => {
 		door?.close();
+		dlHook?.close();
 		server.child()?.kill();
 		fs.rmSync(scratch, { recursive: true, force: true });
 		process.exit(0);
@@ -1704,7 +2145,7 @@ if (import.meta.main) {
 	const initialChrome = o.chrome === true && chromeFn ? await chromeFn() : undefined;
 	const initialHost = initialChrome ?? (hostFn ? await hostFn() : undefined);
 	const server = relay(o, {
-		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit"] }),
+		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit", "ipc"] }),
 		send: (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`),
 		scratch,
 		refused: proxy.refused,
@@ -1724,11 +2165,21 @@ if (import.meta.main) {
 						redirect: "error",
 						signal: AbortSignal.timeout(5_000),
 					});
+					await res.body?.cancel().catch(() => {});
 					return res.ok;
 				}
 			: undefined,
 		bye: async (host) => void (await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/bye`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000) })),
+		chromeTabs: o.room
+			? async (host) => {
+					const res = await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/tabs`, { redirect: "error", signal: AbortSignal.timeout(5_000) });
+					if (!res.ok) return undefined;
+					const data = (await res.json().catch(() => undefined)) as { tabs?: Array<{ title?: string; url?: string }> } | undefined;
+					return Array.isArray(data?.tabs) ? data.tabs.map((t) => ({ title: String(t.title ?? ""), url: String(t.url ?? "") })) : undefined;
+				}
+			: undefined,
 	});
+	process.stdout.on("error", stop);
 	process.on("SIGTERM", stop);
 	process.on("SIGINT", stop);
 	if (o.viewFile && o.window) door = await startViewDoor(server.view, o.viewFile).catch(() => undefined);

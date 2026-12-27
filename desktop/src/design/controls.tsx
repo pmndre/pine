@@ -1,5 +1,5 @@
-import { ChevronRightIcon, MessageSquarePlusIcon, PlusIcon, SendIcon, XIcon } from "lucide-react";
-import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CheckIcon, ChevronRightIcon, MessageSquarePlusIcon, PlusIcon, SendIcon, VariableIcon, XIcon } from "lucide-react";
+import { type CSSProperties, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,13 +14,24 @@ import {
 	InputGroupTextarea,
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { HtmlNode } from "../../../src/design.ts";
+import { extractCssVarRef, formatHexInOriginalSpace, parseCssColor } from "../../../src/design-tokens.ts";
 import { isHexColor, normalizeHex } from "./types.ts";
+
+export interface BindableToken {
+	name: string;
+	value: string;
+	resolvedValue: string;
+	kind: "color" | "dimension" | "font" | "shadow" | "other";
+}
 
 const CHECKER_TILE = "color-mix(in srgb, var(--muted-foreground) 28%, transparent)";
 const CHECKERBOARD_STYLE: CSSProperties = {
@@ -77,24 +88,190 @@ export const MasonryItem = memo(function MasonryItem({
 	);
 });
 
-/** Color swatch + hex input. Debounces disk commits during color-picker drags while updating live at 0ms. */
-export const ColorInput = memo(function ColorInput({
+const TokenPicker = memo(function TokenPicker({
 	label,
 	value,
+	tokens,
+	fallbackValue,
+	onSelect,
+}: {
+	label: string;
+	value: string;
+	tokens: readonly BindableToken[];
+	fallbackValue?: string;
+	onSelect: (value: string) => void;
+}) {
+	const [open, setOpen] = useState(false);
+	const boundName = extractCssVarRef(value);
+	const boundToken = boundName ? tokens.find((t) => t.name === boundName) : undefined;
+	const detachValue = boundToken ? (boundToken.resolvedValue || boundToken.value) : (fallbackValue ?? "");
+
+	const trigger = (
+		<InputGroupButton
+			size="icon-xs"
+			data-slot="token-picker-trigger"
+			data-bound={boundName ? "" : undefined}
+			aria-label={boundName ? `${label}: bound to ${boundName}` : `Bind ${label.toLowerCase()} to token`}
+			className={cn(
+				boundName
+					? "bg-selection-mark/15 text-selection-mark hover:bg-selection-mark/20 hover:text-selection-mark"
+					: "text-muted-foreground hover:text-foreground",
+			)}
+		>
+			<VariableIcon />
+		</InputGroupButton>
+	);
+
+	const handleListKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+		if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+		const items = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+		if (!items.length) return;
+		e.preventDefault();
+		const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+		if (e.key === "Home") items[0].focus();
+		else if (e.key === "End") items[items.length - 1].focus();
+		else if (e.key === "ArrowDown") items[idx < 0 || idx >= items.length - 1 ? 0 : idx + 1].focus();
+		else items[idx <= 0 ? items.length - 1 : idx - 1].focus();
+	};
+
+	return (
+		<Popover open={open} onOpenChange={setOpen}>
+			<HoverTooltip disabled={open}>
+				<TooltipTrigger render={<PopoverTrigger render={trigger} />} />
+				<TooltipContent>{boundName ? `Bound: ${boundName}` : "Bind token"}</TooltipContent>
+			</HoverTooltip>
+			<PopoverContent
+				align="end"
+				className="w-64 gap-0 p-1.5"
+				// Stop portal-bubbled clicks from hitting InputGroupAddon's focus-input handler.
+				onClick={(e) => e.stopPropagation()}
+			>
+				<div className="flex items-center justify-between gap-2 px-1 py-1">
+					<span
+						className={cn(
+							"min-w-0 truncate text-xs font-medium text-muted-foreground",
+							boundName && "font-mono text-foreground",
+						)}
+						title={boundName ? `Bound: ${boundName}` : "Tokens"}
+					>
+						{boundName ? boundName : "Tokens"}
+					</span>
+					{boundName ? (
+						<Button
+							type="button"
+							variant="ghost"
+							size="xs"
+							className="shrink-0"
+							onClick={() => {
+								onSelect(detachValue);
+								setOpen(false);
+							}}
+						>
+							Detach
+						</Button>
+					) : null}
+				</div>
+				<Separator className="-mx-1.5 my-1" />
+				<ScrollArea className="flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:max-h-56">
+					<div
+						className="flex flex-col gap-0.5"
+						role="listbox"
+						aria-label="CSS tokens"
+						onKeyDown={handleListKeyDown}
+					>
+						{tokens.map((tok) => {
+							const active = tok.name === boundName;
+							const preview = tok.resolvedValue || tok.value;
+							const isTransparent = !preview || preview.toLowerCase() === "transparent";
+							return (
+								<button
+									key={tok.name}
+									type="button"
+									role="option"
+									aria-selected={active}
+									data-action-row=""
+									data-token-option={tok.name}
+									title={`${tok.name}: ${preview}`}
+									onClick={() => {
+										onSelect(`var(${tok.name})`);
+										setOpen(false);
+									}}
+									className={cn(
+										"flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent",
+										active && "font-medium",
+									)}
+								>
+									{tok.kind === "color" ? (
+										<span aria-hidden className="size-4 shrink-0 overflow-hidden rounded-xs border border-border/80" style={CHECKERBOARD_STYLE}>
+											{!isTransparent ? <span className="block size-full" style={{ backgroundColor: preview }} /> : null}
+										</span>
+									) : null}
+									<span className="flex min-w-0 flex-1 flex-col">
+										<span className="truncate font-mono text-xs text-foreground">{tok.name}</span>
+										<span className="truncate font-mono text-xs text-muted-foreground">{preview}</span>
+									</span>
+									<span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+										{active ? <CheckIcon className="size-4 text-selection-mark" /> : null}
+									</span>
+								</button>
+							);
+						})}
+					</div>
+				</ScrollArea>
+			</PopoverContent>
+		</Popover>
+	);
+});
+
+const TokenPickerAddon = memo(function TokenPickerAddon({
+	label,
+	value,
+	tokens,
+	fallbackValue,
+	onSelect,
+}: {
+	label: string;
+	value: string;
+	tokens?: readonly BindableToken[];
+	fallbackValue?: string;
+	onSelect: (value: string) => void;
+}) {
+	if (!tokens || tokens.length === 0) return null;
+	return (
+		<InputGroupAddon align="inline-end" className="py-0 pr-0.5 pl-0 has-[>button]:mr-0">
+			<TokenPicker label={label} value={value} tokens={tokens} fallbackValue={fallbackValue} onSelect={onSelect} />
+		</InputGroupAddon>
+	);
+});
+
+/** Color swatch + CSS color input. Debounces disk commits during color-picker drags while updating live at 0ms. */
+export const ColorInput = memo(function ColorInput({
+	label,
+	labelActive,
+	labelEnd,
+	value,
+	swatchValue,
 	clearable,
+	tokens,
 	onLive,
 	onCommit,
 	className,
 }: {
 	label: string;
+	labelActive?: boolean;
+	labelEnd?: ReactNode;
 	value: string;
+	swatchValue?: string;
 	clearable?: boolean;
+	tokens?: BindableToken[];
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
 	className?: string;
 }) {
 	const [draft, setDraft] = useState(value);
+	const fieldId = useId();
 	const pickerRef = useRef<HTMLInputElement>(null);
+	const pickerOriginRef = useRef<string>("");
 	const draftRef = useRef(value);
 	const committedRef = useRef(value);
 	const onCommitRef = useRef(onCommit);
@@ -121,45 +298,64 @@ export const ColorInput = memo(function ColorInput({
 
 	useEffect(() => () => flush(), [flush]);
 
-	const scheduleCommit = (next: string) => {
-		if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
-		timerRef.current = window.setTimeout(() => {
+	const applyValue = (next: string) => {
+		if (timerRef.current !== undefined) {
+			window.clearTimeout(timerRef.current);
 			timerRef.current = undefined;
-			const trimmed = next.trim();
-			if (trimmed !== committedRef.current) {
-				committedRef.current = trimmed;
-				onCommitRef.current(trimmed);
-			}
-		}, 180);
+		}
+		const trimmed = next.trim();
+		setDraft(trimmed);
+		draftRef.current = trimmed;
+		onLive?.(trimmed);
+		if (trimmed !== committedRef.current) {
+			committedRef.current = trimmed;
+			onCommit(trimmed);
+		}
 	};
 
-	const trimmed = draft.trim();
-	const isTransparent = !trimmed || trimmed.toLowerCase() === "transparent";
+	const boundName = extractCssVarRef(draft);
+	const boundToken = boundName ? tokens?.find((t) => t.name === boundName) : undefined;
+	const fallbackSwatch = swatchValue && draft.trim() === value.trim() ? swatchValue : undefined;
+	const effectiveSwatch = (boundToken?.resolvedValue || fallbackSwatch || draft).trim();
+	const isTransparent = !effectiveSwatch || effectiveSwatch.toLowerCase() === "transparent";
+	const hasTokens = Boolean(tokens && tokens.length > 0);
+	const showClear = Boolean(clearable && !isTransparent);
 
 	return (
 		<div className={cn("relative flex min-w-0 flex-col gap-1", className)}>
-			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
-				{label}
-			</Label>
+			<div className="flex items-center justify-between gap-1.5">
+				<Label
+					htmlFor={fieldId}
+					className={cn(
+						"min-w-0 text-xs wrap-anywhere",
+						labelActive ? "font-medium text-foreground" : "font-normal text-muted-foreground",
+					)}
+				>
+					{label}
+				</Label>
+				{labelEnd}
+			</div>
 			<InputGroup className="h-7 rounded-md">
-				<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-1.5 has-[>button]:ml-0">
-					<button
-						type="button"
+				<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-0.5 has-[>button]:ml-0">
+					<InputGroupButton
+						size="icon-xs"
 						aria-label={`Pick ${label.toLowerCase()}`}
-						onClick={() => pickerRef.current?.click()}
-						className="size-4 shrink-0 cursor-pointer overflow-hidden rounded-[4px] border border-border/80 outline-none focus-visible:ring-1 focus-visible:ring-ring"
-						style={CHECKERBOARD_STYLE}
+						onClick={() => {
+							pickerOriginRef.current = draftRef.current;
+							pickerRef.current?.click();
+						}}
 					>
-						{!isTransparent ? (
-							<span aria-hidden className="block size-full" style={{ backgroundColor: trimmed }} />
-						) : null}
-					</button>
+						<span aria-hidden className="size-4 overflow-hidden rounded-xs border border-border/80" style={CHECKERBOARD_STYLE}>
+							{!isTransparent ? <span className="block size-full" style={{ backgroundColor: effectiveSwatch }} /> : null}
+						</span>
+					</InputGroupButton>
 				</InputGroupAddon>
 				<InputGroupInput
+					id={fieldId}
 					aria-label={label}
 					value={draft}
 					placeholder="#000000"
-					className="h-full min-w-0 px-1.5 font-mono text-xs md:text-xs"
+					className="h-full min-w-0 px-1.5 py-0 font-mono md:text-xs"
 					onChange={(e) => {
 						const next = e.target.value;
 						setDraft(next);
@@ -174,32 +370,33 @@ export const ColorInput = memo(function ColorInput({
 						}
 					}}
 				/>
-				{clearable && !isTransparent ? (
-					<InputGroupAddon align="inline-end" className="py-0 pr-0.5 pl-0 has-[>button]:mr-0">
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<InputGroupButton
-										size="icon-xs"
-										aria-label={`Clear ${label.toLowerCase()}`}
-										onClick={() => {
-											if (timerRef.current !== undefined) {
-												window.clearTimeout(timerRef.current);
-												timerRef.current = undefined;
-											}
-											setDraft("transparent");
-											draftRef.current = "transparent";
-											committedRef.current = "transparent";
-											onLive?.("transparent");
-											onCommit("transparent");
-										}}
-									/>
-								}
-							>
-								<XIcon />
-							</TooltipTrigger>
-							<TooltipContent>Set transparent</TooltipContent>
-						</HoverTooltip>
+				{showClear || hasTokens ? (
+					<InputGroupAddon align="inline-end" className="gap-0.5 py-0 pr-0.5 pl-0 has-[>button]:mr-0">
+						{showClear ? (
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<InputGroupButton
+											size="icon-xs"
+											aria-label={`Clear ${label.toLowerCase()}`}
+											onClick={() => applyValue("transparent")}
+										/>
+									}
+								>
+									<XIcon />
+								</TooltipTrigger>
+								<TooltipContent>Set transparent</TooltipContent>
+							</HoverTooltip>
+						) : null}
+						{hasTokens && tokens ? (
+							<TokenPicker
+								label={label}
+								value={draft}
+								tokens={tokens}
+								fallbackValue={fallbackSwatch}
+								onSelect={applyValue}
+							/>
+						) : null}
 					</InputGroupAddon>
 				) : null}
 			</InputGroup>
@@ -209,15 +406,20 @@ export const ColorInput = memo(function ColorInput({
 				tabIndex={-1}
 				aria-hidden="true"
 				className="pointer-events-none absolute bottom-1.5 left-1.5 size-4 opacity-0"
-				value={isHexColor(draft) ? normalizeHex(draft) : "#000000"}
+				value={parseCssColor(effectiveSwatch)?.hex ?? (isHexColor(effectiveSwatch) ? normalizeHex(effectiveSwatch) : "#000000")}
 				onChange={(e) => {
-					const next = e.target.value;
+					const origin = pickerOriginRef.current || draftRef.current;
+					const next = formatHexInOriginalSpace(e.target.value, origin);
 					setDraft(next);
 					draftRef.current = next;
 					onLive?.(next);
-					scheduleCommit(next);
+					if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
+					timerRef.current = window.setTimeout(flush, 180);
 				}}
-				onBlur={flush}
+				onBlur={() => {
+					pickerOriginRef.current = "";
+					flush();
+				}}
 			/>
 		</div>
 	);
@@ -228,6 +430,7 @@ export const AffixInput = memo(function AffixInput({
 	label,
 	value,
 	placeholder,
+	tokens,
 	onLive,
 	onCommit,
 	className,
@@ -236,6 +439,7 @@ export const AffixInput = memo(function AffixInput({
 	label: string;
 	value: string;
 	placeholder?: string;
+	tokens?: BindableToken[];
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
 	className?: string;
@@ -246,16 +450,22 @@ export const AffixInput = memo(function AffixInput({
 		const trimmed = draft.trim();
 		if (trimmed !== value) onCommit(trimmed);
 	};
+	const applyToken = (next: string) => {
+		const trimmed = next.trim();
+		setDraft(trimmed);
+		onLive?.(trimmed);
+		if (trimmed !== value) onCommit(trimmed);
+	};
 	return (
 		<InputGroup className={cn("h-7 rounded-md", className)} title={label}>
-			<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-2">
-				<InputGroupText className="font-mono text-[11px] font-normal text-muted-foreground">{prefix}</InputGroupText>
+			<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-1.5">
+				<InputGroupText><span className="font-mono text-xs font-normal">{prefix}</span></InputGroupText>
 			</InputGroupAddon>
 			<InputGroupInput
 				aria-label={label}
 				value={draft}
 				placeholder={placeholder}
-				className="h-full min-w-0 px-1.5 font-mono text-xs md:text-xs"
+				className="h-full min-w-0 px-1.5 py-0 font-mono md:text-xs"
 				onChange={(e) => {
 					setDraft(e.target.value);
 					onLive?.(e.target.value.trim());
@@ -268,21 +478,28 @@ export const AffixInput = memo(function AffixInput({
 					}
 				}}
 			/>
+			<TokenPickerAddon label={label} value={draft} tokens={tokens} onSelect={applyToken} />
 		</InputGroup>
 	);
 });
 
 export const PropInput = memo(function PropInput({
 	label,
+	labelActive,
+	labelEnd,
 	value,
 	placeholder,
+	tokens,
 	onLive,
 	onCommit,
 	className,
 }: {
 	label: string;
+	labelActive?: boolean;
+	labelEnd?: ReactNode;
 	value: string;
 	placeholder?: string;
+	tokens?: BindableToken[];
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
 	className?: string;
@@ -293,28 +510,69 @@ export const PropInput = memo(function PropInput({
 		const trimmed = draft.trim();
 		if (trimmed !== value) onCommit(trimmed);
 	};
+	const applyToken = (next: string) => {
+		const trimmed = next.trim();
+		setDraft(trimmed);
+		onLive?.(trimmed);
+		if (trimmed !== value) onCommit(trimmed);
+	};
+	const fieldId = useId();
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
-			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
-				{label}
-			</Label>
-			<Input
-				aria-label={label}
-				value={draft}
-				placeholder={placeholder}
-				className="h-7 w-full rounded-md font-mono text-xs md:text-xs"
-				onChange={(e) => {
-					setDraft(e.target.value);
-					onLive?.(e.target.value.trim());
-				}}
-				onBlur={commit}
-				onKeyDown={(e) => {
-					if (e.key === "Enter") {
-						e.preventDefault();
-						e.currentTarget.blur();
-					}
-				}}
-			/>
+			<div className="flex items-center justify-between gap-1.5">
+				<Label
+					htmlFor={fieldId}
+					className={cn(
+						"min-w-0 text-xs wrap-anywhere",
+						labelActive ? "font-medium text-foreground" : "font-normal text-muted-foreground",
+					)}
+				>
+					{label}
+				</Label>
+				{labelEnd}
+			</div>
+			{tokens?.length ? (
+				<InputGroup className="h-7 rounded-md">
+					<InputGroupInput
+						id={fieldId}
+						aria-label={label}
+						value={draft}
+						placeholder={placeholder}
+						className="h-full min-w-0 py-0 font-mono md:text-xs"
+						onChange={(e) => {
+							setDraft(e.target.value);
+							onLive?.(e.target.value.trim());
+						}}
+						onBlur={commit}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") {
+								e.preventDefault();
+								e.currentTarget.blur();
+							}
+						}}
+					/>
+					<TokenPickerAddon label={label} value={draft} tokens={tokens} onSelect={applyToken} />
+				</InputGroup>
+			) : (
+				<Input
+					id={fieldId}
+					aria-label={label}
+					value={draft}
+					placeholder={placeholder}
+					className="h-7 w-full rounded-md py-0 font-mono md:text-xs"
+					onChange={(e) => {
+						setDraft(e.target.value);
+						onLive?.(e.target.value.trim());
+					}}
+					onBlur={commit}
+					onKeyDown={(e) => {
+						if (e.key === "Enter") {
+							e.preventDefault();
+							e.currentTarget.blur();
+						}
+					}}
+				/>
+			)}
 		</div>
 	);
 });
@@ -334,18 +592,17 @@ export const SelectField = memo(function SelectField({
 	onChange: (value: string) => void;
 	className?: string;
 }) {
+	const fieldId = useId();
 	const matched = items.some((it) => it.value === value) ? value : (items[0]?.value ?? "");
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
-			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
-				{label}
-			</Label>
+			<Label htmlFor={fieldId} className="text-xs font-normal text-muted-foreground">{label}</Label>
 			<Select
 				items={items as Array<{ label: string; value: string }>}
 				value={matched}
 				onValueChange={(v) => v !== null && onChange(String(v))}
 			>
-				<SelectTrigger size="sm" className="h-7 w-full rounded-md text-xs">
+				<SelectTrigger id={fieldId} aria-label={label} size="sm" className="w-full text-xs">
 					<SelectValue className="block min-w-0 truncate" />
 				</SelectTrigger>
 				<SelectContent alignItemWithTrigger={false} align="start" className={cn("w-fit", minWidth)}>
@@ -389,10 +646,10 @@ export const InspectorSection = memo(function InspectorSection({
 	};
 	return (
 		<Collapsible open={isOpen} onOpenChange={setIsOpen} className={cn("flex min-w-0 flex-col gap-2", className)}>
-			<CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-sm py-0.5 text-left text-xs font-medium text-foreground outline-none transition-colors hover:text-foreground/80 focus-visible:ring-1 focus-visible:ring-ring">
+			<CollapsibleTrigger data-action-row="" className="flex min-h-6 w-full items-center gap-1.5 rounded-md text-left text-xs font-medium transition-colors">
 				<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
 				<span className="shrink-0">{title}</span>
-				{active ? <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden /> : null}
+				{active ? <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden /> : null}
 				{badge !== undefined ? (
 					<Badge variant="secondary" className="h-4 px-1 font-mono text-[10px]">{badge}</Badge>
 				) : null}
@@ -422,20 +679,22 @@ export const OpacityInput = memo(function OpacityInput({
 	const pct = Number.isFinite(parsed) ? Math.round(Math.max(0, Math.min(1, parsed)) * 100) : 100;
 	const [draftPct, setDraftPct] = useState(pct);
 	useEffect(() => setDraftPct(pct), [pct]);
+	const labelId = useId();
 	const toCss = (p: number) => String(Math.round(Math.max(0, Math.min(100, p))) / 100);
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
 			<div className="flex items-center justify-between gap-1">
-				<Label className="text-[11px] leading-none font-normal text-muted-foreground">Opacity</Label>
-				<span className="font-mono text-[11px] leading-none text-muted-foreground">{draftPct}%</span>
+				<Label id={labelId} className="text-xs font-normal text-muted-foreground">Opacity</Label>
+				<span className="font-mono text-xs text-muted-foreground">{draftPct}%</span>
 			</div>
 			<div className="flex h-7 items-center px-0.5">
 				<Slider
 					aria-label="Opacity"
+					aria-labelledby={labelId}
 					min={0}
 					max={100}
 					step={1}
-					value={draftPct}
+					value={[draftPct]}
 					onValueChange={(v) => {
 						const n = Array.isArray(v) ? v[0] : v;
 						setDraftPct(n);
@@ -456,6 +715,7 @@ export const FourSideInput = memo(function FourSideInput({
 	shorthand,
 	sides,
 	placeholder,
+	tokens,
 	onLive,
 	onCommit,
 	className,
@@ -464,6 +724,7 @@ export const FourSideInput = memo(function FourSideInput({
 	shorthand: string;
 	sides: ReadonlyArray<{ key: string; prefix: string; short: string; value: string }>;
 	placeholder: string;
+	tokens?: BindableToken[];
 	onLive: (prop: string, v: string) => void;
 	onCommit: (styles: Record<string, string | null>) => void;
 	className?: string;
@@ -476,38 +737,63 @@ export const FourSideInput = memo(function FourSideInput({
 		const trimmed = draft.trim();
 		if (trimmed !== shorthand) onCommit({ [propName]: trimmed || null });
 	};
+	const applyToken = (next: string) => {
+		const trimmed = next.trim();
+		setDraft(trimmed);
+		onLive(propName, trimmed);
+		if (trimmed !== shorthand) onCommit({ [propName]: trimmed || null });
+	};
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", expanded && "col-span-full", className)}>
 			<div className="flex items-center justify-between gap-1">
-				<Label className="text-[11px] leading-none font-normal text-muted-foreground">{label}</Label>
-				<button
-					type="button"
-					onClick={() => setExpanded((e) => !e)}
-					className="text-[10px] leading-none text-muted-foreground transition-colors hover:text-foreground"
-				>
-					{expanded ? "All" : "4 sides"}
-				</button>
+				<Label className="text-xs font-normal text-muted-foreground">{label}</Label>
+				<Button variant="ghost" size="xs" aria-expanded={expanded} onClick={() => setExpanded((e) => !e)}>
+					<span className="sr-only">{label}: </span>{expanded ? "All" : "4 sides"}
+				</Button>
 			</div>
 			{!expanded ? (
-				<Input
-					aria-label={label}
-					value={draft}
-					placeholder={placeholder}
-					className="h-7 w-full rounded-md font-mono text-xs md:text-xs"
-					onChange={(e) => {
-						setDraft(e.target.value);
-						onLive(propName, e.target.value.trim());
-					}}
-					onBlur={commit}
-					onKeyDown={(e) => {
-						if (e.key === "Enter") {
-							e.preventDefault();
-							e.currentTarget.blur();
-						}
-					}}
-				/>
+				tokens?.length ? (
+					<InputGroup className="h-7 rounded-md">
+						<InputGroupInput
+							aria-label={label}
+							value={draft}
+							placeholder={placeholder}
+							className="h-full min-w-0 py-0 font-mono md:text-xs"
+							onChange={(e) => {
+								setDraft(e.target.value);
+								onLive(propName, e.target.value.trim());
+							}}
+							onBlur={commit}
+							onKeyDown={(e) => {
+								if (e.key === "Enter") {
+									e.preventDefault();
+									e.currentTarget.blur();
+								}
+							}}
+						/>
+						<TokenPickerAddon label={label} value={draft} tokens={tokens} onSelect={applyToken} />
+					</InputGroup>
+				) : (
+					<Input
+						aria-label={label}
+						value={draft}
+						placeholder={placeholder}
+						className="h-7 w-full rounded-md py-0 font-mono md:text-xs"
+						onChange={(e) => {
+							setDraft(e.target.value);
+							onLive(propName, e.target.value.trim());
+						}}
+						onBlur={commit}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") {
+								e.preventDefault();
+								e.currentTarget.blur();
+							}
+						}}
+					/>
+				)
 			) : (
-				<div className="grid grid-cols-2 gap-1.5 @xs/sec:grid-cols-4">
+				<div className="grid grid-cols-2 gap-2 @sm/sec:grid-cols-4">
 					{sides.map((s) => (
 						<AffixInput
 							key={s.key}
@@ -515,6 +801,7 @@ export const FourSideInput = memo(function FourSideInput({
 							label={`${label} ${s.short}`}
 							value={s.value}
 							placeholder={placeholder}
+							tokens={tokens}
 							onLive={(v) => onLive(s.key, v)}
 							onCommit={(v) => onCommit({ [s.key]: v || null })}
 						/>
@@ -554,16 +841,12 @@ export const SizeBlock = memo(function SizeBlock({
 	return (
 		<div className="flex min-w-0 flex-col gap-1.5">
 			<div className="flex items-center justify-between gap-1">
-				<Label className="text-[11px] leading-none font-normal text-muted-foreground">Size</Label>
-				<button
-					type="button"
-					onClick={() => setShowConstraints((v) => !v)}
-					className="text-[10px] leading-none text-muted-foreground transition-colors hover:text-foreground"
-				>
-					{showConstraints ? "Hide min / max" : "Min / Max"}
-				</button>
+				<Label className="text-xs font-normal text-muted-foreground">Size</Label>
+				<Button variant="ghost" size="xs" aria-expanded={showConstraints} onClick={() => setShowConstraints((v) => !v)}>
+					<span className="sr-only">Size: </span>{showConstraints ? "Hide min / max" : "Min / Max"}
+				</Button>
 			</div>
-			<div className="grid grid-cols-2 gap-1.5">
+			<div className="grid grid-cols-2 gap-2">
 				<AffixInput
 					prefix="W"
 					label="Width"
@@ -583,7 +866,7 @@ export const SizeBlock = memo(function SizeBlock({
 			</div>
 			{showConstraints ? (
 				<div className="flex flex-col gap-1.5">
-					<div className="grid grid-cols-2 gap-1.5 @sm/sec:grid-cols-4">
+					<div className="grid grid-cols-1 gap-2 @[240px]/sec:grid-cols-2 @md/sec:grid-cols-4">
 						<AffixInput
 							prefix="Min W"
 							label="Min width"
@@ -617,7 +900,7 @@ export const SizeBlock = memo(function SizeBlock({
 							onCommit={(v) => onCommit({ "max-height": v || null })}
 						/>
 					</div>
-					<div className="grid grid-cols-1 gap-1.5 @[240px]/sec:grid-cols-2">
+					<div className="grid grid-cols-1 gap-2 @[240px]/sec:grid-cols-2">
 						<AffixInput
 							prefix="Ratio"
 							label="Aspect ratio"
@@ -657,7 +940,7 @@ export const QuickNoteBar = memo(function QuickNoteBar({
 				value={value}
 				onChange={(e) => setValue(e.target.value)}
 				placeholder={placeholder}
-				className="min-h-8 max-h-24 py-2 text-xs leading-4 md:text-xs"
+				className="max-h-24 md:min-h-14"
 				onKeyDown={(e) => {
 					if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !empty) {
 						e.preventDefault();
@@ -689,6 +972,7 @@ export const QuickNoteBar = memo(function QuickNoteBar({
 							<InputGroupButton
 								size="xs"
 								variant="default"
+								data-action="send"
 								aria-label="Send note to agent"
 								disabled={empty}
 								onClick={() => submit(true)}
@@ -726,7 +1010,7 @@ const InlineStyleValue = memo(function InlineStyleValue({
 		<Input
 			aria-label={prop}
 			value={draft}
-			className="h-6 min-w-0 flex-1 rounded-md px-1.5 font-mono text-[11px] md:text-[11px]"
+			className="h-7 min-w-0 flex-1 rounded-md px-1.5 py-0 font-mono md:text-xs"
 			onChange={(e) => {
 				setDraft(e.target.value);
 				onLive(e.target.value.trim());
@@ -769,8 +1053,8 @@ export const InlineStylesEditor = memo(function InlineStylesEditor({
 			{entries.length ? (
 				<div className="flex flex-col gap-1.5">
 					{entries.map(([k, v]) => (
-						<div key={k} className="flex items-center gap-1">
-							<span className="w-24 shrink-0 truncate font-mono text-[11px] text-muted-foreground" title={k}>{k}</span>
+						<div key={k} className="flex flex-wrap items-center gap-1.5">
+							<span className="w-full font-mono text-xs wrap-anywhere text-muted-foreground @[240px]/sec:w-24">{k}</span>
 							<InlineStyleValue
 								prop={k}
 								value={v}
@@ -795,25 +1079,26 @@ export const InlineStylesEditor = memo(function InlineStylesEditor({
 			) : (
 				<p className="text-[11px] text-muted-foreground">No inline style overrides yet. Add any CSS property below.</p>
 			)}
-			<div className="flex items-center gap-1">
+			<div className="flex flex-wrap items-center gap-2">
 				<Input
 					value={newProp}
 					onChange={(e) => setNewProp(e.target.value)}
+					aria-label="CSS property"
 					placeholder="property"
-					className="h-7 min-w-0 flex-1 rounded-md font-mono text-xs md:text-xs"
+					className="h-7 min-w-0 basis-full rounded-md py-0 font-mono md:text-xs @[240px]/sec:flex-1"
 					onKeyDown={(e) => e.key === "Enter" && addProp()}
 				/>
 				<Input
 					value={newVal}
 					onChange={(e) => setNewVal(e.target.value)}
+					aria-label="CSS value"
 					placeholder="value"
-					className="h-7 min-w-0 flex-1 rounded-md font-mono text-xs md:text-xs"
+					className="h-7 min-w-0 flex-1 rounded-md py-0 font-mono md:text-xs"
 					onKeyDown={(e) => e.key === "Enter" && addProp()}
 				/>
 				<Button
 					variant="outline"
 					size="icon-xs"
-					className="size-7 shrink-0"
 					aria-label="Add CSS property"
 					disabled={!newProp.trim() || !newVal.trim()}
 					onClick={addProp}
@@ -822,7 +1107,7 @@ export const InlineStylesEditor = memo(function InlineStylesEditor({
 				</Button>
 			</div>
 			{entries.length > 1 ? (
-				<Button variant="ghost" size="xs" className="self-end text-[11px] text-muted-foreground" onClick={onClearAll}>
+				<Button variant="ghost" size="xs" className="self-end" onClick={onClearAll}>
 					Reset inline styles
 				</Button>
 			) : null}
@@ -843,6 +1128,7 @@ export const LiveTextInput = memo(function LiveTextInput({
 	onCommit: (text: string) => void;
 }) {
 	const [draft, setDraft] = useState(value);
+	const fieldId = useId();
 	const focusedRef = useRef(false);
 	const draftRef = useRef(value);
 	const committedRef = useRef(value);
@@ -883,12 +1169,13 @@ export const LiveTextInput = memo(function LiveTextInput({
 
 	return (
 		<div className="flex flex-col gap-1">
-			<Label className="text-xs text-muted-foreground">Text</Label>
+			<Label htmlFor={fieldId} className="text-xs text-muted-foreground">Text</Label>
 			<Textarea
+				id={fieldId}
 				data-slot="design-text-input"
 				value={draft}
 				rows={2}
-				className="min-h-12 resize-y text-xs"
+				className="min-h-12 resize-y"
 				onFocus={() => {
 					focusedRef.current = true;
 				}}
@@ -937,22 +1224,30 @@ export const LayerRows = memo(function LayerRows({
 				const id = node.attrs.find((a) => a.name === "id")?.value;
 				const cls = node.attrs.find((a) => a.name === "class")?.value.trim().split(/\s+/)[0];
 				const active = node.nodeId === selectedId;
+				const identifier = id ? `#${id}` : cls ? `.${cls}` : undefined;
 				return (
 					<div key={node.nodeId}>
 						<button
 							type="button"
 							data-layer-id={node.nodeId}
+							data-action-row=""
+							aria-current={active || undefined}
+							title={identifier}
 							onClick={() => onPick(node)}
-							style={{ paddingLeft: `${8 + depth * 12}px` }}
+							style={{ paddingLeft: `min(${8 + depth * 12}px, 28%)` }}
 							className={cn(
-								"flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors hover:bg-accent",
-								active && "bg-primary/12 text-foreground font-medium",
+								"group/layer flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors hover:bg-accent",
+								active && "font-medium",
 							)}
 						>
-							<span className="shrink-0 font-mono text-primary">&lt;{node.tag}&gt;</span>
-							{id ? <span className="shrink-0 font-mono text-muted-foreground">#{id}</span> : cls ? <span className="shrink-0 font-mono text-muted-foreground">.{cls}</span> : null}
-							{node.textPreview ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{node.textPreview}</span> : <span className="min-w-0 flex-1" />}
-							<span className="shrink-0 font-mono text-[10px] text-muted-foreground/70">L{node.lineStart}</span>
+							<span className="max-w-1/2 shrink-0 truncate font-mono text-code-tag">&lt;{node.tag}&gt;</span>
+							{identifier ? (
+								<span className={cn("min-w-0 font-mono wrap-anywhere text-muted-foreground", !active && "truncate group-focus-visible/layer:whitespace-normal")}>
+									{identifier}
+								</span>
+							) : null}
+							<span className="min-w-0 flex-1 truncate text-muted-foreground">{node.textPreview}</span>
+							<span className="shrink-0 font-mono text-[10px] text-muted-foreground">L{node.lineStart}</span>
 						</button>
 						{node.children.length ? <LayerRows nodes={node.children} depth={depth + 1} selectedId={selectedId} onPick={onPick} /> : null}
 					</div>

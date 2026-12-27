@@ -1,36 +1,75 @@
 import { GitBranchIcon } from "lucide-react";
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "cn";
 import type { GitBrief, GitPrBrief } from "../api.ts";
 import { count, plural } from "../text.ts";
 
-/**
- * Deterministic `@container/row` shedding order shared by folder chips and worktree rows:
- *   1. diff (`+added −removed`) & folder branch+sync w/ PR shed below 340px row (~356px sidebar)
- *   2. folder sync (without PR) sheds below 280px row (~296px sidebar) so branch stays readable
- *   3. folder branch (without PR) sheds below 240px row (~256px sidebar), preventing 1-char truncation
- *   4. worktree diff (plain) & stack (`index/size`) shed below 232px row (~248px sidebar)
- *   5. PR (`#number` + CI dot)  sheds below 212px row (~228px sidebar)
- *   6. worktree sync (`↑↓`)     sheds below 200px row (~216px sidebar)
- *   7. row-git                  sheds below 190px row (~206px sidebar; SIDE_MIN is 180px)
- */
-const SHOW_DIFF_LATE = "hidden @[340px]/row:inline-flex";
-const SHOW_DIFF = "hidden @[232px]/row:inline-flex";
+// Folder headings use the full row. In a conversation the time, agent and indent vary,
+// so only the space shared by the title and chip counts towards its breakpoints.
 const SHOW_BRANCH_LATE = "hidden @[340px]/row:inline";
 const SHOW_SYNC_LATE = "hidden @[340px]/row:inline-flex";
 const SHOW_FOLDER_SYNC = "hidden @[280px]/row:inline-flex";
-const SHOW_STACK = "hidden @[232px]/row:inline";
-const SHOW_PR = "hidden @[212px]/row:inline-flex";
-const SHOW_SYNC = "hidden @[200px]/row:inline-flex";
 const SHOW_BRANCH = "hidden @[240px]/row:inline";
-const SHOW_ROW_GIT = "hidden @[190px]/row:inline-flex";
+const SHOW_ROW_GIT = "hidden @[84px]/details:inline-flex";
+const SHOW_ONE = "hidden @[96px]/details:inline-flex";
+const SHOW_PR = "hidden @[128px]/details:inline-flex";
+const SHOW_PAIR = "hidden @[160px]/details:inline-flex";
+const SHOW_STACK = "hidden @[160px]/details:inline";
+const SHOW_SYNC_LATE_ROW = "hidden @[212px]/details:inline-flex";
+const SHOW_DIFF_LATE = "hidden @[312px]/details:inline-flex";
+
+/** Accept only plain `https://github.com/...` PR links before handing them to the OS browser. */
+export function safeGitHubPrUrl(url: string | undefined): string | undefined {
+	if (!url || !url.startsWith("https://github.com/") || /\s/.test(url)) return undefined;
+	try {
+		return new URL(url).origin === "https://github.com" ? url : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+const CLICKABLE_BADGE = "cursor-pointer hover:border-border hover:bg-accent";
+
+function badgeAction(
+	role: "link" | "button",
+	action: "git-pr" | "git-changes",
+	label: string,
+	onActivate: () => void,
+	showTitle: boolean,
+) {
+	return {
+		role,
+		tabIndex: 0,
+		"data-action": action,
+		"aria-label": label,
+		title: showTitle ? label : undefined,
+		onPointerDown: (e: PointerEvent) => {
+			if (e.button === 0) e.stopPropagation();
+		},
+		onMouseDown: (e: MouseEvent) => {
+			if (e.button === 0) e.stopPropagation();
+		},
+		onClick: (e: MouseEvent) => {
+			e.preventDefault();
+			e.stopPropagation();
+			onActivate();
+		},
+		onKeyDown: (e: KeyboardEvent) => {
+			if (e.key !== "Enter" && (role !== "button" || e.key !== " ")) return;
+			e.preventDefault();
+			e.stopPropagation();
+			onActivate();
+		},
+	};
+}
 
 /** Semantic text color token for a pull request's state. */
 export function prTone(state: GitPrBrief["state"]): string {
 	if (state === "open") return "text-add";
 	if (state === "merged") return "text-merged";
 	if (state === "closed") return "text-del";
-	return "text-faint";
+	return "text-muted-foreground";
 }
 
 /** Semantic background color token for a 6px CI status dot. */
@@ -98,11 +137,11 @@ export function gitTitle(git: GitBrief, kind: "folder" | "worktree"): string {
 /**
  * Git indicator for a folder header (`ProjectLine`):
  * - With a PR: secondary `<Badge>` pill (`[⎇ #312 ●]`, matching worktree PR chips) so pills stay reserved for PRs and worktrees.
- * - Without a PR: calm bare metadata (`⎇ next`, `⎇ main ↓71 ●`) in `text-faint` without a pill background,
+ * - Without a PR: calm bare metadata (`⎇ next`, `⎇ main ↓71 ●`) in muted ink without a pill background,
  *   hiding completely below `@[240px]/row` when the folder is clean with no sync so no orphan branch icon remains.
  * Right-aligned on the exact same vertical rail as worktree `GitCounts`.
  */
-export function FolderGitChip({ git, className }: { git: GitBrief; className?: string }) {
+export function FolderGitChip({ git, className, onOpenPr, showTitle = true }: { git: GitBrief; className?: string; onOpenPr?: (url: string) => void; showTitle?: boolean }) {
 	if (!git.branch) return null;
 	const hasPr = Boolean(git.pr);
 	const prActive = git.pr?.state === "open" || git.pr?.state === "draft";
@@ -110,18 +149,22 @@ export function FolderGitChip({ git, className }: { git: GitBrief; className?: s
 	const ciTone = ciDotTone(git.pr?.ci);
 	const collapsedSyncTone = !git.dirty && !ciTone && hasSync ? (git.behind > 0 ? "bg-warn" : "bg-add") : undefined;
 	if (hasPr && git.pr) {
+		const prUrl = onOpenPr ? safeGitHubPrUrl(git.pr.url) : undefined;
+		const action = prUrl ? badgeAction("link", "git-pr", `Open PR #${git.pr.number} on GitHub`, () => onOpenPr!(prUrl), showTitle) : undefined;
 		return (
 			<Badge
 				variant="secondary"
 				data-slot="project-branch"
+				{...action}
 				className={cn(
 					"shrink-0 justify-start @[340px]/row:min-w-0 @[340px]/row:max-w-[65%] @[340px]/row:shrink",
+					action && CLICKABLE_BADGE,
 					className,
 				)}
 			>
 				<GitBranchIcon data-icon="inline-start" className="shrink-0 @[212px]/row:hidden @[264px]/row:block" />
 				<span data-slot="git-branch" className={cn(SHOW_BRANCH_LATE, "min-w-0 truncate font-mono")}>{git.branch}</span>
-				<span data-slot="git-pr" className={cn(SHOW_PR, "shrink-0 items-center gap-0.5 font-mono tabular-nums")}>
+				<span data-slot="git-pr" className="hidden shrink-0 items-center gap-0.5 font-mono tabular-nums @[212px]/row:inline-flex">
 					<span className={prTone(git.pr.state)}>#{git.pr.number}</span>
 					{ciTone ? <span data-slot="git-ci" className={cn("size-1.5 shrink-0 rounded-full", ciTone)} aria-label={ciLabel(git.pr.ci!)} /> : null}
 				</span>
@@ -147,7 +190,7 @@ export function FolderGitChip({ git, className }: { git: GitBrief; className?: s
 			data-slot="project-branch"
 			className={cn(
 				hasSignal ? "inline-flex" : "hidden @[240px]/row:inline-flex",
-				"shrink-0 items-center justify-start gap-1 overflow-hidden text-xs font-medium whitespace-nowrap text-faint @[240px]/row:min-w-0 @[240px]/row:max-w-[65%] @[240px]/row:shrink [&>svg]:size-3",
+				"shrink-0 items-center justify-start gap-1 overflow-hidden text-xs font-medium whitespace-nowrap text-sidebar-section @[240px]/row:min-w-0 @[240px]/row:max-w-[65%] @[240px]/row:shrink [&>svg]:size-3",
 				className,
 			)}
 		>
@@ -168,18 +211,25 @@ export function FolderGitChip({ git, className }: { git: GitBrief; className?: s
 	);
 }
 
-/**
- * Unified secondary-badge git chip for a worktree conversation row, matching `FolderGitChip`:
- * - With PR: `[#42 ● 2/3]` (plus `↓N` if open/draft and behind base; `+added −removed` deferred to `@[340px]/row`, tooltip & CodePanel)
- * - Without PR: `[+184 −42]` (plus `•` if dirty; `↑↓` stays in tooltip & CodePanel and takes over when diff sheds below 232px) or `[↑3]` when no diff, or `[merged]`
- * Sheds progressively via `@container/row` and never renders an empty pill at any width.
- */
-export function GitCounts({ git, className }: { git: GitBrief; className?: string }) {
+/** Match the folder chip. Keep CI or dirty state when the full PR or diff would crowd out the title. */
+export function GitCounts({
+	git,
+	className,
+	onOpenPr,
+	onOpenChanges,
+	showTitle = true,
+}: {
+	git: GitBrief;
+	className?: string;
+	onOpenPr?: (url: string) => void;
+	onOpenChanges?: () => void;
+	showTitle?: boolean;
+}) {
 	if (git.gone) return null;
 	// A merged PR (`#number` in text-merged) replaces the standalone merged badge so both never show together.
 	if (git.merged && !git.dirty && !git.pr && !git.stack) {
 		return (
-			<Badge variant="secondary" data-slot="row-git" className={cn(SHOW_ROW_GIT, "font-mono tabular-nums", className)}>
+			<Badge variant="secondary" data-slot="row-git" className={cn("hidden font-mono tabular-nums @[128px]/details:inline-flex", className)}>
 				<span className="text-merged">merged</span>
 			</Badge>
 		);
@@ -193,22 +243,22 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 	const hasRemote = Boolean(git.pr || git.stack);
 	const showMerged = Boolean(git.merged && !git.dirty && git.pr?.state !== "merged");
 	if (!hasSync && !git.dirty && !hasDiff && !hasRemote && !showMerged) return null;
+	const prUrl = git.pr && onOpenPr ? safeGitHubPrUrl(git.pr.url) : undefined;
+	const action = prUrl
+		? badgeAction("link", "git-pr", `Open PR #${git.pr!.number} on GitHub`, () => onOpenPr!(prUrl), showTitle)
+		: onOpenChanges && (hasDiff || git.dirty > 0)
+			? badgeAction("button", "git-changes", "Open Changes", onOpenChanges, showTitle)
+			: undefined;
 	const ciTone = ciDotTone(git.pr?.ci);
 	const showDirty = git.dirty > 0 && (!hasPr || !ciTone);
-	const rowShow =
-		showMerged || showDirty || ciTone
-			? SHOW_ROW_GIT
-			: hasSync
-				? SHOW_SYNC
-				: hasPr
-					? SHOW_PR
-					: git.stack || hasDiff
-						? SHOW_DIFF
-						: SHOW_ROW_GIT;
-	// Without a PR, keep the pill compact: show `+added −removed` at >=232px and fall back to `↑↓` only when diff sheds.
-	const syncShow = !hasPr && hasDiff ? `${SHOW_SYNC} @[232px]/row:hidden` : SHOW_SYNC;
+	// Two sync counts can fill 104px even after abbreviation. A lone, small count fits much earlier.
+	const both = git.ahead > 0 && git.behind > 0;
+	const single = Math.max(git.ahead, git.behind) < 10 ? SHOW_ONE : SHOW_PR;
+	const sync = hasPr || (git.stack && both) ? SHOW_SYNC_LATE_ROW : both ? SHOW_PAIR : single;
+	const rowShow = showDirty || ciTone ? SHOW_ROW_GIT : hasPr ? SHOW_PR : hasSync && !both ? single : SHOW_PAIR;
+	const syncShow = cn(sync, hasDiff && !hasRemote && "@[160px]/details:hidden");
 	return (
-		<Badge variant="secondary" data-slot="row-git" className={cn(rowShow, "shrink-0 justify-start font-mono tabular-nums", className)}>
+		<Badge variant="secondary" data-slot="row-git" {...action} className={cn(rowShow, "shrink-0 justify-start font-mono tabular-nums", action && CLICKABLE_BADGE, className)}>
 			{showMerged ? <span className="text-merged">merged</span> : null}
 			{hasSync ? (
 				<span data-slot="git-sync" className={cn(syncShow, "items-center gap-1")}>
@@ -217,7 +267,7 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 				</span>
 			) : null}
 			{hasDiff ? (
-				<span data-slot="git-diff" className={cn(hasRemote ? SHOW_DIFF_LATE : SHOW_DIFF, "items-center gap-1")}>
+				<span data-slot="git-diff" className={cn(hasRemote ? SHOW_DIFF_LATE : SHOW_PAIR, "items-center gap-1")}>
 					{added > 0 ? <span className="text-add">+{count(added)}</span> : null}
 					{removed > 0 ? <span className="text-del">−{count(removed)}</span> : null}
 				</span>
@@ -229,10 +279,10 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 				</span>
 			) : null}
 			{ciTone ? (
-				<span data-slot="git-ci-dot" className={cn("size-1.5 shrink-0 rounded-full @[212px]/row:hidden", ciTone)} aria-label={ciLabel(git.pr!.ci!)} />
+				<span data-slot="git-ci-dot" className={cn("size-1.5 shrink-0 rounded-full @[128px]/details:hidden", ciTone)} aria-label={ciLabel(git.pr!.ci!)} />
 			) : null}
 			{git.stack ? (
-				<span data-slot="git-stack" className={cn(SHOW_STACK, "font-mono tabular-nums text-faint")}>
+				<span data-slot="git-stack" className={cn(git.stack.size > 9 && hasPr ? "hidden @[180px]/details:inline" : SHOW_STACK, "font-mono tabular-nums text-muted-foreground")}>
 					{git.stack.index}/{git.stack.size}
 				</span>
 			) : null}
@@ -240,12 +290,12 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 				!hasDiff && !hasSync && !hasRemote ? (
 					<span data-slot="git-dirty" className="inline-flex items-center gap-1 text-warn" aria-label={plural(git.dirty, "uncommitted change")}>
 						<span className="size-1.5 rounded-full bg-warn" />
-						<span>{git.dirty}</span>
+						<span className="hidden @[128px]/details:inline">{count(git.dirty)}</span>
 					</span>
 				) : (
 					<span
 						data-slot="git-dirty"
-						className={cn("size-1.5 shrink-0 rounded-full bg-warn", !hasSync && !hasRemote && "@[232px]/row:hidden")}
+						className={cn("size-1.5 shrink-0 rounded-full bg-warn", !hasSync && !hasRemote && "@[160px]/details:hidden")}
 						aria-label={plural(git.dirty, "uncommitted change")}
 					/>
 				)

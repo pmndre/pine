@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { sizeText } from "./cleanup.ts";
-import { type AgentConfig, agentSkillsDir, conversationsDir, globalSkillsDir, PINE_ROOT, type PineConfig } from "./config.ts";
+import { type AgentConfig, agentSkillsDir, conversationsDir, globalSkillsDir, mainAgentId, PINE_ROOT, type PineConfig } from "./config.ts";
+import { hasCatalogOrigin } from "./catalog-sync.ts";
 import { listExtensions } from "./extensions.ts";
 import { isInside, realish, skillFolders } from "./security.ts";
 import { safeName, truncate } from "./util.ts";
@@ -52,6 +53,8 @@ export interface SkillInfo {
 	standard?: boolean;
 	/** Loaded from an opened project folder (.agents/skills or .claude/skills). */
 	project?: boolean;
+	/** Built-in skill bundled with pine itself (read-only, e.g. catalog-sync). */
+	bundled?: boolean;
 	/** When a global skill applies only to a subset of agents (e.g. another agent disabled standardSkills). */
 	agents?: string[];
 	/** Optional argument hint from SKILL.md frontmatter (`argument-hint:`), shown in `/skill:` autocomplete. */
@@ -70,6 +73,18 @@ export const SKILL_LIMITS = { text: MAX_TEXT, files: MAX_FILES, bytes: MAX_BYTES
 const limitText = (n: number) => (n >= 1024 * 1024 && n % (1024 * 1024) === 0 ? `${n / (1024 * 1024)} MB` : sizeText(n));
 
 export const localSkillsDir = (agent: AgentConfig, session: string) => path.join(conversationsDir(agent), safeName(session), "skills");
+
+/** Built-in skills shipped with pine itself (`<PINE_ROOT>/skills`). */
+export const bundledSkillsDir = () => path.join(PINE_ROOT, "skills");
+
+/** Bundled skill directories active for an agent (currently `catalog-sync` when the agent or any agent for main has an `origin.json`). */
+export function bundledSkillDirsFor(cfg: PineConfig, agent: AgentConfig): string[] {
+	const dir = bundledSkillsDir();
+	if (!fs.existsSync(dir)) return [];
+	if (hasCatalogOrigin(agent)) return [dir];
+	if (agent.id === mainAgentId(cfg) && Object.values(cfg.agents).some(hasCatalogOrigin)) return [dir];
+	return [];
+}
 
 /** Standard cross-tool user skill directory (`~/.agents/skills`), overridable via PINE_STANDARD_SKILLS_DIR for tests. */
 export function standardUserSkillsDir(): string {
@@ -124,6 +139,7 @@ const toSkillInfo = (s: { name: string; description: string; baseDir: string; fi
 		...(extra.fromExtension ? { fromExtension: extra.fromExtension } : {}),
 		...(extra.standard ? { standard: true } : {}),
 		...(extra.project ? { project: true } : {}),
+		...(extra.bundled ? { bundled: true } : {}),
 		...(extra.agents ? { agents: extra.agents } : {}),
 		...(argumentHint ? { argumentHint } : {}),
 		...(s.disableModelInvocation ? { disableModelInvocation: true } : {}),
@@ -154,20 +170,13 @@ function readStandardUser(cfg: PineConfig, dir: string, scope: SkillScope, extra
 	return out;
 }
 
-/** Read skills from an opened project folder's `.agents/skills` and `.claude/skills`, contained inside `folder`. */
-function readProjectSkills(folder?: string): SkillInfo[] {
-	if (!folder || !fs.existsSync(folder)) return [];
-	const projRoot = realish(folder);
-	const out: SkillInfo[] = [];
-	for (const dir of projectSkillDirs(folder)) {
-		for (const s of loadSkillsFromDir({ dir, source: "local" }).skills) {
-			const fileReal = realish(s.filePath);
-			const baseReal = realish(s.baseDir);
-			if (!isInside(projRoot, fileReal) || !isInside(baseReal, fileReal)) continue;
-			out.push({ ...toSkillInfo(s, "local", false, { project: true }), rootDir: baseReal });
-		}
-	}
-	return out;
+/** Listing and sandbox setup must agree on which project skills stay inside their roots. */
+function projectSkills(dir: string, projectRoot: string) {
+	return loadSkillsFromDir({ dir, source: "local" }).skills.flatMap((skill) => {
+		const file = realish(skill.filePath);
+		const rootDir = realish(skill.baseDir);
+		return isInside(projectRoot, file) && isInside(rootDir, file) ? [{ skill, rootDir }] : [];
+	});
 }
 
 /** Standard skill scan directories and validated read roots for one agent session. */
@@ -178,8 +187,8 @@ export function standardSkillPaths(cfg: PineConfig, agent: AgentConfig, folder?:
 	const userSkills = userSafe ? readStandardUser(cfg, userDir, "global") : [];
 	const userRoots = [...new Set([...(userSafe ? [realish(userDir)] : []), ...userSkills.map((s) => s.rootDir!).filter(Boolean)])];
 	const projDirs = projectSkillDirs(folder);
-	const projSkills = readProjectSkills(folder);
-	const projRoots = [...new Set(projSkills.map((s) => s.rootDir!).filter(Boolean))];
+	const projectRoot = folder && realish(folder);
+	const projRoots = projectRoot ? projDirs.flatMap((dir) => projectSkills(dir, projectRoot).map((s) => s.rootDir)) : [];
 	return {
 		...(userSafe ? { userDir } : {}),
 		projectDirs: projDirs,
@@ -198,6 +207,8 @@ interface Folder {
 	standard?: boolean;
 	/** Opened project root when `dir` is `.agents/skills` or `.claude/skills` inside a project folder. */
 	projectRoot?: string;
+	/** Built-in skill folder shipped with pine itself. */
+	bundled?: boolean;
 }
 
 const globalFolders = (cfg: PineConfig): Folder[] => [
@@ -214,27 +225,37 @@ const foldersOf = (cfg: PineConfig, agent: AgentConfig, session: string, folder?
 	const projRoot = agent.standardSkills && folder ? realish(folder) : undefined;
 	const project: Folder[] = projRoot ? projectSkillDirs(folder).map((dir) => ({ dir, scope: "local" as const, managed: false, projectRoot: projRoot })) : [];
 	const standard: Folder[] = userDir && fs.existsSync(userDir) ? [{ dir: userDir, scope: "global" as const, managed: false, standard: true }] : [];
+	const bundled: Folder[] = bundledSkillDirsFor(cfg, agent).map((dir) => ({ dir, scope: "global" as const, managed: false, bundled: true }));
 	return [
 		...(session === "main" ? [] : [{ dir: localSkillsDir(agent, session), scope: "local" as const, managed: true }]),
 		...project,
 		...agentFolders(agent),
 		...globalFolders(cfg),
 		...standard,
-	].map((f) => (!f.managed && !f.standard && !f.projectRoot && mine.includes(realish(f.dir)) ? { ...f, own: true } : f));
+		...bundled,
+	].map((f) => (!f.managed && !f.standard && !f.projectRoot && !f.bundled && mine.includes(realish(f.dir)) ? { ...f, own: true } : f));
 };
+
+/** Earlier folders take precedence. Keep the first entry without scanning the list again for each skill. */
+function firstBy<T>(items: T[], key: (item: T) => string): T[] {
+	const seen = new Set<string>();
+	return items.filter((item) => {
+		const k = key(item);
+		if (seen.has(k)) return false;
+		seen.add(k);
+		return true;
+	});
+}
 
 /** The skills one conversation of an agent has, the nearest first: its own, project, the agent's, global, standard. */
 export function listSkills(cfg: PineConfig, agent: AgentConfig, session: string, folder?: string): SkillInfo[] {
 	const out = foldersOf(cfg, agent, session, folder).flatMap((f) => {
 		if (f.standard) return readStandardUser(cfg, f.dir, f.scope);
-		if (f.projectRoot) {
-			return loadSkillsFromDir({ dir: f.dir, source: "local" })
-				.skills.filter((s) => isInside(f.projectRoot!, realish(s.filePath)) && isInside(realish(s.baseDir), realish(s.filePath)))
-				.map((s) => ({ ...toSkillInfo(s, "local", false, { project: true }), rootDir: realish(s.baseDir) }));
-		}
+		if (f.projectRoot) return projectSkills(f.dir, f.projectRoot).map(({ skill, rootDir }) => ({ ...toSkillInfo(skill, "local", false, { project: true }), rootDir }));
+		if (f.bundled) return read(f.dir, f.scope, false).map((s) => ({ ...s, bundled: true }));
 		return read(f.dir, f.scope, f.managed, f.own);
 	});
-	return out.filter((s, i) => out.findIndex((x) => x.name === s.name) === i);
+	return firstBy(out, (s) => s.name);
 }
 
 /** A SKILL.md that pine leaves out, so that its skill is in nobody's list. */
@@ -274,6 +295,7 @@ function unreadIn(f: Folder, cfg?: PineConfig): UnreadSkill[] {
 		return isInside(root, fileReal);
 	};
 	const { skills, diagnostics } = loadSkillsFromDir({ dir: f.dir, source: f.scope });
+	if (!diagnostics.length) return [];
 	const loaded = new Set(skills.filter((s) => allowed(s.filePath)).map((s) => s.filePath));
 	const out = new Map<string, UnreadSkill>();
 	for (const d of diagnostics) {
@@ -284,7 +306,7 @@ function unreadIn(f: Folder, cfg?: PineConfig): UnreadSkill[] {
 	return [...out.values()];
 }
 
-const once = (list: UnreadSkill[]) => list.filter((s, i) => list.findIndex((x) => x.file === s.file && x.agent === s.agent) === i).sort((a, b) => a.file.localeCompare(b.file));
+const once = (list: UnreadSkill[]) => firstBy(list, (s) => `${s.agent ?? ""}\0${s.file}`).sort((a, b) => a.file.localeCompare(b.file));
 
 /** The skill files one conversation should have and does not. */
 export const unreadSkills = (cfg: PineConfig, agent: AgentConfig, session: string, folder?: string): UnreadSkill[] => once(foldersOf(cfg, agent, session, folder).flatMap((f) => unreadIn(f, cfg)));
@@ -333,15 +355,24 @@ export function allSkills(cfg: PineConfig): Array<SkillInfo & { agent?: string; 
 	const agentList = Object.values(cfg.agents);
 	const enabledIds = agentList.filter((a) => a.standardSkills).map((a) => a.id);
 	const standardGlobal = cfg.defaults.standardSkills && enabledIds.length > 0 && userDir ? readStandardUser(cfg, userDir, "global", enabledIds.length < agentList.length ? { agents: enabledIds } : {}) : [];
-	const globalRaw = [...read(globalSkillsDir(cfg), "global", true), ...cfg.skills.filter((d) => realish(d) !== realish(globalSkillsDir(cfg))).flatMap((d) => read(d, "global", false)), ...standardGlobal];
-	const global = globalRaw.filter((s, i) => globalRaw.findIndex((x) => x.name === s.name) === i);
+	const bundledAgentIds = agentList.filter((a) => bundledSkillDirsFor(cfg, a).length > 0).map((a) => a.id);
+	const bundledGlobal =
+		bundledAgentIds.length > 0 && fs.existsSync(bundledSkillsDir())
+			? read(bundledSkillsDir(), "global", false).map((s) => ({
+					...s,
+					bundled: true,
+					...(bundledAgentIds.length < agentList.length ? { agents: bundledAgentIds } : {}),
+				}))
+			: [];
+	const globalRaw = [...globalFolders(cfg).flatMap((f) => read(f.dir, f.scope, f.managed)), ...standardGlobal, ...bundledGlobal];
+	const global = firstBy(globalRaw, (s) => s.name);
 	const perAgent = agentList.flatMap((a) => {
+		const mine = new Set(a.skills.length ? skillFolders(cfg, a) : []);
 		const ownRaw = [
-			...read(agentSkillsDir(a), "agent", true),
-			...a.skills.flatMap((d) => read(d, "agent", false, skillFolders(cfg, a).includes(realish(d)))),
+			...agentFolders(a).flatMap((f) => read(f.dir, f.scope, f.managed, !f.managed && mine.has(realish(f.dir)))),
 			...(!cfg.defaults.standardSkills && a.standardSkills && userDir ? readStandardUser(cfg, userDir, "agent") : []),
 		];
-		const own = ownRaw.filter((s, i) => ownRaw.findIndex((x) => x.name === s.name) === i).map((s) => ({ ...s, agent: a.id }));
+		const own = firstBy(ownRaw, (s) => s.name).map((s) => ({ ...s, agent: a.id }));
 		const locals = (fs.existsSync(conversationsDir(a)) ? fs.readdirSync(conversationsDir(a)) : []).flatMap((session) => read(path.join(conversationsDir(a), session, "skills"), "local", true).map((s) => ({ ...s, agent: a.id, session })));
 		return [...own, ...locals];
 	});
@@ -350,7 +381,7 @@ export function allSkills(cfg: PineConfig): Array<SkillInfo & { agent?: string; 
 
 /** Skills brought by installed extensions: for one agent, or for the whole setup when `agent` is omitted. */
 export async function extensionSkills(cfg: PineConfig, agent?: AgentConfig): Promise<Array<SkillInfo & { agent?: string }>> {
-	const exts = (await listExtensions(cfg)).filter((x) => !x.problem && x.load.skills.length && (!agent || x.scope === "global" || x.agent === agent.id));
+	const exts = (await listExtensions(cfg, agent)).filter((x) => !x.problem && x.load.skills.length);
 	// Agent-scoped extensions before global ones, matching local -> agent -> global precedence.
 	exts.sort((a, b) => (a.scope === b.scope ? 0 : a.scope === "agent" ? -1 : 1));
 	const out: Array<SkillInfo & { agent?: string }> = [];
@@ -372,16 +403,28 @@ export async function extensionSkills(cfg: PineConfig, agent?: AgentConfig): Pro
 /** The skills one conversation of an agent has, including those brought by installed extensions. */
 export async function listAllSkills(cfg: PineConfig, agent: AgentConfig, session: string, folder?: string): Promise<SkillInfo[]> {
 	const out = [...listSkills(cfg, agent, session, folder), ...(await extensionSkills(cfg, agent))];
-	return out.filter((s, i) => out.findIndex((x) => x.name === s.name) === i);
+	return firstBy(out, (s) => s.name);
+}
+
+/**
+ * The skills active for one conversation for autocomplete: standalone skills in precedence order
+ * (local -> project -> agent -> global -> standard), plus distinct installed extension packs under
+ * their own namespaces.
+ */
+export async function conversationSkills(cfg: PineConfig, agent: AgentConfig, session: string, folder?: string): Promise<Array<SkillInfo & { agent?: string; session?: string }>> {
+	const base = listSkills(cfg, agent, session, folder).map((s) =>
+		s.scope === "local" ? { ...s, agent: agent.id, session } : s.scope === "agent" ? { ...s, agent: agent.id } : s,
+	);
+	const ext = firstBy(await extensionSkills(cfg, agent), (s) => `${(s.fromExtension ?? "").toLowerCase()}\0${s.name}`);
+	return [...base, ...ext];
 }
 
 /** Every skill there is, including those brought by installed extensions, with whom each is for. */
 export async function allSkillsWithExtensions(cfg: PineConfig): Promise<Array<SkillInfo & { agent?: string; session?: string }>> {
 	const base = allSkills(cfg);
 	const ext = await extensionSkills(cfg);
-	const same = (a: SkillInfo & { agent?: string; session?: string }, b: SkillInfo & { agent?: string; session?: string }) =>
-		a.name === b.name && a.scope === b.scope && (a.agent ?? "") === (b.agent ?? "") && (a.session ?? "") === (b.session ?? "") && (a.fromExtension ?? "") === (b.fromExtension ?? "");
-	return [...base, ...ext.filter((e, i) => !base.some((b) => same(b, e)) && ext.findIndex((x) => same(x, e)) === i)];
+	// Only extension skills carry fromExtension. Keep distinct packs even if they share a skill name.
+	return [...base, ...firstBy(ext, (s) => JSON.stringify([s.name, s.scope, s.agent, s.fromExtension]))];
 }
 
 /**
@@ -434,11 +477,12 @@ function extractSkillTargets(text: string): string[] {
  * escaping a skill's own directory.
  */
 export async function expandSkillPrompt(cfg: PineConfig, agent: AgentConfig, session: string, text: string, folder?: string): Promise<string | undefined> {
+	if (!/\/skill:/i.test(text)) return undefined;
 	const targets = extractSkillTargets(text);
 	if (!targets.length) return undefined;
 
 	let exts: SkillInfo[] | undefined;
-	let all: SkillInfo[] | undefined;
+	let local: SkillInfo[] | undefined;
 	const seenFiles = new Set<string>();
 	const blocks: string[] = [];
 
@@ -456,8 +500,12 @@ export async function expandSkillPrompt(cfg: PineConfig, agent: AgentConfig, ses
 				if (prefixMatches.length === 1) found = prefixMatches[0];
 			}
 		} else {
-			all ??= await listAllSkills(cfg, agent, session, folder);
-			found = all.find((s) => s.name === target);
+			local ??= listSkills(cfg, agent, session, folder);
+			found = local.find((s) => s.name === target);
+			if (!found) {
+				exts ??= await extensionSkills(cfg, agent);
+				found = exts.find((s) => s.name === target);
+			}
 		}
 		if (!found) continue;
 

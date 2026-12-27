@@ -1,4 +1,21 @@
+import type { ChatParticipantMeta } from "../../src/live-links.ts";
 import { eventBody, oneLine, short, tilde } from "./text.ts";
+
+/** Format a shared-chat participant join marker into `EventRow` (`pine: true`) props. */
+export function formatJoinNotice(p: ChatParticipantMeta): { label: string; body: string; meta: string[] } {
+	if (p.kind === "remote-agent") {
+		return {
+			label: "share: agent joined",
+			body: p.hostName ? `${p.name} (${p.hostName}'s agent)` : p.name,
+			meta: ["sandboxed"],
+		};
+	}
+	return {
+		label: "share: peer joined",
+		body: p.name,
+		meta: [p.role === "viewer" ? "view only" : "can chat"],
+	};
+}
 
 /** One field shown in the expanded Details view of a structured event. */
 export interface EventField {
@@ -151,8 +168,8 @@ function cleanLabel(rawLabel: string, rawBody: string, steered?: boolean): { tit
 }
 
 function fieldLabel(key: string): string {
-	const known = FIELD_LABELS[key.toLowerCase()];
-	if (known) return known;
+	const lower = key.toLowerCase();
+	if (Object.hasOwn(FIELD_LABELS, lower)) return FIELD_LABELS[lower];
 	return key
 		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
 		.replace(/[_-]+/g, " ")
@@ -262,7 +279,7 @@ function unwrapEnvelope(value: unknown): unknown {
 /** Best-effort field extraction when a live JSON event was truncated mid-stream (e.g. at 2000 chars). */
 function parseTruncatedJson(text: string): JsonObject | undefined {
 	if (!/^\s*[\[{]/.test(text)) return undefined;
-	const found: JsonObject = {};
+	const found: JsonObject = Object.create(null);
 	const re = /"([A-Za-z0-9_.-]{1,40})"\s*:\s*(?:"((?:\\.|[^"\\])*)"|(-?\d+(?:\.\d+)?)|true|false)/g;
 	let m: RegExpExecArray | null;
 	let count = 0;
@@ -384,10 +401,9 @@ function formatPlainText(cleaned: string, title: string, topic: string | undefin
 	}
 
 	if (steered) meta.push("steered");
-	const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-	const firstLine = lines[0] ?? "";
-	const multiline = lines.length > 1;
-	const expandable = multiline || firstLine.length > SHORT_PLAIN_LIMIT;
+	const newline = text.indexOf("\n");
+	const firstLine = newline < 0 ? text : text.slice(0, newline).trimEnd();
+	const expandable = newline >= 0 || firstLine.length > SHORT_PLAIN_LIMIT;
 	return {
 		title,
 		topic,

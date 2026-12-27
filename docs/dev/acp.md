@@ -37,7 +37,10 @@ What the program says goes into a queue (`Sess.queue`); a step reads from it. A 
   the conversation so far as text (`transcript`). When the declared tool set changes while a session
   is idle (a slow MCP server finishes connecting, or a server is added/removed), pine saves the
   session note, closes the handle, and reopens it via `session/resume` (or `session/new` where
-  resume is unsupported) with a fresh bridge URL so the program re-lists `tools/list`.
+  resume is unsupported) with a fresh bridge URL so the program re-lists `tools/list`. Because
+  `listChanged` is `false`, MCP servers with `exposure: "deferred"` (or `"deferred"` entries in
+  `toolExposure`) are normalized to `"direct"` family routers on ACP sessions (`toPiMcp(..., { acp: true })`),
+  and `tool_search` is omitted.
 - Official ACP usage (`usage_update` `used`/`size`/`cost` and `PromptResponse.usage` including
   `thoughtTokens`) flows into pi's message usage and `AcpHost.context()`/`currency()`: `contextOf()`
   uses the program's real `size` for display while `contextWindow` stays `100_000_000` so pi never
@@ -109,48 +112,80 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   For a UI pine reads its stderr like a terminal's output, so the address reaches the dialog; the
   stand-in's `authenticate` does the same, and its test sends the browser's way back through the sandbox.
 - Without a Keychain it keeps the sign-in in a file of its home (`.gemini/`). Spilled large tool outputs land in
-  `.gemini/<harness>/brain/<session>/.system_generated` (or `.gemini/antigravity-cli/brain/<session>/.system_generated`
-  when Google's native `antigravity` CLI runs `antigravity acp` without `--app-data-dir`); `readableDirs()` opens both
-  read-only for that session alone. Installing the native CLI via `pine acp add antigravity-acp --local <path>` passes
-  `acp --process-per-session --app-data-dir antigravity-acp` by default so it shares `.gemini/antigravity-acp/` with the
-  legacy `.par`.
-- Its own tools (`run_command`, `view_file`, `edit_file`, `search_web`, `finish` and the others) are turned off by
-  `_meta.antigravity.enabledTools: []` on `session/new` and `session/resume` (an allowlist; empty is none), and
-  `eagerMcpServers: ["pine"]` declares pine's tools to the model rather than behind its `call_mcp_tool`. Both are
-  in `PLAIN`.
+  `.gemini/<id>/brain/<session>/.system_generated` and lazy pine MCP schemas land in `.gemini/<id>/mcp/pine` (or under
+  `.gemini/antigravity-cli/` when Google's native `antigravity` CLI runs `antigravity acp` without `--app-data-dir`);
+  `readableDirs()` opens those directories read-only for that session alone. Installing the native CLI via
+  `pine acp add antigravity-acp --local <path>` passes `acp --process-per-session --app-data-dir antigravity-acp` by
+  default so it shares `.gemini/antigravity-acp/` with the legacy `.par`.
+- Its own tools (`run_command`, `view_file`, `edit_file`, `search_web`, `finish` and the others) are turned off on
+  the legacy `.par` server by `_meta.antigravity.enabledTools: []` on `session/new` and `session/resume` (an allowlist;
+  empty is none). Pine omits server-wide `eagerMcpServers: ["pine"]` because Antigravity enforces a shared ~20k-token
+  (~55–64 KB) customization budget and silently evicts the largest eager tools when exceeded. Instead, `listAcpTools()`
+  attaches per-tool `_meta: { "antigravity/alwaysLoad": true }` up to `ANTIGRAVITY_EAGER_BUDGET` (30 KB) in priority
+  order (including on early `tools/list` calls via `AcpHost.early`), so everyday tools stay eager while oversized tools
+  (`media`, `pine_agents`, large custom MCPs) load lazily via `call_mcp_tool`.
+- Native `agy acp` (1.5.25+) ignores `enabledTools: []` and `disableBuiltInTools: true`, leaving its built-in tools
+  (`search_web`, `read_file`, `run_command`, `swarm`, `schedule`, `list_resources`, `read_resource`, etc.) declared
+  alongside `mcp_pine_*`, and runs several of them (including `search_web`) without sending
+  `session/request_permission`. On startup (`isNativeAntigravityCli`), pine installs a managed `PreToolUse` hook
+  (`pine-block-builtins`) into `<harnessHome>/.gemini/config/hooks.json` (after symlink checks) whose RE2 matcher skips
+  `mcp_pine_*` with zero overhead, allows lazy `call_mcp_tool` only for server `pine`, and returns `{"decision":"deny"}`
+  for every other tool via pure POSIX `sh` builtins. Pine also appends a short tools-only rule to Antigravity's
+  appended system prompt (`openParams` / `systemFallback`) permitting `mcp_pine_*` and `call_mcp_tool` for server `pine`
+  while forbidding built-ins so the model doesn't waste turns calling blocked tools.
 - It lists no `sessionCapabilities.systemPrompt`. The native CLI (1.5.26) lists
   `agentCapabilities._meta.antigravity.systemPrompt.append` instead: pine then hands its prompt in
   `_meta.antigravity.systemPrompt.append` (beside `PLAIN`) on `session/new` and `session/resume`, where the model
   takes it after Antigravity's own, rather than as the first words of the first prompt. A resume replaces it.
-- It asks `session/request_permission` before it calls a tool of an MCP server, titled `<server>_<tool>`
-  (`pine_manual`). pine says yes to a title that names one of pine's tools (`pineTool`): the call then comes to
-  the bridge, where pine's gate decides it. Every other permission is refused. The native CLI (1.5.25, `agy acp`)
-  titles the same call `Run mcp_<server>_<tool>` (`Run mcp_pine_manual`); `pineTool` takes both.
+- It asks `session/request_permission` before calling a tool of an MCP server, titled `<server>_<tool>`
+  (`pine_manual`), `Run mcp_<server>_<tool>?` (`Run mcp_pine_manual?`), or for lazy tools `call_mcp_tool` /
+  `Run call_mcp_tool?` / `MCP Tool <tool>` (with `name: "call_mcp_tool"`, `kind: "execute"`, and
+  `rawInput: { ServerName: "pine", ToolName, Arguments }`). `pineTool()` lets eager pine titles through only
+  for declared pine tools (including extension names with `.` or `:`), and `pineLazyTool()` allows `kind: "execute"`
+  strictly for structural `call_mcp_tool` calls to server `"pine"` with a valid `ToolName` and no shell fields
+  (rejecting other servers, built-in `run_command` calls, mismatched titles, or missing `ServerName`). The call then
+  goes to pine's bridge `mcp()`, which enforces Rule 4 (`sess.tools`) and returns a helpful family-tool hint when the
+  model called a member action (such as `browser_navigate`) directly instead of its family tool (`browser`). Every
+  other permission is refused.
 - It ends a turn with stop reason `refusal` when its quota is used up (its `QUOTA_EXHAUSTED`), and for nothing
   else: `REFUSAL_MEANS` in `src/acp.ts` says so in the error, with "quota exceeded", which pi does not retry.
-- It announces a call of one of pine's tools (`pine_bash`) that may never reach the bridge (a call beside the one
-  that ended the step). `toolDone` takes a title that names one of pine's tools for pine's, not one of its own.
+- It announces a call of one of pine's tools (`pine_bash`, or lazy `call_mcp_tool` with `ServerName: "pine"`) that may
+  never reach the bridge (a call beside the one that ended the step). `toolDone` checks `pineTool()` with the
+  announced `rawInput` so those are not mistaken for tools of its own.
 - After pine refuses `session/request_permission` for one of its own tools, it sends `tool_call_update` with
-  `status: "failed"` for the same `toolCallId`. `toolDone` skips an announced call marked `refused` (unless it
-  later entered `in_progress` or `completed`) so the refused call is not re-noted as used or tainted.
+  `status: "failed"` for the same `toolCallId` (native Antigravity CLI transitions `in_progress` -> `failed`
+  with a `"permission check failed ... user denied permission"` output without running the tool). `toolDone` skips
+  an announced call marked `refused` when it ends `failed` without entering `in_progress`, or on `antigravity*`
+  harnesses when the post-`in_progress` failure carries Antigravity's permission-denied output, so a refused call
+  is not re-noted as used or tainted while an ignored refusal that actually ran still is.
 - Its Go toolbox builder validates every MCP tool's JSON Schema with RE2 and rejects the entire toolbox if any tool
-  advertises an ECMAScript-only regex `pattern` or `patternProperties`. `sanitizeAcpSchema()` strips both on
-  `tools/list` while pi still validates `tool.parameters` against the full original schema when a tool is called.
+  advertises an ECMAScript-only regex `pattern` or `patternProperties`, or nullable JSON Schema 2020-12 shapes it
+  doesn't support. `sanitizeAcpSchema()` strips `pattern` and `patternProperties`, collapses `type: ["<T>", "null"]`
+  to `type: "<T>"`, and strips `{ type: "null" }` branches from `anyOf`/`oneOf` on `tools/list`, while pi still
+  validates `tool.parameters` against the full original schema when a tool is called.
 - External MCP tool results carrying `image` content blocks (e.g. `read` on a PNG/JPEG, `browser_take_screenshot`,
   `app_screenshot`, MCP media servers) pass through Antigravity's `(*providerToolWrapper).offloadMedia`, which writes
   them to `.system_generated/steps/<N>/media_%d.<ext>` and replaces the block with `[Resource offloaded to ...]`.
   Because built-in `view_file` is disabled (`enabledTools: []`), the model cannot inspect offloaded images, whereas
-  images sent in `session/prompt` go straight to the model. On `antigravity*` harnesses with `promptCapabilities.image`,
-  pine strips `image` blocks from held MCP tool results (and from steered user messages carrying images) and delivers
-  them via a concurrent steering `session/prompt` sent just before answering the held MCP call(s), waiting briefly
-  for the superseded prompt to hand off its lease while preserving its token usage.
-- Internal executor and execution failures arrive as ordinary `agent_message_chunk` text followed by
-  `stopReason: "end_turn"` rather than a JSON-RPC error: fatal toolbox-build failures as `⚠ agent executor error: ...`
-  and transient proxy/stream failures as `Agent execution error: ...` (often spanning multiple lines with embedded HTTP
-  headers). `harnessExecutorError()` catches both on `antigravity*` harnesses when no thinking or tool calls occurred
-  and fails the turn via `stopText()` instead of completing as `done`. If pi classifies the error as retryable
-  (`isRetryableAssistantError`), pine restores the session's undo state and keeps it open so pi's automatic retry
-  reuses it; otherwise pine drops the resume pointer and closes the broken session so the next turn opens fresh.
+  images sent in `session/prompt` go straight to the model. On native Go `antigravity*` CLI harnesses (`acp`
+  subcommand, excluding legacy Python `agy_acp_server` / `.par` binaries which reject overlapping prompts with
+  `Concurrent receive_steps() calls are not supported`) with `promptCapabilities.image`, pine strips `image` blocks
+  from held MCP tool results (and from steered user messages carrying images) and delivers them via a concurrent
+  steering `session/prompt` sent just before answering the held MCP call(s), waiting briefly for the superseded prompt
+  to hand off its lease while preserving its token usage.
+- Internal executor, execution, connection-lost, and backend API failures arrive as ordinary `agent_message_chunk` text
+  followed by `stopReason: "end_turn"` rather than a JSON-RPC error: fatal toolbox-build or executor-setup failures as
+  `⚠ agent executor error: ...` or `⚠ failed to construct executor: ...`, dropped local-harness connections as
+  `Agent connection was lost and could not be re-established: ...`, native CLI status lines as
+  `⚠ <STATUS> (code <N>): ...`, proxy/stream failures as `Agent execution error: ...` (often multi-line with HTTP
+  headers), and bare Google RPC messages (such as `Requested entity was not found.`, `No capacity available for model ...`,
+  `User location is not supported for the API use.`, or `Individual quota reached. ...`) stripped by `agy_acp_server`'s
+  `format_execution_error`. `harnessExecutorError()` catches these on `antigravity*` harnesses when no thinking or tool
+  calls occurred, and `normalizeHarnessError()` shapes the error text for `stopText()` and pi's retry classifier
+  (`isRetryableAssistantError`): quota blocks are tagged `quota exceeded` so pi never retries them, account/geo blocks
+  fail without closing the session, and transient upstream failures (including a first pre-stream `NOT_FOUND`) restore
+  `sess.undo` so pi retries on the same open session. A second consecutive `NOT_FOUND` on the same session drops the
+  resume pointer and closes it so the next retry opens fresh, just like fatal executor errors.
 
 Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 

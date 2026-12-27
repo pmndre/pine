@@ -1,12 +1,12 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { shortcut } from "../text.ts";
 
 /**
  * One entry of a menu. `keys` is its shortcut, shown beside it, written as `shortcut()` takes it ("⌥⌘C"); the menu does
  * not press it. With `items` it opens a submenu of them (one level), and what is picked there is what the menu answers.
  */
-export type MenuEntry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean; keys?: string; items?: MenuEntry[] };
+export type MenuEntry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; positive?: boolean; warn?: boolean; checked?: boolean; keys?: string; items?: MenuEntry[] };
 
 type Request = { items: MenuEntry[]; at: { x: number; y: number }; anchored: boolean; done: (id?: string) => void };
 
@@ -67,17 +67,20 @@ export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items:
 		onDone(id);
 	};
 	const runs = items.reduce<MenuEntry[][]>((all, i) => (i.separator ? all.push([]) : all[all.length - 1].push(i), all), [[]]).filter((run) => run.length);
-	const renderRun = (run: MenuEntry[], nested: boolean) =>
-		run.some((i) => typeof i.checked === "boolean") ? (
-			<DropdownMenuRadioGroup value={run.find((i) => i.checked)?.id ?? ""}>{run.map((i) => entry(i, nested))}</DropdownMenuRadioGroup>
-		) : (
-			<DropdownMenuGroup>{run.map((i) => entry(i, nested))}</DropdownMenuGroup>
-		);
+	const renderRun = (run: MenuEntry[], nested: boolean) => (
+		<DropdownMenuGroup>{run.map((i) => entry(i, nested))}</DropdownMenuGroup>
+	);
+	const label = (i: MenuEntry) => (
+		<>
+			<span className="min-w-0 wrap-anywhere">{i.label}</span>
+			{i.keys ? <DropdownMenuShortcut className="shrink-0 whitespace-nowrap">{shortcut(i.keys)}</DropdownMenuShortcut> : null}
+		</>
+	);
 	const entry = (i: MenuEntry, nested: boolean) =>
 		!nested && i.items ? (
 			<DropdownMenuSub key={i.id}>
-				<DropdownMenuSubTrigger disabled={i.enabled === false}>{i.label}</DropdownMenuSubTrigger>
-				<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-auto min-w-44">
+				<DropdownMenuSubTrigger disabled={i.enabled === false}>{label(i)}</DropdownMenuSubTrigger>
+				<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-auto max-w-(--available-width) min-w-[min(11rem,var(--available-width))]">
 					{i.items.reduce<MenuEntry[][]>((all, x) => (x.separator ? all.push([]) : all[all.length - 1].push(x), all), [[]]).filter((run) => run.length).map((run, n) => (
 						<Fragment key={n}>
 							{n ? <DropdownMenuSeparator /> : null}
@@ -87,19 +90,18 @@ export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items:
 				</DropdownMenuSubContent>
 			</DropdownMenuSub>
 		) : typeof i.checked === "boolean" ? (
-			<DropdownMenuRadioItem key={i.id} value={i.id} closeOnClick disabled={i.enabled === false} onClick={() => end(i.id)}>
-				{i.label}
-			</DropdownMenuRadioItem>
+			<DropdownMenuCheckboxItem key={i.id} checked={i.checked} closeOnClick disabled={i.enabled === false} onClick={() => end(i.id)}>
+				{label(i)}
+			</DropdownMenuCheckboxItem>
 		) : (
-			<DropdownMenuItem key={i.id} variant={i.danger ? "destructive" : "default"} disabled={i.enabled === false} onClick={() => end(i.id)}>
-				{i.label}
-				{i.keys ? <DropdownMenuShortcut>{shortcut(i.keys)}</DropdownMenuShortcut> : null}
+			<DropdownMenuItem key={i.id} variant={i.danger ? "destructive" : "default"} data-positive={i.positive ? "" : undefined} data-warn={i.warn ? "" : undefined} disabled={i.enabled === false} onClick={() => end(i.id)}>
+				{label(i)}
 			</DropdownMenuItem>
 		);
 	return (
 		<DropdownMenu open={open} onOpenChange={(now) => now || queueMicrotask(() => end())} onOpenChangeComplete={(now) => now || onGone?.()}>
 			<DropdownMenuTrigger render={<button type="button" tabIndex={-1} aria-hidden className="pointer-events-none fixed size-0" style={{ left: at.x, top: at.y }} />} />
-			<DropdownMenuContent sideOffset={sideOffset} className="w-auto min-w-48" finalFocus={handBack && back ? { current: back } : false}>
+			<DropdownMenuContent sideOffset={sideOffset} className="w-auto max-w-(--available-width) min-w-[min(12rem,var(--available-width))]" finalFocus={handBack && back ? { current: back } : false}>
 				{runs.map((run, n) => (
 					<Fragment key={n}>
 						{n ? <DropdownMenuSeparator /> : null}

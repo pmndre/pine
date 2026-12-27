@@ -5,6 +5,7 @@ import { ensureDaemon } from "../service.ts";
 import { errText } from "../util.ts";
 import { PineTui, type TuiOptions } from "./app.ts";
 import { Client } from "./client.ts";
+import { plainText } from "./text.ts";
 
 type Opening = { folder?: string; worktree?: string | true };
 
@@ -42,14 +43,90 @@ export async function runTui(cfg: PineConfig, opts: Opening = {}): Promise<void>
  * connection started there stops when the UI quits; one that was running goes on.
  */
 export async function runRemoteTui(host: string, opts: Opening = {}): Promise<void> {
-	const { connectRemote, sshHost } = await import("../remote.ts");
+	const { connectRemote, reconnectBackoff, RemoteError, sshHost } = await import("../remote.ts");
 	// What is no host for ssh is refused before anything else is looked at.
 	if (!sshHost(host)) throw new Error("--ssh takes the machine, as you would write it after ssh: pine --ssh <host>");
 	needsTerminal();
 	process.stderr.write(`Connecting to the pine on ${host} over SSH…\n`);
-	const r = await connectRemote(host);
-	const client = new Client(r.base, r.token);
-	return open(client, `on ${r.label} over SSH${r.started ? ", started here" : ""}`, () => r.stop(), opts, { remote: r.label, mcp: remoteMcp(client, host) });
+	let current = await connectRemote(host);
+	const client = new Client(current.base, current.token);
+	let stopping = false;
+	let reconnecting = false;
+	const stopAbort = new AbortController();
+	let onStatus: ((state: { kind: "reconnecting" | "fatal"; message?: string } | undefined) => void) | undefined;
+
+	const reconnectLoop = async (lost: typeof current) => {
+		if (stopping || reconnecting || current !== lost) return;
+		reconnecting = true;
+		onStatus?.({ kind: "reconnecting" });
+		void lost.stop().catch(() => {});
+		try {
+			for (let attempt = 0; !stopping; attempt++) {
+				if (attempt > 0) {
+					await new Promise<void>((resolve) => {
+						const timer = setTimeout(done, reconnectBackoff(attempt - 1));
+						const onAbort = () => done();
+						function done() {
+							clearTimeout(timer);
+							stopAbort.signal.removeEventListener("abort", onAbort);
+							resolve();
+						}
+						stopAbort.signal.addEventListener("abort", onAbort, { once: true });
+					});
+					if (stopping) return;
+				}
+				try {
+					const next = await connectRemote(host);
+					if (stopping) {
+						await next.stop().catch(() => {});
+						return;
+					}
+					current = next;
+					onStatus?.(undefined);
+					client.retarget(next.base, next.token);
+					watch(next);
+					return;
+				} catch (e) {
+					if (stopping) return;
+					if (e instanceof RemoteError && !e.passing) {
+						onStatus?.({ kind: "fatal", message: e.message });
+						return;
+					}
+					onStatus?.({ kind: "reconnecting", message: e instanceof Error ? e.message : String(e) });
+				}
+			}
+		} finally {
+			reconnecting = false;
+		}
+	};
+
+	const watch = (service: typeof current) => {
+		void service.ended.then(() => {
+			if (!stopping && current === service) void reconnectLoop(service);
+		});
+	};
+	watch(current);
+
+	return open(
+		client,
+		`on ${current.label} over SSH${current.started ? ", started here" : ""}`,
+		async () => {
+			stopping = true;
+			stopAbort.abort();
+			await current.stop();
+		},
+		opts,
+		{
+			remote: current.label,
+			mcp: remoteMcp(client, host),
+			onStreamLost: (times) => {
+				if (times >= 5 && !stopping) void reconnectLoop(current);
+			},
+			bindRemoteStatus: (fn) => {
+				onStatus = fn;
+			},
+		},
+	);
 }
 
 /** The MCP servers of another machine's pine, as it has them (its control API). A browser sign-in has to happen on that machine. */
@@ -114,8 +191,7 @@ export function endOnFailure(
 	};
 }
 
-async function open(client: Client, mode: string, stop: () => Promise<void>, opts: Opening, more: Pick<TuiOptions, "mcp" | "remote">): Promise<void> {
-	const cleanup: Array<() => Promise<void> | void> = [stop];
+async function open(client: Client, mode: string, stop: () => Promise<void>, opts: Opening, more: Pick<TuiOptions, "mcp" | "remote" | "onStreamLost" | "bindRemoteStatus">): Promise<void> {
 	const done = Promise.withResolvers<void>();
 	const app = new PineTui({
 		client,
@@ -123,15 +199,19 @@ async function open(client: Client, mode: string, stop: () => Promise<void>, opt
 		mode,
 		...more,
 		onQuit: async () => {
-			for (const fn of cleanup.reverse()) await Promise.resolve(fn()).catch(() => {});
-			done.resolve();
+			try {
+				await stop();
+				done.resolve();
+			} catch (e) {
+				done.reject(e);
+			}
 		},
 	});
 	// What a crash said goes onto the terminal once the app has given it back.
 	let complaint = "";
 	const off = endOnFailure(app, {
 		report: (why) => {
-			complaint = why;
+			complaint = plainText(why);
 			process.exitCode = 1;
 		},
 		// Ended before the stop was through: the terminal is the owner's again, and what went wrong is still said.
@@ -141,16 +221,17 @@ async function open(client: Client, mode: string, stop: () => Promise<void>, opt
 		},
 	});
 	try {
-		await app.start();
-		// Started as "pine <folder>": the same tabs as always, and one on that folder.
-		if (opts.folder) await app.openFolder(opts.folder, opts.worktree);
+		// A quit during startup must not wait on a stalled history or folder request.
+		void app.start().then(() => {
+			if (opts.folder) return app.openFolder(opts.folder, opts.worktree);
+		}).catch(done.reject);
+		await done.promise;
 	} catch (e) {
-		off();
 		await app.stop();
 		throw e;
+	} finally {
+		off();
 	}
-	await done.promise;
-	off();
 	if (complaint) process.stderr.write(complaint);
 	process.exit(process.exitCode ?? 0);
 }

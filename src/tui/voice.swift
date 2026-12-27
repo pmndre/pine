@@ -11,7 +11,9 @@
 //   {"type":"error","code":"...","message":"..."}   it cannot; the message says what to do
 //
 // It listens until its input is closed, which is how the UI says "that was all".
-// `--check` only says what is there; `--file <audio>` reads a recording instead of the microphone.
+// `--check` only says what is there; `--file <audio>` reads a recording instead of the microphone;
+// `--pcm` streams raw 16 kHz mono signed 16-bit little-endian PCM to stdout (with JSON status and
+// error lines on stderr) for on-device wake-word detection.
 //
 // Nothing leaves the machine: on macOS 26 and later the system's own transcriber is used, which
 // works on the device; before that the older recogniser, told to work on the device or not at all.
@@ -21,10 +23,16 @@ import AVFoundation
 import Foundation
 import Speech
 
+let pcmMode = CommandLine.arguments.contains("--pcm")
+
 func out(_ o: [String: Any]) {
     guard let d = try? JSONSerialization.data(withJSONObject: o), let s = String(data: d, encoding: .utf8) else { return }
-    print(s)
-    fflush(stdout)
+    if pcmMode {
+        FileHandle.standardError.write(Data((s + "\n").utf8))
+    } else {
+        print(s)
+        fflush(stdout)
+    }
 }
 
 func fail(_ code: String, _ message: String) -> Never {
@@ -74,6 +82,137 @@ func inputClosed() async {
     }
 }
 
+/// Real-time 24-band FFT meter matching `src/tui/levels.ts` (80 Hz - 8 kHz, 100 ms rows, 42 dB range, fall 56).
+final class StreamingMeter {
+    private static let bands = 24
+    private static let step = 0.1
+    private static let range = 42.0
+    private static let silence = -58.0
+    private static let fall = 56
+
+    private let rate: Double
+    private let size: Int
+    private let window: [Double]
+    private let cosTable: [Double]
+    private let sinTable: [Double]
+    private let swap: [Int]
+    private var re: [Double]
+    private var im: [Double]
+    private let edges: [Double]
+    private var held: [Double]
+    private let full: Double
+    private var prev = [Int](repeating: 0, count: 24)
+    private var loudest = -24.0
+    private var at = 0
+    private var row = 0
+    private var until: Int
+
+    init(sampleRate: Double) {
+        self.rate = sampleRate
+        var s = 64
+        while s * 2 <= Int(sampleRate * Self.step) { s *= 2 }
+        self.size = s
+        self.window = (0..<s).map { 0.5 - 0.5 * cos(2.0 * Double.pi * Double($0) / Double(s)) }
+        self.cosTable = (0..<(s / 2)).map { cos(2.0 * Double.pi * Double($0) / Double(s)) }
+        self.sinTable = (0..<(s / 2)).map { sin(2.0 * Double.pi * Double($0) / Double(s)) }
+        let bits = Int(round(log2(Double(s))))
+        self.swap = (0..<s).map { i in
+            var r = 0
+            for b in 0..<bits { r |= ((i >> b) & 1) << (bits - 1 - b) }
+            return r
+        }
+        self.re = [Double](repeating: 0, count: s)
+        self.im = [Double](repeating: 0, count: s)
+        let low = 80.0
+        let high = min(8000.0, sampleRate / 2.0)
+        self.edges = (0...Self.bands).map { i in
+            let hz = low * pow(high / low, Double(i) / Double(Self.bands))
+            return hz * Double(s) / sampleRate + 0.5
+        }
+        self.held = [Double](repeating: 0, count: s)
+        self.full = 1.5 * pow(Double(s) / 4.0, 2.0)
+        self.until = Int(round(sampleRate * Self.step))
+    }
+
+    func feed(_ buffer: AVAudioPCMBuffer, onRow: ([Int]) -> Void) {
+        guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        let count = Int(buffer.frameLength)
+        for i in 0..<count {
+            if at < size { held[at] = Double(data[i]) }
+            at += 1
+            if at >= until { onRow(measure()) }
+        }
+    }
+
+    private func measure() -> [Int] {
+        if at < size {
+            for i in at..<size { held[i] = 0 }
+        }
+        for i in 0..<size {
+            re[swap[i]] = held[i] * window[i]
+            im[i] = 0
+        }
+        var half = 1
+        while half < size {
+            let stride = size / (half * 2)
+            var start = 0
+            while start < size {
+                for k in 0..<half {
+                    let a = start + k
+                    let b = a + half
+                    let wr = cosTable[k * stride]
+                    let wi = -sinTable[k * stride]
+                    let tr = re[b] * wr - im[b] * wi
+                    let ti = re[b] * wi + im[b] * wr
+                    re[b] = re[a] - tr
+                    im[b] = im[a] - ti
+                    re[a] += tr
+                    im[a] += ti
+                }
+                start += half * 2
+            }
+            half *= 2
+        }
+        var db = [Double](repeating: -.infinity, count: Self.bands)
+        var rowMax = -Double.infinity
+        for band in 0..<Self.bands {
+            let from = edges[band]
+            let to = min(edges[band + 1], Double(size) / 2.0)
+            var power = 0.0
+            var k = Int(floor(from))
+            while Double(k) < to {
+                let weight = min(Double(k + 1), to) - max(Double(k), from)
+                power += (re[k] * re[k] + im[k] * im[k]) * weight
+                k += 1
+            }
+            let val = power > 0 ? 10.0 * log10(power / full) : -.infinity
+            db[band] = val
+            if val > rowMax { rowMax = val }
+        }
+        if rowMax > loudest {
+            loudest = rowMax
+        } else {
+            loudest = max(-24.0, loudest - 0.15)
+        }
+        var out = [Int](repeating: 0, count: Self.bands)
+        for b in 0..<Self.bands {
+            let level: Int
+            if db[b] < Self.silence {
+                level = 0
+            } else {
+                level = Int(round(max(0.0, min(1.0, (db[b] - loudest) / Self.range + 1.0)) * 255.0))
+            }
+            let v = max(level, max(0, prev[b] - Self.fall))
+            prev[b] = v
+            out[b] = v
+        }
+        row += 1
+        at = 0
+        until = Int(round(Double(row + 1) * rate * Self.step)) - Int(round(Double(row) * rate * Self.step))
+        return out
+    }
+}
+
 func microphone() async {
     if file != nil { return }
     let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in AVCaptureDevice.requestAccess(for: .audio) { c.resume(returning: $0) } }
@@ -118,7 +257,9 @@ func transcribe(_ locale: Locale) async throws {
         if from.sampleRate == 0 { fail("microphone", "this Mac has no microphone to listen with. Connect one, or choose one in System Settings > Sound > Input.") }
         guard let converter = AVAudioConverter(from: from, to: format) else { fail("audio", "the microphone's sound cannot be converted for speech recognition.") }
         let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
+        let meter = StreamingMeter(sampleRate: from.sampleRate)
         input.installTap(onBus: 0, bufferSize: 4096, format: from) { buffer, _ in
+            meter.feed(buffer) { bars in out(["type": "bars", "bars": bars]) }
             let frames = AVAudioFrameCount(Double(buffer.frameLength) * format.sampleRate / from.sampleRate) + 64
             guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
             var given = false
@@ -186,7 +327,11 @@ func transcribeClassic(_ locale: Locale) async {
     let input = engine.inputNode
     let format = input.outputFormat(forBus: 0)
     if format.sampleRate == 0 { fail("microphone", "this Mac has no microphone to listen with. Connect one, or choose one in System Settings > Sound > Input.") }
-    input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in request.append(buffer) }
+    let meter = StreamingMeter(sampleRate: format.sampleRate)
+    input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+        request.append(buffer)
+        meter.feed(buffer) { bars in out(["type": "bars", "bars": bars]) }
+    }
     _ = recognizer.recognitionTask(with: request, resultHandler: handler)
     engine.prepare()
     do { try engine.start() } catch { fail("microphone", "the microphone could not be started (\(error.localizedDescription)).") }
@@ -200,7 +345,146 @@ func transcribeClassic(_ locale: Locale) async {
     finish(nil)
 }
 
+// ---- raw 16 kHz mono PCM16LE stream for on-device wake-word spotting --------------------------
+
+func writeStdout(_ data: Data) -> Bool {
+    return data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return true }
+        var written = 0
+        while written < data.count {
+            let n = Darwin.write(STDOUT_FILENO, base.advanced(by: written), data.count - written)
+            if n > 0 {
+                written += n
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+func convertToPcm16(_ converter: AVAudioConverter, _ input: AVAudioPCMBuffer, _ target: AVAudioFormat) -> Data? {
+    let ratio = target.sampleRate / input.format.sampleRate
+    let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * ratio)) + 64
+    guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+    var given = false
+    var problem: NSError?
+    let status = converter.convert(to: converted, error: &problem) { _, outStatus in
+        if given {
+            outStatus.pointee = .noDataNow
+            return nil
+        }
+        given = true
+        outStatus.pointee = .haveData
+        return input
+    }
+    guard problem == nil, status != .error, converted.frameLength > 0, let ptr = converted.int16ChannelData?[0] else { return nil }
+    return Data(bytes: ptr, count: Int(converted.frameLength) * MemoryLayout<Int16>.size)
+}
+
+func streamPcm() async {
+    signal(SIGPIPE, SIG_IGN)
+    guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true) else {
+        fail("audio", "16 kHz mono PCM format is unavailable.")
+    }
+    if let file = file {
+        let audio: AVAudioFile
+        do { audio = try AVAudioFile(forReading: URL(fileURLWithPath: file)) } catch {
+            fail("audio", "the recording could not be read (\(error.localizedDescription)).")
+        }
+        let from = audio.processingFormat
+        guard let converter = AVAudioConverter(from: from, to: target) else {
+            fail("audio", "the recording's sound cannot be converted to 16 kHz PCM.")
+        }
+        out(["type": "ready"])
+        let chunkFrames: AVAudioFrameCount = 4096
+        guard let buf = AVAudioPCMBuffer(pcmFormat: from, frameCapacity: chunkFrames) else {
+            fail("audio", "could not allocate audio buffer.")
+        }
+        while audio.framePosition < audio.length {
+            buf.frameLength = 0
+            do { try audio.read(into: buf) } catch {
+                fail("audio", "the recording could not be read (\(error.localizedDescription)).")
+            }
+            if buf.frameLength == 0 { break }
+            if let pcm = convertToPcm16(converter, buf, target), !writeStdout(pcm) { break }
+        }
+        exit(0)
+    }
+
+    await microphone()
+    let engine = AVAudioEngine()
+    let input = engine.inputNode
+    let from = input.outputFormat(forBus: 0)
+    if from.sampleRate == 0 {
+        fail("microphone", "this Mac has no microphone to listen with. Connect one, or choose one in System Settings > Sound > Input.")
+    }
+    guard let converter = AVAudioConverter(from: from, to: target) else {
+        fail("audio", "the microphone's sound cannot be converted to 16 kHz PCM.")
+    }
+
+    let writeQueue = DispatchQueue(label: "dev.pine.voice.pcm")
+    let stopSignal = DispatchSemaphore(value: 0)
+    let stateLock = NSLock()
+    var stopped = false
+    let signalStop: () -> Void = {
+        stateLock.lock()
+        let first = !stopped
+        stopped = true
+        stateLock.unlock()
+        if first { stopSignal.signal() }
+    }
+
+    let configObserver = NotificationCenter.default.addObserver(
+        forName: .AVAudioEngineConfigurationChange,
+        object: engine,
+        queue: nil
+    ) { _ in
+        out(["type": "error", "code": "device_changed", "message": "audio input device changed"])
+        signalStop()
+    }
+
+    input.installTap(onBus: 0, bufferSize: 4096, format: from) { buffer, _ in
+        guard let pcm = convertToPcm16(converter, buffer, target) else { return }
+        writeQueue.async {
+            if !writeStdout(pcm) { signalStop() }
+        }
+    }
+
+    engine.prepare()
+    do { try engine.start() } catch {
+        NotificationCenter.default.removeObserver(configObserver)
+        fail("microphone", "the microphone could not be started (\(error.localizedDescription)).")
+    }
+    out(["type": "ready"])
+
+    DispatchQueue.global().async {
+        while true {
+            let d = FileHandle.standardInput.availableData
+            if d.isEmpty { break }
+        }
+        signalStop()
+    }
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().async {
+            stopSignal.wait()
+            c.resume()
+        }
+    }
+
+    NotificationCenter.default.removeObserver(configObserver)
+    engine.stop()
+    input.removeTap(onBus: 0)
+    writeQueue.sync {}
+    exit(0)
+}
+
 Task {
+    if pcmMode {
+        await streamPcm()
+    }
     if #available(macOS 26.0, *), SpeechTranscriber.isAvailable {
         let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted)
         if args.contains("--check") {

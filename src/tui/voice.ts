@@ -153,6 +153,8 @@ export function voiceTools(platform: string = process.platform, dir = defaultDir
 export interface Heard {
 	/** Listening has begun. */
 	ready?(): void;
+	/** Live 24-band audio spectrum (0..255 each, matching `src/tui/levels.ts`) while listening. */
+	bars?(bars: number[]): void;
 	/** Everything heard so far. The end of it may still change. */
 	partial(text: string): void;
 	/** The system is fetching its speech model for the language, which it does once. */
@@ -168,6 +170,7 @@ export interface Heard {
 export class Listening {
 	private child?: ChildProcess;
 	private over = false;
+	private deadline?: NodeJS.Timeout;
 	private last = "";
 	private heard: Heard;
 
@@ -183,8 +186,8 @@ export class Listening {
 		this.child = child;
 		let buf = "";
 		child.stdin?.on("error", () => {});
-		child.stdout?.on("data", (d: Buffer) => {
-			buf += d.toString("utf8");
+		child.stdout?.setEncoding("utf8").on("data", (d: string) => {
+			buf += d;
 			for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
 				this.line(buf.slice(0, i));
 				buf = buf.slice(i + 1);
@@ -200,9 +203,10 @@ export class Listening {
 	}
 
 	stop(): void {
+		if (this.over || this.deadline) return;
 		this.child?.stdin?.end();
 		// A helper that does not come to an end is ended, and what it had heard is kept.
-		setTimeout(() => this.cancel(true), 8000).unref?.();
+		this.deadline = setTimeout(() => this.cancel(true), 8000).unref();
 	}
 
 	cancel(keep = false): void {
@@ -215,6 +219,7 @@ export class Listening {
 	private end(text: string | undefined, error?: string): void {
 		if (this.over) return;
 		this.over = true;
+		clearTimeout(this.deadline);
 		this.heard.done(text, error);
 	}
 
@@ -229,6 +234,10 @@ export class Listening {
 		// Words from a microphone are text for a message, and are shown as text: nothing in them may move the cursor.
 		const text = typeof m.text === "string" ? m.text.replace(/[\x00-\x1f\x7f]/g, " ").replace(/ {2,}/g, " ").trim() : "";
 		if (m.type === "ready") this.heard.ready?.();
+		else if (m.type === "bars" && Array.isArray(m.bars) && m.bars.length === 24) {
+			const bars = m.bars.map((v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0));
+			this.heard.bars?.(bars);
+		}
 		else if (m.type === "model") this.heard.model?.(String(m.state ?? ""));
 		else if (m.type === "partial") {
 			this.last = text;

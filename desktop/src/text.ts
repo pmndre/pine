@@ -3,6 +3,8 @@ import type { Stats, UndoResult } from "./api.ts";
 
 export const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Normalize line endings, collapse excess blank lines, and trim outer whitespace from model thoughts. */
+export const cleanThought = (text: string) => text.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 
 /**
  * Strips common Markdown syntax into plain flowing text for short previews (hover cards).
@@ -144,11 +146,14 @@ export function shortAgo(ts: number, now = Date.now()): string {
 	return `${Math.floor(d / 365)}y`;
 }
 
-/** Elapsed time of a running turn in a narrow side-bar row: "0:08", "1:24", then "1h 02m". */
+/** Elapsed time of a running turn in a narrow side-bar row: "0:08", "1:24", "1h 02m", "2d 4h", then "30d". */
 export function shortElapsed(started: number, now = Date.now()): string {
 	const s = Math.max(0, Math.floor((now - started) / 1000));
 	if (s < 3600) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-	return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+	if (s < 86_400) return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+	const d = Math.floor(s / 86_400);
+	if (d < 30) return `${d}d ${Math.floor((s % 86_400) / 3600)}h`;
+	return `${d}d`;
 }
 
 /** A task's spot in the waiting line for a model slot: "#1 in line" or "#2 of 3 in line". */
@@ -432,10 +437,14 @@ export function formatCompactionSummary(summary: string): string {
 
 const WEB_URL = /https?:\/\/[^\s<>"`]+/gi;
 const TRAILING_URL_PUNCT = /[.,;:!?'")\]}»”’…]/;
+const MENTION = /(^|[\s([{"'`])(@([A-Za-z0-9][A-Za-z0-9._:-]{0,63}))/g;
+const TRAILING_MENTION_PUNCT = /[.,!?;:]+$/;
+const MENTION_CONTINUATION = /[A-Za-z0-9._:/\\#@-]/;
 
 export interface LinkSegment {
 	text: string;
 	href?: string;
+	mention?: boolean;
 }
 
 const countChar = (s: string, ch: string) => {
@@ -480,4 +489,44 @@ export function splitLinks(text: string): LinkSegment[] {
 	}
 	if (last < text.length) out.push({ text: text.slice(last) });
 	return out.length ? out : [{ text }];
+}
+
+/**
+ * Splits plain text into literal runs and `@handle` mentions (including qualified `@agent:owner`
+ * handles), matching Pine's room mention syntax while skipping emails, file paths (`@src/a.ts`),
+ * scoped packages (`@types/node`), and line references (`@app.ts#10`).
+ */
+export function splitMentions(text: string): LinkSegment[] {
+	if (!text.includes("@")) return [{ text }];
+	const out: LinkSegment[] = [];
+	let last = 0;
+	for (const m of text.matchAll(MENTION)) {
+		const prefix = m[1];
+		const rawToken = m[2];
+		const rawHandle = m[3];
+		const atStart = m.index + prefix.length;
+		const rawEnd = atStart + rawToken.length;
+		const next = text[rawEnd];
+		if (next && MENTION_CONTINUATION.test(next)) continue;
+		const cleaned = rawHandle.replace(TRAILING_MENTION_PUNCT, "");
+		if (!cleaned) continue;
+		const mentionEnd = atStart + 1 + cleaned.length;
+		if (atStart > last) out.push({ text: text.slice(last, atStart) });
+		out.push({ text: text.slice(atStart, mentionEnd), mention: true });
+		last = mentionEnd;
+	}
+	if (last < text.length) out.push({ text: text.slice(last) });
+	return out.length ? out : [{ text }];
+}
+
+/** Splits plain text into literal runs, clickable `http(s)://` links, and `@handle` mentions. */
+export function splitLinksAndMentions(text: string): LinkSegment[] {
+	const links = splitLinks(text);
+	if (!text.includes("@")) return links;
+	const out: LinkSegment[] = [];
+	for (const seg of links) {
+		if (seg.href) out.push(seg);
+		else out.push(...splitMentions(seg.text));
+	}
+	return out;
 }

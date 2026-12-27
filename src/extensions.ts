@@ -68,18 +68,21 @@ const NO_SCRIPTS = "--ignore-scripts";
 export const storeDir = (cfg: PineConfig, agent?: AgentConfig) => path.join(agent ? agent.dir : cfg.home, "packages");
 const settingsFile = (store: string) => path.join(store, "settings.json");
 
-function readSettings(store: string): { packages: any[]; [k: string]: any } {
+function readSettings(store: string, forUpdate = false): { packages: any[]; [k: string]: any } {
 	try {
 		const json = JSON.parse(fs.readFileSync(settingsFile(store), "utf8"));
-		return { ...json, packages: Array.isArray(json.packages) ? json.packages : [] };
-	} catch {
+		if (!json || typeof json !== "object" || Array.isArray(json) || (json.packages !== undefined && !Array.isArray(json.packages))) throw new Error("Expected a JSON object with a list of packages.");
+		return { ...json, packages: json.packages ?? [] };
+	} catch (e) {
+		// Discovery is best-effort. An install must never overwrite unreadable settings.
+		if (forUpdate && (e as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`Fix ${settingsFile(store)} before changing extensions: ${errText(e)}`);
 		return { packages: [] };
 	}
 }
 
 function writeSettings(store: string, change: (json: { packages: any[]; [k: string]: any }) => void): void {
 	fs.mkdirSync(store, { recursive: true, mode: 0o700 });
-	const json = readSettings(store);
+	const json = readSettings(store, true);
 	change(json);
 	const tmp = `${settingsFile(store)}.${process.pid}.tmp`;
 	fs.writeFileSync(tmp, `${JSON.stringify(json, null, 2)}\n`, { mode: 0o600 });
@@ -194,8 +197,16 @@ function readJson(file: string): any {
 	}
 }
 
-/** What a file or a folder says about itself: its package.json (or .claude-plugin/plugin.json), or the comment a file begins with. */
-function describe(at: string): { name?: string; version?: string; description?: string } {
+export const AGENT_PLUGIN_SCHEMA_1_0 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+export const AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
+export const AGENT_PLUGIN_SCHEMAS: ReadonlySet<string> = new Set([AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMA]);
+
+export function isAgentPluginSchema(value: unknown): value is string {
+	return typeof value === "string" && AGENT_PLUGIN_SCHEMAS.has(value);
+}
+
+/** What a file or a folder says about itself: its package.json, root plugin.json (Agent Plugins 1.0.0/1.1.0), or .claude-plugin/plugin.json, or the comment a file begins with. */
+export function describe(at: string): { name?: string; version?: string; description?: string } {
 	try {
 		if (fs.statSync(at).isFile()) {
 			const head = fs.readFileSync(at, "utf8").slice(0, 4000);
@@ -204,9 +215,20 @@ function describe(at: string): { name?: string; version?: string; description?: 
 			const first = lines?.split(/\n\s*\n/)[0];
 			return first?.trim() ? { description: clean(first) } : {};
 		}
+		const root = realish(at);
 		const pkg = readJson(path.join(at, "package.json"));
-		const plugin = readJson(path.join(at, ".claude-plugin", "plugin.json"));
-		const pick = (key: string) => (typeof pkg?.[key] === "string" ? pkg[key] : typeof plugin?.[key] === "string" ? plugin[key] : undefined);
+		const rootPluginFile = path.join(at, "plugin.json");
+		const rawRootPlugin = isInside(root, realish(rootPluginFile)) ? readJson(rootPluginFile) : undefined;
+		const agentPlugin = rawRootPlugin && typeof rawRootPlugin === "object" && !Array.isArray(rawRootPlugin) && isAgentPluginSchema(rawRootPlugin.$schema) ? rawRootPlugin : undefined;
+		const claudePlugin = readJson(path.join(at, ".claude-plugin", "plugin.json"));
+		const pick = (key: string) =>
+			typeof pkg?.[key] === "string"
+				? pkg[key]
+				: typeof agentPlugin?.[key] === "string"
+					? agentPlugin[key]
+					: typeof claudePlugin?.[key] === "string"
+						? claudePlugin[key]
+						: undefined;
 		const name = pick("name");
 		const version = pick("version");
 		const description = pick("description");
@@ -218,6 +240,31 @@ function describe(at: string): { name?: string; version?: string; description?: 
 	} catch {
 		return {};
 	}
+}
+
+/**
+ * Skill folders carried by an Agent Plugins 1.0.0/1.1.0 bundle (`plugin.json` at root, `skills/<name>/SKILL.md`)
+ * when the package has no `pi` manifest in `package.json`. Every resolved path must stay inside the package root.
+ */
+function agentPluginSkills(at: string): string[] | undefined {
+	if (!fs.existsSync(at) || !fs.statSync(at).isDirectory()) return undefined;
+	const pkg = readJson(path.join(at, "package.json"));
+	if (pkg && typeof pkg === "object" && "pi" in pkg) return undefined;
+	const root = realish(at);
+	const manifestPath = path.join(at, "plugin.json");
+	if (!isInside(root, realish(manifestPath))) return undefined;
+	const plugin = readJson(manifestPath);
+	if (!plugin || typeof plugin !== "object" || Array.isArray(plugin) || !isAgentPluginSchema(plugin.$schema)) return undefined;
+	const skillsDir = path.join(at, "skills");
+	if (!fs.existsSync(skillsDir)) return [];
+	const realSkills = realish(skillsDir);
+	if (!isInside(root, realSkills) || !fs.statSync(realSkills).isDirectory()) return [];
+	const out: string[] = [];
+	for (const sk of loadSkillsFromDir({ dir: realSkills, source: "package" }).skills) {
+		const dir = realish(sk.baseDir);
+		if (isInside(root, dir) && isInside(root, realish(sk.filePath))) out.push(dir);
+	}
+	return [...new Set(out)];
 }
 
 /**
@@ -285,19 +332,26 @@ const oneAtATime = <T>(work: () => Promise<T>): Promise<T> => {
 	return next;
 };
 
-const cache = new Map<string, Promise<ExtensionInfo[]>>();
+// A removed agent or a discarded configuration must not keep a package index alive.
+const cache = new WeakMap<PineConfig | AgentConfig, { stamp: string; found: Promise<ExtensionInfo[]> }>();
 
 /** What one of pine's folders holds, each with what it brings. Installs nothing. */
-function inStore(store: string, scope: "global" | "agent", agent?: string): Promise<ExtensionInfo[]> {
-	if (!fs.existsSync(settingsFile(store))) return Promise.resolve([]);
-	const key = `${store}\n${fs.statSync(settingsFile(store)).mtimeMs}`;
-	let found = cache.get(key);
-	if (!found) {
-		found = lookInto(store, scope, agent);
-		for (const k of cache.keys()) if (k.startsWith(`${store}\n`)) cache.delete(k);
-		cache.set(key, found);
-		found.catch(() => cache.delete(key));
+function inStore(cfg: PineConfig, agent?: AgentConfig): Promise<ExtensionInfo[]> {
+	const owner = agent ?? cfg;
+	const store = storeDir(cfg, agent);
+	const st = fs.statSync(settingsFile(store), { throwIfNoEntry: false });
+	if (!st) {
+		cache.delete(owner);
+		return Promise.resolve([]);
 	}
+	const stamp = `${store}:${st.ino}:${st.mtimeMs}:${st.size}`;
+	const cached = cache.get(owner);
+	if (cached?.stamp === stamp) return cached.found;
+	const found = lookInto(store, agent ? "agent" : "global", agent?.id);
+	cache.set(owner, { stamp, found });
+	found.catch(() => {
+		if (cache.get(owner)?.found === found) cache.delete(owner);
+	});
 	return found;
 }
 
@@ -331,7 +385,7 @@ async function lookInto(store: string, scope: "global" | "agent", agent?: string
 		const exts = rawExts.filter(insidePkg);
 		const escapedExts = rawExts.length - exts.length;
 		const piSkills = [...new Set(of(resolved.skills as any, source).map((p) => (path.basename(p) === "SKILL.md" ? path.dirname(p) : p)).filter(insidePkg))];
-		const skills = (there ? claudePluginSkills(at)?.filter(insidePkg) : undefined) ?? piSkills;
+		const skills = (there ? (agentPluginSkills(at) ?? claudePluginSkills(at))?.filter(insidePkg) : undefined) ?? piSkills;
 		const prompts = of(resolved.prompts as any, source).length;
 		const themes = of(resolved.themes as any, source).length;
 		const fallback = kind === "npm" ? npmSafe(source) : kind === "git" ? (source.split("@")[0].split("/").at(-1) ?? source) : path.basename(source).replace(/\.(ts|js|mjs)$/, "");
@@ -370,10 +424,10 @@ function byHand(file: string, scope: "global" | "agent", agent?: string): Extens
 }
 
 /** Every extension pine loads, for whom, and what each brings. */
-export async function listExtensions(cfg: PineConfig): Promise<ExtensionInfo[]> {
-	const out: ExtensionInfo[] = [...(await inStore(storeDir(cfg), "global")), ...cfg.extensions.map((f) => byHand(f, "global"))];
-	for (const agent of Object.values(cfg.agents)) {
-		out.push(...(await inStore(storeDir(cfg, agent), "agent", agent.id)));
+export async function listExtensions(cfg: PineConfig, only?: AgentConfig): Promise<ExtensionInfo[]> {
+	const out: ExtensionInfo[] = [...(await inStore(cfg)), ...cfg.extensions.map((f) => byHand(f, "global"))];
+	for (const agent of only ? [only] : Object.values(cfg.agents)) {
+		out.push(...(await inStore(cfg, agent)));
 		const own = path.join(agent.dir, "extensions");
 		const loose = fs.existsSync(own) ? fs.readdirSync(own).filter((n) => !n.startsWith(".")).map((n) => path.join(own, n)) : [];
 		for (const f of [...new Set([...loose, ...agent.extensions])]) out.push(byHand(f, "agent", agent.id));
@@ -391,12 +445,13 @@ export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ 
 	const stores = [storeDir(cfg), storeDir(cfg, agent)];
 	const extensions: string[] = [];
 	const skills: string[] = [];
-	for (const [i, store] of stores.entries()) {
-		let found: ExtensionInfo[] = [];
+	for (const owner of [undefined, agent]) {
+		let found: ExtensionInfo[];
 		try {
-			found = await inStore(store, i ? "agent" : "global", i ? agent.id : undefined);
+			found = await inStore(cfg, owner);
 		} catch {
 			// A folder that cannot be read costs its extensions, never the session.
+			continue;
 		}
 		for (const x of found) {
 			if (x.problem) continue;
@@ -415,9 +470,9 @@ export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ 
 export function install(cfg: PineConfig, proposal: Proposal, agent?: AgentConfig, scripts = false): Promise<ExtensionInfo> {
 	return oneAtATime(async () => {
 		const store = storeDir(cfg, agent);
-		const scope = agent ? "agent" : "global";
-		const same = (source: string) => identity(source) === identity(proposal.source);
-		const before = readSettings(store).packages.map(sourceOf);
+		const proposed = identity(proposal.source);
+		const same = (source: string) => identity(source) === proposed;
+		const before = readSettings(store, true).packages.map(sourceOf);
 		if (before.includes(proposal.source)) throw new Error(`"${proposal.name}" is installed already ${agent ? `for ${agent.id}` : "for all agents"}`);
 		if (proposal.kind === "local") {
 			if (before.some(same)) throw new Error(`an extension named "${path.basename(proposal.source)}" is there already ${agent ? `for ${agent.id}` : "for all agents"}; remove it first`);
@@ -436,7 +491,8 @@ export function install(cfg: PineConfig, proposal: Proposal, agent?: AgentConfig
 		writeSettings(store, (json) => {
 			json.packages = [...json.packages.filter((p) => !same(sourceOf(p))), proposal.source];
 		});
-		const made = (await inStore(store, scope, agent?.id)).find((x) => x.source === proposal.source);
+		cache.delete(agent ?? cfg);
+		const made = (await inStore(cfg, agent)).find((x) => x.source === proposal.source);
 		if (!made) throw new Error(`${proposal.source} was installed and is not found`);
 		return made;
 	});
@@ -456,7 +512,7 @@ function identity(source: string): string {
 export function uninstall(cfg: PineConfig, source: string, agent?: AgentConfig): Promise<void> {
 	return oneAtATime(async () => {
 		const store = storeDir(cfg, agent);
-		if (!readSettings(store).packages.map(sourceOf).includes(source)) throw new Error(`there is no extension "${source}" ${agent ? `of ${agent.id}` : "for all agents"}`);
+		if (!readSettings(store, true).packages.map(sourceOf).includes(source)) throw new Error(`there is no extension "${source}" ${agent ? `of ${agent.id}` : "for all agents"}`);
 		const kind = kindOf(source);
 		if (kind === "local") {
 			const at = path.resolve(store, source);
@@ -471,6 +527,7 @@ export function uninstall(cfg: PineConfig, source: string, agent?: AgentConfig):
 		writeSettings(store, (json) => {
 			json.packages = json.packages.filter((p) => sourceOf(p) !== source);
 		});
+		cache.delete(agent ?? cfg);
 	});
 }
 
@@ -501,7 +558,10 @@ export function inPi(): Array<{ source: string; name: string; version?: string; 
 				out.push({ source, name: about.name ?? git.base.split("/").at(-1)!, version: about.version ?? git.ref, description: about.description, kind });
 			} else {
 				const at = path.resolve(dir, source);
-				if (fs.existsSync(at)) out.push({ source: at, name: describe(at).name ?? path.basename(at), ...describe(at), kind });
+				if (fs.existsSync(at)) {
+					const about = describe(at);
+					out.push({ source: at, ...about, name: about.name ?? path.basename(at), kind });
+				}
 			}
 		} catch {
 			// One pine would not install is not offered.

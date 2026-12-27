@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { ModelEffortPicker } from "@/components/model-effort-picker";
+import { FooterTooltip, ModelEffortPicker } from "@/components/model-effort-picker";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { api, type WorktreeInfo } from "../api.ts";
 import { bridge } from "../bridge.ts";
@@ -23,7 +23,7 @@ import { type DraftLoop, store, type Tab, useModel, useSignal } from "../model.t
 import { baseName, MODES, tilde } from "../text.ts";
 import { type WorktreeAction, worktreeActions, worktreeSafeToDiscard, worktreeSummary } from "../worktree-actions.ts";
 
-const BRANCH_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-52");
+const BRANCH_LIST_CLASS = cn(SCROLL_LIST_CLASS, "flex min-h-0 flex-col");
 
 const MODE_SHORT: Record<string, string> = {
 	auto: "Works freely; asks before risky actions.",
@@ -62,8 +62,8 @@ export function DraftLoopStripView({
 			>
 				<Icon />
 				<AlertTitle>{title}</AlertTitle>
-				<AlertDescription className="col-start-2">{about}</AlertDescription>
-				<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center @max-lg/loop:col-span-full @max-lg/loop:col-start-1 @max-lg/loop:row-span-1 @max-lg/loop:row-start-3 @max-lg/loop:mt-1 @max-lg/loop:justify-between">
+				<AlertDescription className="col-start-2 wrap-anywhere">{about}</AlertDescription>
+				<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center @max-lg/loop:col-span-full @max-lg/loop:col-start-1 @max-lg/loop:row-span-1 @max-lg/loop:row-start-3 @max-lg/loop:pt-1 @max-lg/loop:justify-between">
 					<ToggleGroup
 						size="sm"
 						spacing={0}
@@ -118,7 +118,8 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	useModel(tab);
 	const draft = tab.draftSetup;
 	const isDraft = draft !== undefined;
-	const info = s.agent(tab.agent);
+	const isPeer = tab.kind === "peer-chat";
+	const info = s.sidebarAgent(tab.agent);
 	const folder = isDraft ? draft.folder : tab.folder;
 	const repo = isDraft ? draft.repo : tab.repo;
 
@@ -129,7 +130,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					<ClipboardListIcon />
 				</ItemMedia>
 				<ItemContent className="min-w-0">
-					<ItemDescription className="truncate">{`Posts to ${tab.agent}'s main board · switch agent above or pick Goal / Swarm`}</ItemDescription>
+					<ItemDescription className="line-clamp-none wrap-anywhere">{`Posts to ${tab.agent}'s main board · switch agent above or pick Goal / Swarm`}</ItemDescription>
 				</ItemContent>
 			</Item>
 		);
@@ -166,15 +167,15 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					thinking={s.thinkingOf(tab)}
 					defaultThinking={info?.thinking}
 					thinkingOverride={Boolean(tab.reasoning)}
-					loadModels={() => s.attempt(() => api.models())}
+					loadModels={() => s.attempt(() => api.models(undefined, tab.peerName))}
 					loadAllModels={() => s.attempt(async () => {
-						const [models, providers] = await Promise.all([api.models({ all: true }), api.providers()]);
+						const [models, providers] = await Promise.all([api.models({ all: true }, tab.peerName), api.providers(tab.peerName)]);
 						return { models, providers };
 					})}
 					onPickModel={(next) => void s.setSessionModel(tab, next, { quiet: true })}
 					onPickThinking={(level) => void s.setReasoning(tab, level, { quiet: true })}
-					onConnectModel={() => void s.connectModel()}
-					onManageProvider={(provider) => s.openProviderSettings(provider)}
+					onConnectModel={isPeer ? undefined : () => void s.connectModel()}
+					onManageProvider={isPeer ? undefined : (provider) => s.openProviderSettings(provider)}
 					align="end"
 				/>
 				<ModePicker tab={tab} />
@@ -209,7 +210,7 @@ function FooterTrigger({
 	className?: string;
 } & Omit<ComponentProps<typeof Button>, "variant" | "size" | "children">) {
 	return (
-		<HoverTooltip disabled={open}>
+		<FooterTooltip menuOpen={open} tip={tip}>
 			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn(variant === "ghost" && "text-muted-foreground hover:text-foreground", className)} {...props} />} />}>
 				<Icon data-icon="inline-start" />
 				<span className={cn("min-w-0 truncate", collapseClass)}>
@@ -218,8 +219,7 @@ function FooterTrigger({
 				</span>
 				<ChevronDownIcon data-icon="inline-end" className={collapseClass} />
 			</TooltipTrigger>
-			<TooltipContent>{tip}</TooltipContent>
-		</HoverTooltip>
+		</FooterTooltip>
 	);
 }
 
@@ -227,7 +227,7 @@ function ModePicker({ tab }: { tab: Tab }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
 	const mode = s.modeOf(tab);
-	const defaultMode = s.agent(tab.agent)?.mode ?? "auto";
+	const defaultMode = s.sidebarAgent(tab.agent)?.mode ?? "auto";
 	const paused = s.bypassPaused(tab);
 	const tainted = s.taints.get(`${tab.agent}:${tab.session}`);
 	const untrusted = tab.session.endsWith("~u");
@@ -305,13 +305,14 @@ function ModePicker({ tab }: { tab: Tab }) {
 function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDraft: boolean }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
+	const isPeer = tab.kind === "peer-chat";
 	const known = s.knownFolders();
 	const suggested = (tab.nudge?.candidates ?? [])
 		.map((c) => c.repo)
 		.filter((dir, i, arr) => Boolean(dir) && arr.indexOf(dir) === i && !known.includes(dir));
 	const folders = [...suggested, ...known];
 	const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
-	const locked = !isDraft && (Boolean(tab.worktree) || tab.busy);
+	const locked = isPeer || (!isDraft && (Boolean(tab.worktree) || tab.busy));
 	useSignal("open-folder-menu", () => {
 		if (s.active === tab && !locked) setOpen(true);
 	});
@@ -321,6 +322,29 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 			: await s.chooseFolder(`Folder for ${tab.agent}`);
 		if (picked?.trim()) void s.setFolder(tab, picked.trim());
 	};
+
+	if (isPeer) {
+		const label = `${tab.peerName ?? "peer"} workspace`;
+		return (
+			<FooterTooltip menuOpen={false} tip={`Runs in ${tab.agent}'s workspace on ${tab.peerName ?? "peer"} (remote)`}>
+				<TooltipTrigger
+					render={
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled
+							data-control="folder"
+							className="min-w-0 shrink max-w-44 text-muted-foreground hover:bg-transparent! hover:text-muted-foreground! disabled:pointer-events-auto disabled:cursor-default @max-sm/footer:size-6 @max-sm/footer:shrink-0 @max-sm/footer:px-0!"
+							aria-label={`Folder: ${label} (read-only)`}
+						/>
+					}
+				>
+					<FolderIcon data-icon="inline-start" />
+					<span className="min-w-0 truncate @max-sm/footer:hidden">{label}</span>
+				</TooltipTrigger>
+			</FooterTooltip>
+		);
+	}
 
 	return (
 		<DropdownMenu open={open} onOpenChange={setOpen}>
@@ -416,12 +440,12 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 				aria-label={`Checkout: ${fullLabel}`}
 				tip={draft.worktree ? `Creates a Git worktree branched from ${baseLabel ?? "HEAD"} when you send` : "Works directly in the repository checkout"}
 			/>
-			<PopoverContent ref={popup} side="top" align="start" initialFocus={touch ? popup : find} className="w-76 max-w-[calc(100vw-2rem)] gap-0 p-0">
+			<PopoverContent ref={popup} side="top" align="start" initialFocus={touch ? popup : find} className="max-h-(--available-height) w-76 max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto p-0">
 				{branchList.length ? (
 					<>
-						<Command loop>
+						<Command loop className="h-auto min-h-28">
 							<CommandInput ref={find} placeholder="Filter branches…" aria-label="Filter branches" />
-							<CommandList className="max-h-none">
+							<CommandList className="flex max-h-52 min-h-0 flex-col overflow-hidden *:flex *:min-h-0 *:flex-col">
 								<CommandEmpty>No matching branch.</CommandEmpty>
 								<ScrollArea className={BRANCH_LIST_CLASS}>
 									<ScrollContent>
@@ -438,7 +462,7 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 													}}
 												>
 													<GitBranchIcon />
-													<code className="min-w-0 flex-1 truncate font-mono">{b}</code>
+													<code className="min-w-0 flex-1 font-mono wrap-anywhere">{b}</code>
 													{b === draft.head ? <span className="shrink-0 text-xs text-muted-foreground">current</span> : null}
 												</CommandItem>
 											))}
@@ -450,7 +474,7 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 						<Separator />
 					</>
 				) : null}
-				<div className="flex flex-col gap-1.5 p-2">
+				<div className="flex shrink-0 flex-col gap-1.5 p-2">
 					<div className="flex items-baseline justify-between gap-2 px-2 py-0.5">
 						<span className="text-xs font-medium text-muted-foreground">Checkout</span>
 						<span className="truncate text-xs text-muted-foreground">{draft.worktree ? "Isolated worktree" : "Direct checkout"}</span>

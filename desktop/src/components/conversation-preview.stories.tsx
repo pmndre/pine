@@ -8,7 +8,7 @@ const meta: Meta<typeof ConversationPreview> = {
 	parameters: { layout: "centered" },
 	decorators: [
 		(Story) => (
-			<div className="w-[356px] overflow-hidden rounded-lg border border-border bg-popover shadow-lg">
+			<div className="w-[min(356px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-border bg-popover shadow-lg">
 				<Story />
 			</div>
 		),
@@ -56,6 +56,14 @@ export const Default: Story = {
 	args: { data: LONG_DATA, metadata: PR_METADATA },
 };
 
+export const ShortWindow: Story = {
+	args: {
+		data: LONG_DATA,
+		metadata: { ...PR_METADATA, base: "release/2026/integrations", model: "next-generation-extended-thinking-model-2026-11-q4" },
+		className: "[--available-height:255px]",
+	},
+};
+
 export const AttentionStack: Story = {
 	args: { data: LONG_DATA, attention: MULTI_ATTENTION, metadata: PR_METADATA },
 };
@@ -74,6 +82,17 @@ export const InlineChipHeader: Story = {
 		header: { title: "OAuth refresh single-flight", meta: "dev · auth · Last message 2 min ago" },
 		data: LONG_DATA,
 		metadata: { branch: "feat/oauth-singleflight", added: 214, removed: 68, messageCount: 14 },
+	},
+};
+
+export const WithDraft: Story = {
+	args: {
+		data: LONG_DATA,
+		draft: {
+			text: "Wait — check if refresh retries on 401 when two tabs hit the endpoint at once, and compare against the auth log I pasted.",
+			attachments: 1,
+		},
+		metadata: PR_METADATA,
 	},
 };
 

@@ -23,11 +23,32 @@ export interface PersistOffer {
 
 const CASE_INSENSITIVE_ACTIONS = new Set(["computer", "browser:local", "send"]);
 
-/** Wildcard matcher (* = zero or more chars including newlines, ? = one char). */
+/** Match the fixed-width parts in order. Taking the earliest match leaves the most room for
+ * the next part and avoids backtracking across combinations of stars on long commands. */
+function matchGlob(pattern: string, value: string, ignoreCase: boolean, question: boolean): boolean {
+	if (pattern === "*" || pattern === value) return true;
+	if (!pattern || (!ignoreCase && !pattern.includes("*") && !(question && pattern.includes("?")))) return false;
+	const parts = pattern.split("*");
+	let at = 0;
+	for (const [i, part] of parts.entries()) {
+		if (!part) continue;
+		const literal = part.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\?/g, question ? "." : "\\?");
+		const re = new RegExp(`${i === 0 ? "^" : ""}${literal}${i === parts.length - 1 ? "$" : ""}`, ignoreCase ? "gi" : "g");
+		re.lastIndex = at;
+		if (!re.test(value)) return false;
+		at = re.lastIndex;
+	}
+	return true;
+}
+
+/** Tool patterns support `*` only. */
+export function globMatch(pattern: string, value: string): boolean {
+	return matchGlob(pattern, value, false, false);
+}
+
+/** Permission rules also accept `?` for one character. */
 export function permissionGlob(pattern: string, value: string, ignoreCase = false): boolean {
-	if (pattern === "*") return true;
-	const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*").replace(/\?/g, ".");
-	return new RegExp(`^${escaped}$`, ignoreCase ? "i" : "").test(value);
+	return matchGlob(pattern, value, ignoreCase, true);
 }
 
 /** Whether a single rule matches an (action, target) pair. */
@@ -45,11 +66,20 @@ export function ruleMatches(rule: PermissionRule, action: string, target: string
 
 /** Evaluate ordered permission rules; the last matching rule wins, or undefined if none match. */
 export function matchPermission(rules: readonly PermissionRule[], action: string, target: string): PermissionEffect | undefined {
-	let effect: PermissionEffect | undefined;
-	for (const rule of rules) {
-		if (ruleMatches(rule, action, target)) effect = rule.effect;
-	}
-	return effect;
+	return rules.findLast((rule) => ruleMatches(rule, action, target))?.effect;
+}
+
+/**
+ * Whether a `browser:local` rule names a concrete host or domain suffix (e.g. "app.ts.net:443",
+ * "*.home.arpa:*", "intranet:8080") rather than a catch-all host wildcard ("*", "*:*", "*:443").
+ */
+export function isExplicitBrowserLocalRule(rule: PermissionRule): boolean {
+	if (rule.action.toLowerCase() !== "browser:local") return false;
+	const raw = rule.target.trim();
+	const host = raw.startsWith("[")
+		? raw.slice(1, raw.indexOf("]") >= 0 ? raw.indexOf("]") : undefined)
+		: raw.includes(":") ? raw.slice(0, raw.lastIndexOf(":")) : raw;
+	return /[a-z0-9-]/i.test(host);
 }
 
 /** Validate a single raw permission rule, pushing clear problems on error. */

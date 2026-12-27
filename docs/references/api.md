@@ -16,7 +16,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /notices/<id>` | `{ answer: "later" \| "seen" }`: dismiss or acknowledge a notice; returns updated `{ notices }` |
 | `GET /chrome` | Browser extension state (`browsers`, `connected`, `store`, etc.) |
 | `POST /chrome` | `{ connect: true \| false }`: register or unregister native messaging host for Chrome/Brave/Edge |
-| `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `notify`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `subscriptions?`, `subscriptionsPaused?`, `modelProblem?` |
+| `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `notify`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `subscriptions?`, `schedules?`, `subscriptionsPaused?`, `modelProblem?` |
 | `GET /approvals` | Pending approvals (including `details`, `critical`, `tainted`, `holds`, `remember`, `persist`, `inputs`) |
 | `GET /permissions` | Ordered saved permission rules: `{ global, agents }` ([security.md](security.md)) |
 | `GET /work` | Active and queued work summary across agents |
@@ -53,7 +53,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /agents/<id>/thinking?session=` | Effective `thinking` level and per-conversation `override?` |
 | `POST /agents/<id>/thinking` | `{ level, session? }`: set conversation override (`null`/`""` resets) or agent default |
 | `GET /agents/<id>/mode?session=` | Effective `mode`, per-conversation `override?`, and security `level` |
-| `POST /agents/<id>/mode` | `{ mode, session?, anyway? }`: set conversation override (`auto`/`safe`/`manual` persist across restarts, `bypass`/`plan` until restart, `null`/`""` resets, `anyway: true` forces tainted bypass) or agent default |
+| `POST /agents/<id>/mode` | `{ mode, session? }`: set conversation override (`auto`/`safe`/`manual` persist across restarts, `bypass`/`plan` until restart, `null`/`""` resets) or agent default |
 | `GET /agents/<id>/todos?session=` | Agent's todo list for that conversation |
 | `GET /agents/<id>/quota?session=` | Provider quota windows (`{ quota: { provider, plan?, windows, binding, at } }`) for Claude/ChatGPT OAuth (cached 1 min); `{}` for others |
 
@@ -61,30 +61,32 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree`, `group` |
+| `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `zone?`, `archived?`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree` |
 | `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, bookmarks, design, etc.) |
 | `GET /agents/<id>/live?session=` | In-flight live events for an active turn in that conversation |
-| `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin |
+| `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin (pinning removes from any custom zone or Archive) |
+| `GET /zones` | Cross-agent sidebar zones, unified order, and archived timestamps: `{ zones: [{ id, name, icon?, onlyHere, members }], pinnedAt, order, archived }` |
+| `POST /zones` | `{ action: "add" \| "rename" \| "icon" \| "only-here" \| "move" \| "remove" \| "set" \| "archive", ... }`: manage custom zones (including optional single-emoji `icon`), reorder zones (including `"pinned"` and `"archive"`), archive/unarchive conversations, and move conversations between zones (removing a zone leaves conversations untouched) |
 | `POST /agents/<id>/rename` | `{ session, to }`: rename conversation (works while busy); returns `{ session, name }` |
 | `POST /agents/<id>/remove` | `{ session }`: permanently delete (refuses `main` or busy, `409`) |
 | `POST /agents/<id>/close` | `{ session }`: UI closed tab; ends conversation-only subscriptions |
-| `GET /agents/<id>/groups` | `{ groups: [{ name, conversations }], order: "recent" \| "name" }` |
-| `POST /agents/<id>/group` | `{ session, group }`: assign conversation and its branches to a group (`null` removes; `409` on a branch alone) |
-| `POST /agents/<id>/groups` | `{ action: "add" \| "rename" \| "remove" \| "order", name?, to? }` (`409` while removing a group with busy conversations) |
 | `POST /agents/<id>/move` | `{ session, to }`: copy conversation to agent `to` and remove original (not `main`, busy, or worktree) |
 | `POST /agents/<id>/branch` | `{ session?, at?, to?, worktree? }`: branch after owner task `at` (default all) into `to` (`409` while busy) |
 | `POST /agents/<id>/compact` | `{ session? }`: queue compaction (`202 { task }`) |
 | `POST /agents/<id>/reset` | `{ session? }`: reset history and end conversation-only subscriptions |
-| `POST /agents/<id>/untaint` | `{ session? }`: clear outside-content mark without resetting history (`{ untainted }`; `400` on `~u` untrusted runs) |
+| `POST /agents/<id>/untaint` | `{ session? }`: legacy compatibility no-op on owner chats (`{ untainted }`; owner conversations don't taint; `400` on `~u` untrusted runs) |
 | `POST /agents/<id>/undo` | `{ session?, to? }`: undo last owner message + file changes (or back through task `to`; `409` if unavailable) |
 | `POST /agents/<id>/redo` | `{ session? }`: redo last undone turn |
 | `GET /agents/<id>/goal?session=` | `{ goal }` (`objective`, `status`: `active\|paused\|met\|blocked\|limit`, round, note, judge reason) |
 | `POST /agents/<id>/goal` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
+| `POST /agents/<id>/btw` | `{ session?, question, wait? }`: toolless side question against the live conversation snapshot without steering, pausing a goal, or mutating history (`200 { id, answer, model }`, or `202 { id }` with `wait: false`; streams `agent/<id>/btw` SSE events) |
+| `POST /agents/<id>/btw/cancel` | `{ id }`: cancel an in-flight `/btw` side question (`{ cancelled }`) |
 | `GET /agents/<id>/swarm?session=` | `{ swarm }` (`objective`, `status`: `active\|waiting\|done\|paused\|limit`, round, `checking`, note) |
 | `POST /agents/<id>/swarm` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
 | `GET /agents/<id>/bookmarks?session=` | Conversation bookmarks (≤ 200 items, `text` ≤ 10,000 chars) |
 | `POST /agents/<id>/bookmarks` | `{ session, action: "add", text, source, start, end }` or `{ session, action: "remove", id }` |
 | `GET /ui/tabs`, `POST /ui/tabs` | Get or save terminal UI tabs (`{ tabs, active, code?, notify? }`, ≤ 50 tabs) |
+| `GET /ui/sidebar`, `POST /ui/sidebar` | Get (`{ sidebar: UiSidebar \| null }`) or save durable cross-device sidebar preferences (`colored`, `named`, `pinned`, `pinnedOnlyHere`, `onlyShowInZones`, `showArchive`, `showEphemeral`, `zoneViews`, `foldedZones`, `grouped`, `sorted`); publishes `pine/sidebar` |
 
 ## Tasks and approvals
 
@@ -118,7 +120,7 @@ An agent's `question` stays open until you answer or cancel it: your next messag
 | `whenBusy` | `"steer"` injects into running work instead of queueing; response carries `steered` |
 | `mentions` | `@`-referenced file paths (e.g. `"src/a.ts#20-45"`) |
 | `quotes` | Up to 20 `{ text, source?, reply? }` (≤ 10,000 chars each); `source` is `{ task, part: "prompt" \| "answer" }`, `"letter"`, or `"welcome"`. Allows empty `prompt` |
-| `references` | Up to 10 `{ agent, session, title?, group?, last? }` conversation references (owner only; rejects `~u`, unknown, or self). Grants target- and caller-scoped `read_conversation` access without widening `ask_conversation`. Allows empty `prompt` |
+| `references` | Up to 10 `{ agent, session, title?, last? }` conversation references (owner only; rejects `~u`, unknown, or self). Grants target- and caller-scoped `read_conversation` access without widening `ask_conversation`. Allows empty `prompt` |
 | `attachments` | Up to 10 `{ name, data }` base64 files (≤ 20 MB each), saved under workspace `inbox/` |
 | `via` | `"app"` marks Pine app formatting (adds Run buttons on bash blocks) |
 | `cancelOnDisconnect` | `true` cancels the task if the HTTP client disconnects before completion |
@@ -201,6 +203,16 @@ Controls the bundled browser of an owner conversation ([mcp.md](mcp.md)).
 | `POST /agents/<id>/browser/inspect` | `{ session?, x, y }`: inspect DOM element at coordinates `{ element }` |
 | `POST /browser/embedded` | `{ host? }`: declare embedded browser UI (suppresses `browser_show` window for 90 s; optional local Pine app `host`) |
 
+## Live app-control preview
+
+Read-only preview and owner focus for a conversation's bundled `computer` server ([computer.md](computer.md)).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /agents/<id>/computer?session=` | `{ active, app?, window?, mode?, hasFrame, seq, width?, height?, activity? }` |
+| `GET /agents/<id>/computer/frame?session=` | Latest single-window JPEG frame (`404` when none yet) |
+| `POST /agents/<id>/computer/focus` | `{ session? }`: owner-only; bring the currently previewed app window to the front on the host computer |
+
 ## Events, state, boards, and webhooks
 
 | Endpoint | Purpose |
@@ -219,7 +231,7 @@ Controls the bundled browser of an owner conversation ([mcp.md](mcp.md)).
 |---|---|
 | `GET /sources`, `GET /agents/<id>/sources?session=` | All sources with state, or sources available to `<id>` with subscription scope (`agent`, `global`, `local`) |
 | `POST /agents/<id>/subscribe`, `POST /agents/<id>/unsubscribe` | `{ source, session?, note?, when?, throttle?, debounce?, separate? }` / `{ source, session? }` |
-| `POST /agents/<id>/subscriptions` | `{ paused: boolean }`: pause or resume all event subscriptions of `<id>` without removing them or asking again (`{ subscriptions, subscriptionsPaused }`) |
+| `POST /agents/<id>/subscriptions` | `{ paused: boolean }`: pause or resume all event subscriptions and schedules of `<id>` without removing them or asking again (`{ subscriptions, schedules?, subscriptionsPaused }`) |
 | `POST /subscribe`, `POST /unsubscribe` | `{ source, … }` / `{ source }`: subscribe or unsubscribe all agents |
 | `GET /media/path?target=` | Resolve a media target URL to its local file path `{ path }` (`404` if not found) |
 | `GET /media/tool/<id>` | Image returned by a tool (`images` ids in tool events/transcripts) |
@@ -259,3 +271,22 @@ Owner-only administration routes (`src/owner.ts`) reuse the same validators as m
 | `POST /models/providers/hidden` | Hide or unhide one provider `{ provider, hidden }` in `providers.hidden` |
 | `POST /models/login`, `GET /models/login/<id>`, `POST /models/login/<id>`, `POST /models/logout` | Interactive provider sign-in (`{ provider, type?: "api_key" \| "oauth" }` → `{ id }`; poll state; post `{ answer }` or `{ cancel: true }`; up to 4 concurrent sign-ins) and logout `{ provider }` |
 | `GET /mcp/states`, `POST /mcp/login` | Live MCP connection states; run remote MCP OAuth sign-in `{ name, agent? }` (`{ code, out }`) |
+
+## Pine-to-Pine peers
+
+Owner-only endpoints for pairing, permissions, LAN discovery, and direct peer chat ([peers.md](peers.md)).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /peers`, `GET /peers/nearby` | Peer status (`peerId`, settings, active invites, paired peers with live state and remote rosters) and discovered Bonjour LAN peers |
+| `POST /peers/settings` | Toggle `{ enabled?, visible?, service? }` in `pine.json` |
+| `POST /peers/add` | Pair a peer over direct SSH `{ name, sshHost, trust?, agents?, approval?, rateLimit?, files? }` |
+| `POST /peers/invite`, `POST /peers/invite/revoke` | Create a single-use 10-minute `pine://peer#...` invite (`{ name, trust?, agents?, approval?, rateLimit?, files? }`) or revoke `{ id }` |
+| `POST /peers/join` | Accept a single-use invite URI `{ link, name?, trust?, agents?, approval?, rateLimit?, files? }` and connect over WebRTC P2P |
+| `POST /peers/update`, `POST /peers/remove`, `POST /peers/refresh` | Update a peer's permission sheet `{ name, rename?, ... }`, revoke `{ name }` immediately, or refresh remote rosters `{ name }` |
+| `POST /peers/nearby/pair`, `POST /peers/nearby/answer` | Initiate a Bonjour LAN pairing `{ peerId, name?, trust?, agents? }` (returns 4-digit SAS) or answer an incoming request `{ id, allow, name?, trust?, agents? }` |
+| `GET /peers/chats`, `GET /peers/chat?peer=&agent=&session=`, `POST /peers/chat`, `POST /peers/chat/cancel`, `POST /peers/chat/delete` | List, read, send a direct owner message (`{ peer, agent, session?, text, title?, attachments?, wait? }`, zero local model turns; `wait: false` returns `202` immediately and streams completion on `peer/chat-updated`), cancel an in-flight turn, or delete a persisted peer chat transcript |
+| `GET /peers/stdio` (WebSocket) | Loopback bearer-authenticated stream upgrade used by `pine peer stdio` over SSH |
+| `GET /shares` | List active read-only conversation shares (pending invites and paired guest browsers with live online status; optional `?agent=&session=`) |
+| `POST /shares/invite` | Create a single-use 24 h P2P read-only share link (`https://<service>/#share=<peerId>.<secret>`) for `{ agent, session }` |
+| `POST /shares/invite/revoke`, `POST /shares/grant/revoke`, `POST /shares/stop` | Cancel a pending link (`{ id }`), revoke a paired guest immediately (`{ id }`), or revoke all shares for `{ agent, session }` |

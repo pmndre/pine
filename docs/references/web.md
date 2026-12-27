@@ -16,11 +16,12 @@ The official service at `https://pine-main.drcmda.workers.dev` hosts the web cli
 | Browser SSH key | Generates a non-extractable Ed25519 key in WebCrypto stored in IndexedDB for this origin. Copy/share the public key into `~/.ssh/authorized_keys` on SSH servers. Neither you nor page scripts can export the private key; no other key works |
 | Adding an SSH machine | `user@host` or `user@host:port` (up to **20 machines** total, paired + SSH combined). The relay blocks private, loopback, link-local, Tailscale (`100.64.0.0/10`), and Cloudflare IP ranges |
 | Host key pinning | Shows the server's `SHA256:…` fingerprint before sending auth; verify with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Changed keys are refused until you forget and re-add the machine |
-| Disconnect / Forget | **Disconnect** closes the connection but keeps the machine and host key; **Forget** removes both (in **Settings > Environments**; Disconnect also in the sidebar footer) |
+| Disconnect / Forget | **Disconnect** closes the connection but keeps the machine and host key; **Forget** removes both (in **Settings > Pair**; Disconnect also in the sidebar footer) |
 | Local storage | Key, machines, host keys, active machine, and UI preferences stay in this browser's site data only; clearing site data creates a new key |
 | Wake & reconnect | Listens to `online`, `focus`, `visibilitychange`, and `pageshow` (bfcache). Network recovery and restored pages immediately check the connection even after a recent focus event. Pauses retry loops while hidden so sleeping tabs park instead of burning backoff. On wake, restarts stale dials (≥ 5 s hidden), probes live connections with `/health` for half-open sockets, and reconnects with backoff (**1 s** doubling to **30 s**), keeping conversations visible across the first **3 quiet attempts** before showing the gate. Reconnecting reloads conversations and catches up open tabs |
 | Touch input | On touch screens, `Enter` inserts a new line; tap **Send** (or press `Cmd/Ctrl+Enter`) to send |
 | Links & media | Links open in a new tab with `noopener,noreferrer` and full URL shown; images, video (with fullscreen), and audio play as in the desktop app |
+| Sharing | Uses the browser's native Web Share API (`navigator.share`, plus file sharing when `navigator.canShare({ files })` is supported) for messages, links, media, non-secret files, and conversations; hidden in browsers without Web Share |
 | Not available | Local daemon, integrated terminal, voice dictation, local folder picker, and starting/updating pine |
 
 If a connected pine has no model, **Onboarding** opens against that machine ([desktop.md](desktop.md#onboarding-getting-started)).
@@ -51,7 +52,7 @@ The relay blocks Tailscale CGNAT addresses (`100.64.0.0/10`) like all non-public
 
 ## A computer paired by QR code: a browser with no SSH to set up
 
-Enable **Settings > Browser access** in the Pine desktop app and click **Add a device** ([desktop.md](desktop.md#browser-access-a-browser-with-no-ssh-to-set-up)). Browser and computer then talk peer to peer; the meeting service only relays setup signaling.
+Enable **Phones & browsers** in **Settings > Pair** in the Pine desktop app and click **Add a device** ([desktop.md](desktop.md#browser-access-a-browser-with-no-ssh-to-set-up)). Browser and computer then talk peer to peer; the meeting service only relays setup signaling.
 
 | Feature | Detail |
 |---|---|
@@ -59,7 +60,7 @@ Enable **Settings > Browser access** in the Pine desktop app and click **Add a d
 | Pairing code | Scan the QR code or open the copied link. Confirm the matching **4 digits** before clicking **Allow**. Single-use, expires in **2 minutes**, and stripped from the address bar immediately so history/bookmarks never keep it |
 | `Open Pine on this computer` | On a desktop browser, asks the local Pine app (when Browser access is on) to open a pairing link in your default browser. Against a preview (`pine-next`, `pine-pr-*`, or `localhost`), enable `Test services` in Pine first ([desktop.md](desktop.md#for-contributors)). LAN mDNS discovery is mobile-only ([mobile.md](mobile.md#a-computer-on-this-network)) |
 | iOS Safari prompt | Scanning opens Safari, which asks **Open in the Pine app** (`pine:` URL) or **Continue in this browser**; whichever pairs first consumes the single-use code |
-| Identity & name | Host key fingerprint rides in the pairing link and is pinned for that computer alone (a link never overwrites an existing fingerprint). Rename/Forget live in **Settings > Environments**; only **Remove** in the Pine desktop app revokes access |
+| Identity & name | Host key fingerprint rides in the pairing link and is pinned for that computer alone (a link never overwrites an existing fingerprint). Rename/Forget live in **Settings > Pair**; only **Remove** in the Pine desktop app revokes access |
 | `Add to Home screen` | Suggested once after first pairing on Android (installed PWA keeps its key); skipped on iOS (standalone web apps get separate storage and would require re-pairing) |
 
 ### When a paired computer does not answer
@@ -85,7 +86,7 @@ One Cloudflare Worker serves all three parts from one origin with `observability
 | SSH relay (`/ssh`) | Proxies raw SSH bytes (verifies `SSH-2.0-` / `SSH-` handshake) to checked public IPs and Tailscale Funnel `.ts.net` hosts only. SSH runs inside the browser, so the relay sees neither keys nor tokens. Rate limit: **20 connections/minute** per IP (shared with `/meet/*`). No state or logs |
 | Meeting service (`/meet/*`) | One Durable Object per machine ID (verified by host-key challenge signature). Relays at most **64 messages** of **16 KiB** within **30 seconds** per handshake; no storage, no logs. Serves STUN URLs only (`ICE`, default `stun:stun.cloudflare.com:3478`); TURN relays live only in the Pine desktop app |
 
-For paired computers, SSH runs end to end inside a WebRTC data channel; the Pine desktop app accepts only paired keys, runs only `pine service`, and forwards only to its own daemon's loopback port. Pine's control API stays closed to the network.
+For paired computers, Pine uses its native two-channel WebRTC protocol (`pine-control` for multiplexed API calls/events + `pine-bulk` for streaming media and large payloads with `bulk_ack` flow control, mutual Ed25519 authentication, and zero daemon tokens on the client; see [ADR 0014](../adr/0014-native-webrtc-access.md)), falling back automatically to the legacy SSH-over-WebRTC channel against older hosts. The Remote Access host runs inside the Pine daemon itself (`<home>/data/access/`), so paired phones and browsers stay connected even when Pine Desktop is closed; Pine's control API stays closed to the network.
 
 ## Deploying it
 
@@ -93,7 +94,7 @@ For paired computers, SSH runs end to end inside a WebRTC data channel; the Pine
 2. Build the client: `npm run build` in `web/` (outputs `web/dist`).
 3. Deploy the Worker: `npx wrangler deploy --name <yours>` in `web/relay/`.
 
-Your deployment serves all three parts at `https://<yours>.<account>.workers.dev`. Set that URL in Pine's **Settings > Browser access** (`Service address`). Keys and paired computers are origin-scoped, so re-pair after moving addresses.
+Your deployment serves all three parts at `https://<yours>.<account>.workers.dev`. Set that URL in Pine's **Settings > Pair > Advanced** (`Browser access service address`). Keys and paired computers are origin-scoped, so re-pair after moving addresses.
 
 | Worker variable | Meaning |
 |---|---|

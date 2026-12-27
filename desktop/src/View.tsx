@@ -5,8 +5,8 @@
 // the view tells the panel what to show or open. Around it the panel keeps what is the owner's to see
 // in full: what asks them, on top, and below the view what happened and what is chosen, in words.
 // Without a view (none in the folder, or `ui.view` "off") the app shows no button for the panel.
-import { CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, PenLineIcon, RadarIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, PenLineIcon, RadarIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,8 +28,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { ViewHappening, ViewTarget } from "../../src/view-kit.ts";
 import { api } from "./api.ts";
-import { boardLabel, taskLine } from "./Board.tsx";
-import { Entry } from "./Conversation.tsx";
+import { boardLabel, taskLine, TaskProgress } from "./Board.tsx";
+import { TranscriptEntries } from "./Conversation.tsx";
 import { useLoad } from "./use-load.ts";
 import { ROOM, store, useModel } from "./model.ts";
 import { AGENT_COLORS } from "./theme.ts";
@@ -67,7 +67,7 @@ async function fetchHoldings(agents: string[], gone: () => boolean): Promise<voi
 		...agents.map(async (id) => {
 			const d = await api.agentDetail(id).catch(() => undefined);
 			const h = d?.holdings;
-			if (!gone() && h) holdings.set(id, { servers: [...h.servers], skills: [...h.skills], sources: [...h.sources], schedules: [...h.schedules] });
+			if (!gone() && h && world.places.has(id)) holdings.set(id, { servers: [...h.servers], skills: [...h.skills], sources: [...h.sources], schedules: [...h.schedules] });
 		}),
 	]);
 	if (gone()) return;
@@ -100,6 +100,10 @@ let at = 0;
 let later: number | undefined;
 const calm = new Set<() => void>();
 world.subscribe(() => {
+	if (!calm.size) {
+		seen = world.v;
+		return;
+	}
 	if (later !== undefined) return;
 	later = window.setTimeout(() => {
 		later = undefined;
@@ -136,26 +140,30 @@ function useSeed(): void {
 	const s = useModel(store);
 	useEffect(() => {
 		world.setPlaces(s.agents.map((a) => ({ id: a.id, main: a.main, color: a.color, mode: a.mode, description: a.description })));
-		// What each agent has, by name: its MCP servers, skills, sources and schedules. Asked again below when it may have changed.
-		let gone = false;
-		for (const id of holdings.keys()) if (!s.agents.some((a) => a.id === id)) holdings.delete(id);
-		void fetchHoldings(
-			s.agents.map((a) => a.id),
-			() => gone,
-		);
-		return () => void (gone = true);
+		for (const id of holdings.keys()) if (!world.places.has(id)) holdings.delete(id);
+		stale.holdings = stale.conversations = true;
 	}, [s.agents]);
 	useEffect(() => {
 		let gone = false;
 		// Another pine (Settings > Environments): what the world knew was about the one before.
-		const which = `${s.remote ?? ""}|${s.home}`;
-		if (seededFor !== undefined && seededFor !== which) world.reset();
+		const which = `${s.service.host ?? ""}\0${s.home ?? ""}`;
+		if (seededFor !== undefined && seededFor !== which) {
+			seededDone = undefined;
+			holdings.clear();
+			world.reset();
+		}
 		seededFor = which;
+		// A slow reply shouldn't let the next poll start a second copy of the same request.
+		const pending = new Set<() => Promise<void>>();
+		const poll = (load: () => Promise<void>) => {
+			if (pending.has(load)) return;
+			pending.add(load);
+			void load().finally(() => pending.delete(load));
+		};
 		void (async () => {
-			const [tasks, sources, asks] = await Promise.all([api.tasks(undefined, 300).catch(() => []), api.sources().catch(() => []), api.approvals().catch(() => [])]);
+			const [tasks, asks] = await Promise.all([api.tasks(undefined, 300).catch(() => []), api.approvals().catch(() => [])]);
 			if (gone) return;
 			world.seed(tasks as any);
-			world.setSources(sources);
 			world.setAsks(asks);
 			seededDone = which;
 			world.touch();
@@ -178,20 +186,20 @@ function useSeed(): void {
 				);
 			announce(read.map((r) => ({ k: "outside" as const, agent: r.agent, ...(world.talks.has(`${r.agent}:${r.session}`) ? { conversation: world.talkId(r.agent, r.session) } : {}) })));
 		};
-		void rooms();
+		poll(rooms);
 		// Each agent's conversations (which is a branch of which, which works in a worktree) and the schedules with
 		// their next time: asked when an event says they may have changed, and now and then.
 		let talked = 0;
 		let timed = 0;
 		let boarded = 0;
 		// What each agent has and which sources there are: asked when an agent's setup tool ended, and now and then for what the owner changed in Settings.
-		let held = Date.now();
+		let held = 0;
 		const holds = () => {
 			held = Date.now();
 			stale.holdings = false;
-			void fetchHoldings([...world.places.keys()], () => gone);
+			return fetchHoldings([...world.places.keys()], () => gone);
 		};
-		stale.holdings = false;
+		poll(holds);
 		// The boards (how many tasks stand how, and which work has one): asked when pine says one changed, and now and then.
 		const boards = async () => {
 			boarded = Date.now();
@@ -220,17 +228,17 @@ function useSeed(): void {
 			const now = working.map((j) => j.id).join(",");
 			const fresh = now !== known;
 			known = now;
-			if (fresh || (working.length && Date.now() - asked > 1500) || Date.now() - asked > 8000) void rooms();
 			const t = Date.now();
-			if (world.places.size && ((stale.conversations && t - talked > 700) || t - talked > 20_000)) void conversations();
+			if (fresh || (working.length && t - asked > 1500) || t - asked > 8000) poll(rooms);
+			if (world.places.size && ((stale.conversations && t - talked > 700) || t - talked > 20_000)) poll(conversations);
 			// A schedule whose time has passed is asked about again: its next time is another.
 			const due = world.schedules.some((s) => s.next !== undefined && s.next - world.skew < t - 1500);
-			if ((stale.schedules && t - timed > 700) || (due && t - timed > 3000) || t - timed > 30_000) void schedules();
-			if ((stale.boards && t - boarded > 500) || t - boarded > 30_000) void boards();
-			if ((stale.holdings && t - held > 500) || t - held > 30_000) holds();
+			if ((stale.schedules && t - timed > 700) || (due && t - timed > 3000) || t - timed > 30_000) poll(schedules);
+			if ((stale.boards && t - boarded > 500) || t - boarded > 30_000) poll(boards);
+			if ((stale.holdings && t - held > 500) || t - held > 30_000) poll(holds);
 		}, 300);
 		return () => ((gone = true), window.clearInterval(id));
-	}, [s.home, s.remote]);
+	}, [s.home, s.service.host]);
 }
 
 // ---- small parts all lenses use --------------------------------------------------------------------------------------
@@ -336,8 +344,8 @@ function ModeBadge({ mode }: { mode: string }) {
 
 /** Opens a piece of work where it can be read: its conversation, or the task by itself. */
 function openJob(j: Job): void {
-	if (j.depth === 0 && !j.session.startsWith("_t") && !j.session.endsWith("~u")) void store.openTab(j.agent, j.session);
-	else void store.openTask(j.id);
+	if (j.depth === 0 && !j.session.startsWith("_t") && !j.session.endsWith("~u")) void store.openTab(j.agent, j.session, true, true, undefined, false, true);
+	else void store.openTask(j.id, true);
 }
 
 // ---- the panel ---------------------------------------------------------------------------------------------------------
@@ -362,7 +370,7 @@ export function ViewAside() {
 				</>
 			}
 		>
-			<ViewPanel id={id} />
+			<ViewPanel key={`${s.service.host ?? ""}\0${s.home ?? ""}`} id={id} />
 		</SideSheet>
 	);
 }
@@ -379,14 +387,16 @@ function ViewSelect({ id }: { id: string }) {
 	return (
 		<Select items={items} value={id} onValueChange={(v) => v && v !== id && void s.setView(String(v))} onOpenChange={(open) => open && void s.refreshViews()}>
 			<SelectTrigger size="sm" aria-label="Which view" data-slot="view-select" className="min-w-0">
-				<SelectValue />
+				<SelectValue><span className="truncate">{id}</span></SelectValue>
 			</SelectTrigger>
-			<SelectContent alignItemWithTrigger={false} align="start" className="min-w-56">
+			<SelectContent alignItemWithTrigger={false} align="start" className="w-max max-w-[min(24rem,var(--available-width))] min-w-56">
 				<SelectGroup>
 					{s.views.map((v) => (
 						<SelectItem key={v.id} value={v.id} disabled={Boolean(v.problem)} title={v.problem}>
-							<span className="truncate">{v.id}</span>
-							{v.problem ? <span className="truncate text-xs text-muted-foreground">{v.problem}</span> : null}
+							<span className="flex min-w-0 flex-col gap-0.5 wrap-anywhere whitespace-normal">
+								{v.id}
+								{v.problem ? <span className="text-xs">{v.problem}</span> : null}
+							</span>
 						</SelectItem>
 					))}
 				</SelectGroup>
@@ -474,7 +484,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 		return () => void (gone = true);
 	}, [id]);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const f = frame.current;
 		if (!f || !code || !("code" in code)) return;
 		const target = (): ViewTarget | undefined => {
@@ -522,7 +532,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 		window.addEventListener("message", onMessage);
 		return () => {
 			unsubscribe();
-			if (pending) window.clearTimeout(pending);
+			if (pending !== undefined) window.clearTimeout(pending);
 			happenings.delete(hear);
 			window.removeEventListener("message", onMessage);
 		};
@@ -534,7 +544,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 
 	if (code && "problem" in code)
 		return (
-			<Empty data-slot="view-problem" className="absolute inset-0">
+			<Empty data-slot="view-problem" className="absolute inset-0 justify-center-safe overflow-auto select-text">
 				<EmptyHeader>
 					<EmptyMedia variant="icon"><TriangleAlertIcon /></EmptyMedia>
 					<EmptyTitle>Could not show the view {id}</EmptyTitle>
@@ -547,7 +557,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 			{code ? <iframe ref={frame} src="view.html" sandbox="allow-scripts" title={`The view ${id}`} data-slot="view-frame" data-ready={ready || undefined} className="absolute inset-0 size-full border-0" /> : null}
 			{ready || error ? null : <ViewFrameSkeleton className="absolute inset-0" />}
 			{error ? (
-				<Alert variant="destructive" data-slot="view-error" className="absolute inset-x-2 bottom-2 w-auto">
+				<Alert variant="destructive" data-slot="view-error" className="absolute inset-x-2 bottom-2 max-h-[calc(100%-1rem)] w-auto overflow-auto wrap-anywhere select-text">
 					<TriangleAlertIcon />
 					<AlertDescription>The view {id} stopped: {error}</AlertDescription>
 				</Alert>
@@ -619,10 +629,11 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 function Inspector({ sel, pick }: { sel: Sel; pick: (s: Sel) => void }) {
 	const w = useWorld();
 	const now = useNow(1000);
+	const subject = sel ? `${sel.k}:${sel.id}:${sel.k === "board" ? sel.task ?? "" : ""}` : "feed";
 	return (
-		<ScrollArea data-slot="view-inspector" data-showing={sel?.k === "board" ? "board" : sel?.k === "job" && w.jobs.get(sel.id) ? "job" : sel?.k === "agent" && w.places.get(sel.id) ? "agent" : "feed"} data-id={sel?.id} data-task={sel?.k === "board" ? sel.task : undefined} className="h-full min-w-0 *:data-[slot=scroll-area-viewport]:scroll-fade">
-			<ScrollContent className="flex flex-col gap-1.5 p-3 text-xs">
-				{sel?.k === "board" ? <BoardDetail key={`${sel.id}:${sel.task ?? ""}`} id={sel.id} task={sel.task} pick={pick} /> : sel?.k === "job" && w.jobs.get(sel.id) ? <JobDetail j={w.jobs.get(sel.id)!} now={now} pick={pick} /> : sel?.k === "agent" && w.places.get(sel.id) ? (isSeeded() ? <AgentDetail id={sel.id} now={now} pick={pick} /> : <AgentDetail skeleton />) : <Feed now={now} pick={pick} />}
+		<ScrollArea key={subject} data-slot="view-inspector" data-showing={sel?.k === "board" ? "board" : sel?.k === "job" && w.jobs.get(sel.id) ? "job" : sel?.k === "agent" && w.places.get(sel.id) ? "agent" : "feed"} data-id={sel?.id} data-task={sel?.k === "board" ? sel.task : undefined} className="h-full min-w-0 *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollContent className="flex flex-col gap-1.5 p-3 text-xs wrap-anywhere">
+				{sel?.k === "board" ? <BoardDetail id={sel.id} task={sel.task} pick={pick} /> : sel?.k === "job" && w.jobs.get(sel.id) ? <JobDetail j={w.jobs.get(sel.id)!} now={now} pick={pick} /> : sel?.k === "agent" && w.places.get(sel.id) ? (isSeeded() ? <AgentDetail id={sel.id} now={now} pick={pick} /> : <AgentDetail skeleton />) : <Feed now={now} pick={pick} />}
 			</ScrollContent>
 		</ScrollArea>
 	);
@@ -635,19 +646,30 @@ function Feed({ now, pick }: { now: number; pick: (s: Sel) => void }) {
 		<>
 			<div className="flex items-baseline gap-2">
 				<span className="font-medium text-muted-foreground">Activity</span>
-				<span className="min-w-0 flex-1 truncate text-end text-faint">click anything for details · double-click to open it</span>
+				{lines.some((l) => l.job !== undefined && w.jobs.has(l.job)) ? <span className="min-w-0 flex-1 text-end text-muted-foreground">Select a job for details.</span> : null}
 			</div>
 			{!lines.length && !isSeeded() ? (
-				[0, 1, 2].map((i) => <JobLine key={i} skeleton />)
+				<div className="flex flex-col">{[0, 1, 2].map((i) => <JobLine key={i} skeleton />)}</div>
 			) : lines.length ? (
-				lines.map((l, i) => (
-					<button key={`${l.at}:${i}`} type="button" data-slot="view-line" data-job={l.job} data-tone={l.tone} disabled={l.job === undefined || !w.jobs.has(l.job)} onClick={() => l.job !== undefined && pick({ k: "job", id: l.job })} onDoubleClick={() => l.job !== undefined && w.jobs.has(l.job) && openJob(w.jobs.get(l.job)!)} className="flex items-baseline gap-2 rounded-sm text-start hover:enabled:bg-accent">
-						<span className="w-8 flex-none text-end text-faint tabular-nums">{ago(now + w.skew - l.at)}</span>
-						<span className={cn("min-w-0 flex-1 truncate", l.tone === "ask" && "text-warn", l.tone === "bad" && "text-destructive")}>{l.text}</span>
-					</button>
-				))
+				<div className="flex flex-col">
+					{lines.map((l, i) => {
+						const job = l.job === undefined ? undefined : w.jobs.get(l.job);
+						const row = { "data-slot": "view-line", "data-job": l.job, "data-tone": l.tone, className: "flex h-6 items-center gap-2 rounded-sm text-start" };
+						const line = (
+							<>
+								<span className="w-8 flex-none text-end text-muted-foreground tabular-nums">{ago(now + w.skew - l.at)}</span>
+								<span className={cn("min-w-0 flex-1 truncate", !job && "text-muted-foreground", l.tone === "ask" && "text-warn", l.tone === "bad" && "text-destructive")}>{l.text}</span>
+							</>
+						);
+						return job ? (
+							<button key={`${l.at}:${i}`} type="button" data-action-row {...row} onClick={() => pick({ k: "job", id: job.id })} onDoubleClick={() => openJob(job)}>
+								{line}<ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
+							</button>
+						) : <div key={`${l.at}:${i}`} {...row}>{line}</div>;
+					})}
+				</div>
 			) : (
-				<span className="text-faint">Nothing yet. Ask an agent something and watch it work here. Click an agent or a task for details.</span>
+				<span className="text-muted-foreground">Nothing yet. Ask an agent something and watch it work here. Click an agent or a task for details.</span>
 			)}
 		</>
 	);
@@ -684,7 +706,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 		<>
 			<div className="flex items-center gap-2">
 				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, main: store.agent(id)?.main }} size="sm" />
-				<span className="truncate text-sm font-medium">{id}</span>
+				<span className="min-w-0 text-sm font-medium">{id}</span>
 				{a.main ? <Badge variant="secondary">main</Badge> : null}
 				<ModeBadge mode={a.mode} />
 				<span className="min-w-0 flex-1" />
@@ -696,11 +718,11 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 			{working.map((j) => <JobLine key={j.id} j={j} now={now} pick={pick} />)}
 			{rooms.length ? <span className="mt-1 font-medium text-muted-foreground">Conversations pine has open</span> : null}
 			{rooms.map((r) => (
-				<button key={r.session} type="button" className="flex items-center gap-2 rounded-sm text-start hover:bg-accent" onClick={() => !r.session.endsWith("~u") && void store.openTab(id, r.session)}>
+				<button key={r.session} type="button" data-action-row disabled={r.session.endsWith("~u")} className="flex min-h-6 items-center gap-2 rounded-sm text-start disabled:text-muted-foreground" onClick={() => !r.session.endsWith("~u") && void store.openTab(id, r.session, true, true, undefined, false, true)}>
 					{r.busy ? <Pulse className="size-1.5" /> : <span className="size-1.5 flex-none" />}
 					<span className="min-w-0 flex-1 truncate">{r.session.endsWith("~u") ? `${r.session.slice(0, -2)} (started from outside)` : r.session}</span>
 					{r.outside ? <TriangleAlertIcon className="size-3 shrink-0 text-warn" aria-label="read outside content" /> : null}
-					<span className="text-faint">{r.mode}</span>
+					<span className="text-muted-foreground">{r.mode}</span>
 				</button>
 			))}
 			{ended.length ? <span className="mt-1 font-medium text-muted-foreground">Lately</span> : null}
@@ -713,7 +735,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 export function JobLine(props: { j: Job; now: number; pick: (s: Sel) => void; skeleton?: false } | { j?: undefined; now?: undefined; pick?: undefined; skeleton: true }) {
 	if (props.skeleton)
 		return (
-			<div data-slot="job-line-skeleton" className="flex items-center gap-1.5 py-0.5">
+			<div data-slot="job-line-skeleton" className="flex h-6 items-center gap-1.5">
 				<Skeleton className="size-3.5 flex-none rounded-sm" />
 				<Skeleton className="h-3.5 flex-1" />
 				<Skeleton className="h-3.5 w-12 flex-none" />
@@ -726,12 +748,12 @@ function JobLineLive({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => 
 	const w = useWorld();
 	const end = j.finished ?? now + w.skew;
 	return (
-		<button type="button" onClick={() => pick({ k: "job", id: j.id })} onDoubleClick={() => openJob(j)} className={cn("flex items-center gap-1.5 rounded-sm text-start hover:bg-accent", ENDED.includes(j.doing) && "text-muted-foreground")}>
+		<button type="button" data-action-row onClick={() => pick({ k: "job", id: j.id })} onDoubleClick={() => openJob(j)} className={cn("flex min-h-6 items-center gap-1.5 rounded-sm text-start", ENDED.includes(j.doing) && "text-muted-foreground")}>
 			<FromIcon from={j.from} />
 			<span className="min-w-0 flex-1 truncate">{j.label || "(no text)"}</span>
 			<Marks j={j} />
-			<span className={cn("flex flex-none items-center gap-1", j.doing === "asking" && "text-warn")}><DoingIcon j={j} />{doingText(j, w)}</span>
-			<span className="w-7 flex-none text-end text-faint tabular-nums">{ago(end - j.started)}</span>
+			<span className={cn("flex max-w-1/2 items-center gap-1", j.doing === "asking" && "text-warn")}><DoingIcon j={j} />{doingText(j, w)}</span>
+			<span className="w-7 flex-none text-end text-muted-foreground tabular-nums">{ago(end - j.started)}</span>
 		</button>
 	);
 }
@@ -743,16 +765,19 @@ function JobLineLive({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => 
 function BoardDetail({ id, task, pick }: { id: number; task?: number; pick: (s: Sel) => void }) {
 	const w = useWorld();
 	const row = w.boards.find((b) => b.id === id);
-	// Read again whenever the board changes: the counts the world keeps of it say when.
-	const stamp = row ? JSON.stringify([row.counts, row.tasks.map((t) => t.state)]) : "";
+	// Read again whenever the board changes: the counts, states and progress timestamps the world keeps say when.
+	const stamp = row ? JSON.stringify([row.counts, row.tasks.map((t) => [t.state, t.progress?.current, t.progress?.total, t.progress?.etaSec, t.progress?.updatedAt])]) : "";
 	const view = useLoad(() => api.board(id), [id, stamp]);
-	const v = view.data;
+	const v = view.data?.board.id === id ? view.data : undefined;
 	const t = v && task !== undefined ? v.tasks.find((x) => x.id === task) : undefined;
 	const notes = v ? v.notes.filter((n) => (t ? n.about === t.id : n.about === undefined)) : [];
 	const head = (
 		<div className="flex items-center gap-2">
 			<ClipboardListIcon className="size-4 flex-none text-muted-foreground" />
-			<span className="min-w-0 flex-1 truncate text-sm font-medium">{v ? boardLabel(v.board) : "Board"}{t ? ` · task #${t.id}` : ""}</span>
+			<span className="flex min-w-0 flex-1 flex-col text-sm font-medium">
+				<span className={cn("truncate", t && "text-xs font-normal text-muted-foreground")} title={v ? boardLabel(v.board) : undefined}>{v ? boardLabel(v.board) : "Board"}</span>
+				{t ? <span className="tabular-nums">Task #{t.id}</span> : null}
+			</span>
 			{t ? <Button variant="outline" size="xs" onClick={() => pick({ k: "board", id })}>The whole board</Button> : null}
 			<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>
 		</div>
@@ -776,14 +801,15 @@ function BoardDetail({ id, task, pick }: { id: number; task?: number; pick: (s: 
 		return (
 			<>
 				{head}
-				<p data-slot="view-task-text" className="whitespace-pre-wrap break-words">{t.text}</p>
-				<dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1">
+				<p data-slot="view-task-text" className="whitespace-pre-wrap select-text">{t.text}</p>
+				<dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 select-text">
 					<dt className="text-muted-foreground">Now</dt>
 					<dd className={cn(t.state === "blocked" && "text-warn", t.state === "failed" && "text-destructive")}>{taskLine(t)}</dd>
+					{t.progress ? <><dt className="text-muted-foreground">Progress</dt><dd><TaskProgress progress={t.progress} /></dd></> : null}
 					<dt className="text-muted-foreground">Posted by</dt>
 					<dd>{t.by === "owner" ? "you" : t.by}{t.outside ? " · after reading outside content" : ""}</dd>
-					{t.after.length ? <><dt className="text-muted-foreground">Comes after</dt><dd>{t.after.map((a) => <button key={a} type="button" className="mr-1.5 hover:underline" onClick={() => pick({ k: "board", id, task: a })}>#{a}</button>)}</dd></> : null}
-					{t.result ? <><dt className="text-muted-foreground">{t.state === "blocked" ? "Question" : t.state === "failed" ? "Why" : "Result"}</dt><dd className="whitespace-pre-wrap break-words">{t.result}</dd></> : null}
+					{t.after.length ? <><dt className="text-muted-foreground">Comes after</dt><dd>{t.after.map((a) => <button key={a} type="button" data-action-row className="mr-1.5 min-h-6 rounded-sm hover:underline" onClick={() => pick({ k: "board", id, task: a })}>#{a}</button>)}</dd></> : null}
+					{t.result ? <><dt className="text-muted-foreground">{t.state === "blocked" ? "Question" : t.state === "failed" ? "Why" : "Result"}</dt><dd className="whitespace-pre-wrap">{t.result}</dd></> : null}
 				</dl>
 				{notes.length ? <span className="mt-1 font-medium text-muted-foreground">Notes on this task</span> : null}
 				{notes.map((n) => <p key={n.id} className="whitespace-pre-wrap break-words"><span className="text-muted-foreground">{n.by === "owner" ? "you" : n.by}: </span>{n.text}</p>)}
@@ -793,13 +819,22 @@ function BoardDetail({ id, task, pick }: { id: number; task?: number; pick: (s: 
 		<>
 			{head}
 			<span className="text-muted-foreground">{v.tasks.length ? `${v.tasks.filter((x) => x.state === "done").length} of ${v.tasks.length} tasks done` : "No tasks yet"}</span>
-			{v.tasks.map((x) => (
-				<button key={x.id} type="button" className="flex items-baseline gap-2 text-left hover:underline" onClick={() => pick({ k: "board", id, task: x.id })}>
-					<span className="w-8 flex-none tabular-nums text-muted-foreground">#{x.id}</span>
-					<span className="min-w-0 flex-1 truncate">{x.text}</span>
-					<span className={cn("flex-none text-muted-foreground", x.state === "blocked" && "text-warn", x.state === "failed" && "text-destructive")}>{taskLine(x)}</span>
-				</button>
-			))}
+			{v.tasks.length ? (
+				<div className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-2">
+					{v.tasks.map((x) => (
+						<button key={x.id} type="button" data-action-row className="col-span-2 grid min-h-6 grid-cols-subgrid items-baseline rounded-sm py-1 text-start" onClick={() => pick({ k: "board", id, task: x.id })}>
+							<span className="text-muted-foreground tabular-nums">#{x.id}</span>
+							<span className="flex min-w-0 flex-col gap-0.5">
+								<span className="flex min-w-0 flex-wrap gap-x-2">
+									<span className="min-w-0 flex-1 basis-40 truncate">{x.text}</span>
+									<span className={cn("text-pretty text-muted-foreground", x.state === "blocked" && "text-warn", x.state === "failed" && "text-destructive")}>{taskLine(x)}</span>
+								</span>
+								{x.progress ? <TaskProgress progress={x.progress} /> : null}
+							</span>
+						</button>
+					))}
+				</div>
+			) : null}
 			{notes.length ? <span className="mt-1 font-medium text-muted-foreground">Notes for everyone</span> : null}
 			{notes.map((n) => <p key={n.id} className="whitespace-pre-wrap break-words"><span className="text-muted-foreground">{n.by === "owner" ? "you" : n.by}: </span>{n.text}</p>)}
 		</>
@@ -818,20 +853,26 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 		<>
 			<div className="flex items-center gap-2">
 				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="sm" />
-				<span className="min-w-0 flex-1 truncate text-sm font-medium">{j.label || "(no text)"}</span>
+				<span className="min-w-0 flex-1 text-sm font-medium">{j.label || "(no text)"}</span>
 				<Button variant="outline" size="xs" data-action="open" onClick={() => openJob(j)}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
 				<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>
 			</div>
-			<dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1">
+			<dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 select-text">
 				<dt className="text-muted-foreground">Agent</dt>
 				<dd><button type="button" className="hover:underline" onClick={() => pick({ k: "agent", id: j.agent })}>{j.agent}</button>{j.kind === "subagent" ? ", a sub-agent" : ""}</dd>
 				<dt className="text-muted-foreground">Came from</dt>
 				<dd className="flex items-start gap-1.5"><span className="flex h-5 shrink-0 items-center"><FromIcon from={j.from} /></span><span className="min-w-0">{fromText(j.from)}{parent ? <> · <button type="button" className="hover:underline" onClick={() => pick({ k: "job", id: parent.id })}>{parent.agent}'s work</button></> : null}</span></dd>
 				<dt className="text-muted-foreground">Now</dt>
 				<dd className={cn("flex items-start gap-1.5", j.doing === "asking" && "text-warn")}><span className="flex h-5 shrink-0 items-center"><DoingIcon j={j} /></span><span className="min-w-0">{doingText(j, w)}{j.subject ? <> <span className="text-muted-foreground">{j.subject}</span></> : null}</span></dd>
-				{j.ask ? <><dt className="text-muted-foreground">Question for you</dt><dd className="flex items-center gap-2"><span className="truncate">{j.ask.summary}</span><Button size="xs" onClick={() => store.ask(j.ask!.id)}>Answer</Button></dd></> : null}
+				{j.ask ? <><dt className="text-muted-foreground">Question for you</dt><dd className="flex flex-wrap items-start gap-2"><span className="min-w-0 flex-1 basis-32">{j.ask.summary}</span><Button size="xs" onClick={() => store.ask(j.ask!.id)}>Answer</Button></dd></> : null}
 				<dt className="text-muted-foreground">Mode</dt>
 				<dd>{mode ?? own ?? "?"}{mode && own && mode !== own && stricter(mode, own) ? ` (limited: ${j.agent} works in ${own} by default)` : ""}</dd>
+				{j.model || j.thinking ? (
+					<>
+						<dt className="text-muted-foreground">Model</dt>
+						<dd className="wrap-anywhere">{[j.model, j.thinking ? `reasoning ${j.thinking}` : ""].filter(Boolean).join(" · ")}</dd>
+					</>
+				) : null}
 				{outside ? <><dt className="text-muted-foreground">Outside content</dt><dd className="text-warn">{outside}: the agent asks before sending anything out</dd></> : null}
 				<dt className="text-muted-foreground">Time</dt>
 				<dd className="tabular-nums">{ago(end - j.started)}{j.tools ? ` · ${j.tools} tool call${j.tools === 1 ? "" : "s"}` : ""}</dd>
@@ -868,9 +909,21 @@ function JobRecord({ j }: { j: Job }) {
 		<section data-slot="job-record" className="mt-1 flex flex-col gap-1.5">
 			<div className="flex items-baseline gap-2">
 				<span className="font-medium text-muted-foreground">Steps</span>
-				{stats ? <span data-slot="job-stats" className="min-w-0 flex-1 truncate text-end text-faint tabular-nums">{count(stats.input)} tokens read · {count(stats.output)} written · {stats.turns} turn{stats.turns === 1 ? "" : "s"}</span> : null}
+				{stats ? <span data-slot="job-stats" className="min-w-0 flex-1 truncate text-end text-muted-foreground tabular-nums">{count(stats.input)} tokens read · {count(stats.output)} written · {stats.turns} turn{stats.turns === 1 ? "" : "s"}</span> : null}
 			</div>
-			{entries.length ? entries.map((e, i) => <Entry key={i} entry={e} agent={j.agent} />) : <span className="text-faint">Nothing yet.</span>}
+			{entries.length ? (
+				<TranscriptEntries
+					entries={entries}
+					taskId={j.id}
+					agent={j.agent}
+					live={j.finished === undefined}
+					startedAt={got.data.task.started ?? got.data.task.created}
+					finishedAt={got.data.task.finished}
+					ms={stats?.ms}
+				/>
+			) : (
+				<span className="text-muted-foreground">Nothing yet.</span>
+			)}
 			{got.data.task.error && !entries.some((e) => e.kind === "text") ? <span className="text-destructive">{got.data.task.error}</span> : null}
 		</section>
 	);

@@ -17,8 +17,13 @@ export interface CallResult {
 	data: any;
 }
 
+/** Control API calls have a fixed deadline so a half-open SSH tunnel fails cleanly instead of hanging. */
+export const CALL_TIMEOUT_MS = 30_000;
+/** Event stream silence limit: the daemon sends `: ping` every 20 s, so 45 s of silence means a dead socket. */
+export const STREAM_IDLE_MS = 45_000;
+
 /** One call of the control API in the owner's name. The page never holds the token. */
-export async function callDaemon(daemon: Daemon | undefined, method: string, url: string, body?: unknown): Promise<CallResult> {
+export async function callDaemon(daemon: Daemon | undefined, method: string, url: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<CallResult> {
 	if (!daemon) return { ok: false, status: 503, data: { error: "pine is not running yet" } };
 	if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !url.startsWith("/") || url.startsWith("//")) return { ok: false, status: 400, data: { error: "not a call of the control API" } };
 	try {
@@ -26,9 +31,26 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 			method,
 			headers: { authorization: `Bearer ${daemon.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
 			body: body !== undefined ? JSON.stringify(body) : undefined,
+			...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
 		});
 		const type = res.headers.get("content-type") ?? "";
-		if (type.startsWith("application/json")) return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+		if (res.status === 204 || res.status === 205) {
+			void res.body?.cancel().catch(() => {});
+			return { ok: res.ok, status: res.status, data: {} };
+		}
+		if (/^application\/(?:[^;\s]+\+)?json(?:\s*;|$)/i.test(type.trim())) {
+			const text = await res.text();
+			if (!text.trim()) return { ok: res.ok, status: res.status, data: {} };
+			try {
+				return { ok: res.ok, status: res.status, data: JSON.parse(text) };
+			} catch (e) {
+				return {
+					ok: false,
+					status: res.ok ? 502 : res.status,
+					data: { error: `invalid JSON from pine (${e instanceof Error ? e.message : e})` },
+				};
+			}
+		}
 		// A picture: bytes and their kind.
 		return { ok: res.ok, status: res.status, data: { mime: type, base64: Buffer.from(await res.arrayBuffer()).toString("base64") } };
 	} catch (e) {
@@ -36,11 +58,29 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 	}
 }
 
+const PEER_PREFIX = String.raw`(?:\/peers\/proxy\/[^/]+)?`;
+const AGENT_PATH = String.raw`${PEER_PREFIX}\/agents\/[^/]+`;
+
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-export const MEDIA = [/^\/media\/tool\/[^/]+$/, /^\/tasks\/\d+\/images\/\d+$/, /^\/agents\/[^/]+\/image$/, /^\/agents\/[^/]+\/browser\/frame$/, /^\/agents\/[^/]+\/design\/asset$/, /^\/home\/media$/];
+export const MEDIA = [
+	new RegExp(`^${PEER_PREFIX}\\/media\\/tool\\/[^/]+$`),
+	new RegExp(`^${PEER_PREFIX}\\/media\\/share\\/[A-Za-z0-9_-]{8,64}\\.[a-z0-9]{2,5}$`),
+	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/media$`),
+	new RegExp(`^${PEER_PREFIX}\\/tasks\\/\\d+\\/images\\/\\d+$`),
+	new RegExp(`^${AGENT_PATH}\\/image$`),
+	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),
+	new RegExp(`^${AGENT_PATH}\\/computer\\/frame$`),
+	new RegExp(`^${AGENT_PATH}\\/design\\/asset$`),
+	/^\/home\/media$/,
+];
 
 /** What the page may download as raw bytes or a ZIP archive from the daemon. Nothing else is downloaded this way. */
-export const DOWNLOAD = [/^\/agents\/[^/]+\/view\/download$/, /^\/agents\/[^/]+\/design\/export$/, /^\/home\/download$/];
+export const DOWNLOAD = [
+	new RegExp(`^${AGENT_PATH}\\/view\\/download$`),
+	new RegExp(`^${AGENT_PATH}\\/design\\/export$`),
+	new RegExp(`^${AGENT_PATH}\\/export$`),
+	/^\/home\/download$/,
+];
 
 /** Whether a path is an allowed daemon download endpoint (no traversal, query, or control characters). */
 export const isDownloadPath = (url: unknown): url is string =>
@@ -132,10 +172,8 @@ async function fallbackDownload(daemon: Daemon, url: string, body: unknown): Pro
 			if (/^(image|video|audio)\//.test(type) && !type.startsWith("image/svg")) {
 				return { response: mediaRes, filename, contentType: type };
 			}
-			void mediaRes.body?.cancel().catch(() => {});
-		} else {
-			void mediaRes.body?.cancel().catch(() => {});
 		}
+		void mediaRes.body?.cancel().catch(() => {});
 		const textRes = await fetch(daemon.base + fileUrl, { headers: auth });
 		if (textRes.ok && (textRes.headers.get("content-type") ?? "").startsWith("application/json")) {
 			const data = (await textRes.json().catch(() => ({}))) as { text?: unknown; binary?: boolean; truncated?: boolean; secret?: boolean };
@@ -166,11 +204,14 @@ export async function downloadFromDaemon(daemon: Daemon | undefined, url: string
 		if (contentType.startsWith("application/json")) {
 			const data = (await res.json().catch(() => ({}))) as { error?: unknown };
 			if (typeof data.error === "string" && data.error) msg = data.error;
+		} else {
+			void res.body?.cancel().catch(() => {});
 		}
 		if (res.status === 404 && msg === "not found") return fallbackDownload(daemon, url, body);
 		throw new Error(msg);
 	}
 	if (!["application/octet-stream", "application/zip", "application/pdf", "image/png"].some((m) => contentType.startsWith(m))) {
+		void res.body?.cancel().catch(() => {});
 		throw new Error("the daemon did not return a downloadable file");
 	}
 	return { response: res, filename: dispositionName(res.headers.get("content-disposition")), contentType };
@@ -254,7 +295,7 @@ export interface EventHandlers {
  * writes fast sends a hundred events a second, and each as a message of its own would keep the
  * page busy with the post office. A lost stream is opened again a second later.
  */
-export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandlers): void {
+export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandlers, idleMs = STREAM_IDLE_MS): void {
 	let batch: unknown[] = [];
 	let timer: NodeJS.Timeout | undefined;
 	const flush = () => {
@@ -264,22 +305,50 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 	};
 	const loop = async () => {
 		let down = 0;
+		let lastEventId: string | undefined;
 		while (!signal.aborted) {
+			const attempt = new AbortController();
+			const onOuterAbort = () => attempt.abort();
+			signal.addEventListener("abort", onOuterAbort, { once: true });
+			let idle: NodeJS.Timeout | undefined;
+			const armIdle = () => {
+				if (idle) clearTimeout(idle);
+				if (idleMs > 0) idle = setTimeout(() => attempt.abort(), idleMs);
+			};
 			try {
-				const res = await fetch(`${daemon.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${daemon.token}` }, signal });
-				if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+				armIdle();
+				const headers: Record<string, string> = { authorization: `Bearer ${daemon.token}` };
+				if (lastEventId !== undefined) headers["last-event-id"] = lastEventId;
+				const res = await fetch(`${daemon.base}/events/stream?topic=%23&ids=1`, { headers, signal: attempt.signal });
+				if (!res.ok || !res.body) {
+					void res.body?.cancel().catch(() => {});
+					throw new Error(`HTTP ${res.status}`);
+				}
 				down = 0;
 				on.connection(true);
+				armIdle();
 				let buf = "";
 				const decoder = new TextDecoder();
 				for await (const chunk of res.body as any) {
+					armIdle();
+					// Only the last newline could start a delimiter across two chunks.
+					const start = Math.max(0, buf.length - 1);
 					buf += decoder.decode(chunk, { stream: true });
-					for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
+					for (let i = buf.indexOf("\n\n", start); i >= 0; i = buf.indexOf("\n\n")) {
 						const block = buf.slice(0, i);
 						buf = buf.slice(i + 2);
-						if (!block.startsWith("data: ")) continue;
+						let dataLine: string | undefined;
+						for (const line of block.split("\n")) {
+							if (line.startsWith("id: ")) {
+								const id = line.slice(4).trim();
+								if (/^\d+$/.test(id)) lastEventId = id;
+							} else if (line.startsWith("data: ")) {
+								dataLine = line.slice(6);
+							}
+						}
+						if (dataLine === undefined) continue;
 						try {
-							batch.push(JSON.parse(block.slice(6)));
+							batch.push(JSON.parse(dataLine));
 							timer ??= setTimeout(flush, 12);
 						} catch {
 							// A malformed frame is skipped; the stream goes on.
@@ -288,6 +357,9 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 				}
 			} catch {
 				// fall through to the retry
+			} finally {
+				if (idle) clearTimeout(idle);
+				signal.removeEventListener("abort", onOuterAbort);
 			}
 			if (signal.aborted) return;
 			on.connection(false);
@@ -305,16 +377,17 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
  * page may connect (a development server's socket for reloading); `script` adds to where scripts
  * come from (the nonce of the scripts a development server writes into the page).
  */
-export function pageCsp(opts: { media?: string[]; connect?: string[]; script?: string[]; frame?: string[] } = {}): string {
+export function pageCsp(opts: { media?: string[]; connect?: string[]; script?: string[]; style?: string[]; frame?: string[] } = {}): string {
 	const media = (opts.media ?? ["pine-media:"]).map((s) => ` ${s}`).join("");
 	const frame = opts.frame?.length ? opts.frame.join(" ") : "'none'";
 	const connect = (opts.connect ?? []).map((s) => ` ${s}`).join("");
 	const script = (opts.script ?? []).map((s) => ` ${s}`).join("");
+	const style = (opts.style ?? []).map((s) => ` ${s}`).join("");
 	return [
 		"default-src 'none'",
 		`script-src 'self'${script}`,
 		// The editor writes its styles into the page as it goes.
-		"style-src 'self' 'unsafe-inline'",
+		`style-src 'self' 'unsafe-inline'${style}`,
 		// No address on the web: a picture an answer points at is fetched by the daemon, on a click.
 		`img-src 'self' data: blob:${media}`,
 		`media-src 'self' blob:${media}`,

@@ -16,6 +16,9 @@ const TESTFLIGHT_RE = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]+$/;
 const PR_REEL_OPEN = /<!--\s*pr-reel\s*-->/i;
 const PR_REEL_CLOSE = /<!--\s*\/pr-reel\s*-->/i;
 
+// Human-facing gallery index linked from release notes only (never parsed by Pine's What's new).
+// What's new (src/releases.ts) reads `### Visual highlights` thumbnails produced from `<!-- pr-reel -->`
+// in PR bodies and resolves `.mp4` streams from each PR's individual media Gist — never this gallery Gist.
 export const REELS_GALLERY_URL = "https://gist.github.com/abernier/eb6861675c84d555e8e55c18b2bd77dc";
 
 function escapeAttr(value) {
@@ -72,15 +75,15 @@ export function prNumbersOf(subjects) {
  * Extracts uniform `pr-reel` embeds from a PR body — only linked thumbnail->video embeds marked
  * with `<!-- pr-reel -->` (inline, on the immediately preceding line, or wrapped in
  * `<!-- pr-reel --> ... <!-- /pr-reel -->`). Plain screenshots without the marker are ignored so
- * release galleries stay visually uniform. Respects `<!-- changelog-ignore -->` and
- * `<!-- changelog-ignore-pr -->`.
+ * release galleries stay visually uniform. Respects `<!-- changelog-ignore -->`,
+ * `<!-- changelog-ignore-pr -->`, and `<!-- pr-reel-retired ... -->`.
  * @param {string | null | undefined} body
  * @param {{ number: number; title: string; url: string }} pr
  * @returns {MediaItem[]}
  */
 export function extractMedia(body, pr) {
 	const text = body ?? "";
-	if (/<!--\s*changelog-ignore-pr\s*-->/i.test(text)) return [];
+	if (/<!--\s*(?:changelog-ignore-pr\s*|pr-reel-retired(?:\b[^>]*)?)-->/i.test(text)) return [];
 
 	const seen = new Set();
 	const items = [];
@@ -116,13 +119,7 @@ export function extractMedia(body, pr) {
 			armed = false;
 			continue;
 		}
-		if (!hasOpen && hasClose) {
-			inBlock = false;
-			armed = false;
-			continue;
-		}
 		const active = hasOpen || inBlock || armed;
-		const before = items.length;
 
 		if (active) {
 			// Markdown linked thumbnail: [![alt](thumb "title")](video "title")
@@ -144,10 +141,19 @@ export function extractMedia(body, pr) {
 		if (hasClose) {
 			inBlock = false;
 			armed = false;
-		} else if (hasOpen) {
-			const hasClosingAhead = lines.slice(i + 1).some((l) => PR_REEL_CLOSE.test(l));
-			if (hasClosingAhead) inBlock = true;
-			else armed = items.length === before;
+		} else if (hasOpen && !inBlock) {
+			// An inline marker applies only to this line. A standalone marker opens a block
+			// only if its closing marker comes before the next opening marker.
+			armed = !line.replace(PR_REEL_OPEN, "").trim();
+			if (armed) {
+				for (let j = i + 1; j < lines.length; j++) {
+					if (PR_REEL_OPEN.test(lines[j])) break;
+					if (PR_REEL_CLOSE.test(lines[j])) {
+						inBlock = true;
+						break;
+					}
+				}
+			}
 		} else if (line.trim()) {
 			armed = false;
 		}
@@ -342,6 +348,7 @@ export function fetchPrsMedia(repo, prNumbers, { cwd = process.cwd(), maxPrs = 6
 				cwd,
 				encoding: "utf8",
 				stdio: ["ignore", "pipe", "pipe"],
+				timeout: 30_000,
 			}));
 	const maxTries = Math.max(1, attempts);
 	const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -360,7 +367,8 @@ export function fetchPrsMedia(repo, prNumbers, { cwd = process.cwd(), maxPrs = 6
 				};
 				out.push({ ...pr, media: extractMedia(data.body ?? "", pr) });
 				break;
-			} catch {
+			} catch (e) {
+				if (!fetchOne && e.code === "ENOENT") return out;
 				// Retry transient network resets with a brief backoff; skip unreachable/non-PR numbers without failing the release.
 				if (!fetchOne && i + 1 < maxTries) sleep(400 * (i + 1));
 			}
@@ -422,13 +430,8 @@ function runCli() {
 		return;
 	}
 
-	const git = (gitArgs) => {
-		try {
-			return execFileSync("git", gitArgs, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-		} catch {
-			return "";
-		}
-	};
+	// Never replace a changelog section with an empty one because a ref was misspelled.
+	const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 
 	const to = flag("to", "HEAD");
 	let since = flag("since");
@@ -440,7 +443,7 @@ function runCli() {
 	}
 
 	const range = since ? `${since}..${to}` : to;
-	const subjects = git(["log", "--first-parent", "--format=%s", range]);
+	const subjects = git(["log", "--first-parent", "--format=%s", range, "--"]);
 	const commits = subjects.split("\n").filter(Boolean);
 	const prNumbers = prNumbersOf(subjects);
 	const repo = flag("repo") || repoSlugOf(root) || "pmndre/pine";

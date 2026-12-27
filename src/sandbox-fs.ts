@@ -2,7 +2,29 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition, defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { easeCodingArgs } from "./catalogue.ts";
 import { bin, tilde } from "./security.ts";
+
+function withCodingAliases(tool: any): any {
+	const prev = tool.prepareArguments;
+	return {
+		...tool,
+		prepareArguments: (args: unknown) => {
+			const eased = easeCodingArgs(tool.name, args);
+			return prev ? prev(eased) : eased;
+		},
+	};
+}
+
+/** Unsandboxed read, write, and edit tools with coding-argument aliasing. */
+export function plainFileTools(cwd: string, enabled: string[]): any[] {
+	const tools: Record<string, () => any> = {
+		read: () => withCodingAliases(createReadToolDefinition(cwd)),
+		write: () => withCodingAliases(createWriteToolDefinition(cwd)),
+		edit: () => withCodingAliases(createEditToolDefinition(cwd)),
+	};
+	return enabled.filter((name) => tools[name]).map((name) => tools[name]());
+}
 
 /**
  * File tools whose every read and write happens inside the agent's sandbox.
@@ -42,28 +64,32 @@ export function sandboxExec(fs: SandboxFs, argv: string[], opts: { stdin?: strin
 		let truncated = false;
 		let stderr = "";
 		child.stdout.on("data", (d: Buffer) => {
+			if (truncated) return;
 			if (size + d.length > max) {
 				truncated = true;
-				chunks.push(d.subarray(0, Math.max(0, max - size)));
-				size = max;
+				if (size < max) chunks.push(d.subarray(0, max - size));
 				child.kill("SIGKILL");
 			} else {
 				chunks.push(d);
 				size += d.length;
 			}
 		});
-		child.stderr.on("data", (d: Buffer) => (stderr.length < 4000 ? (stderr += d.toString("utf8")) : undefined));
-		const timer = setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs ?? 60_000);
-		const onAbort = () => child.kill("SIGKILL");
-		opts.signal?.addEventListener("abort", onAbort, { once: true });
-		child.on("error", (e) => {
+		child.stderr.setEncoding("utf8").on("data", (s: string) => {
+			if (stderr.length < 4000) stderr += s.slice(0, 4000 - stderr.length);
+		});
+		const stop = () => child.kill("SIGKILL");
+		const timer = setTimeout(stop, opts.timeoutMs ?? 60_000);
+		opts.signal?.addEventListener("abort", stop, { once: true });
+		const cleanup = () => {
 			clearTimeout(timer);
-			opts.signal?.removeEventListener("abort", onAbort);
+			opts.signal?.removeEventListener("abort", stop);
+		};
+		child.on("error", (e) => {
+			cleanup();
 			reject(e);
 		});
-		child.on("close", (code) => {
-			clearTimeout(timer);
-			opts.signal?.removeEventListener("abort", onAbort);
+		child.once("close", (code) => {
+			cleanup();
 			resolve({ code: code ?? (truncated ? 0 : 1), stdout: Buffer.concat(chunks), stderr, truncated });
 		});
 		child.stdin.on("error", () => {});
@@ -91,8 +117,10 @@ const clip = (s: string) => (s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n[outp
 
 /** read, write, edit, grep, find and ls, all executed inside the sandbox. */
 export function sandboxedFileTools(fs: SandboxFs, enabled: string[]): any[] {
-	const readFile = async (file: string) => {
+	const readFile = async (file: string, editing = false) => {
 		const r = await sandboxExec(fs, ["/bin/cat", "--", file]);
+		// The edit tool writes back the entire buffer. A partial read would silently discard the rest.
+		if (editing && r.truncated) throw new Error(`${file} exceeds the ${MAX_READ / 1024 / 1024} MiB edit limit. Use a tool that can process the whole file.`);
 		if (r.code !== 0 && !r.truncated) throw explain(file, r.stderr);
 		return r.stdout;
 	};
@@ -147,7 +175,7 @@ export function sandboxedFileTools(fs: SandboxFs, enabled: string[]): any[] {
 					mkdir: (dir) => writing(dir, ["/bin/mkdir", "-p", "--", dir]),
 				},
 			}),
-		edit: () => createEditToolDefinition(fs.cwd, { operations: { readFile, writeFile, access: writable } }),
+		edit: () => createEditToolDefinition(fs.cwd, { operations: { readFile: (file) => readFile(file, true), writeFile, access: writable } }),
 		ls: () =>
 			defineTool({
 				name: "ls",
@@ -173,6 +201,7 @@ export function sandboxedFileTools(fs: SandboxFs, enabled: string[]): any[] {
 					const dir = resolve(p.path);
 					const match = p.pattern.includes("/") ? ["-path", `*${p.pattern.replace(/^\.?\//, "")}`] : ["-name", p.pattern];
 					const r = await sandboxExec(fs, ["/usr/bin/find", dir, "(", "-name", ".git", "-o", "-name", "node_modules", ")", "-prune", "-o", ...match, "-print"], { signal, maxBytes: 4_000_000 });
+					signal?.throwIfAborted();
 					const lines = r.stdout.toString("utf8").split("\n").filter(Boolean).map((f) => path.relative(dir, f) || ".");
 					if (!lines.length && r.code !== 0 && r.stderr) throw explain(p.path ?? ".", r.stderr);
 					const limit = Math.max(1, Math.min(Number(p.limit) || 200, 2000));
@@ -200,6 +229,7 @@ export function sandboxedFileTools(fs: SandboxFs, enabled: string[]): any[] {
 					if (p.glob) args.push(`--include=${p.glob}`);
 					if (Number(p.context) > 0) args.push("-C", String(Math.min(Number(p.context), 20)));
 					const r = await sandboxExec(fs, ["/usr/bin/grep", ...args, "-e", p.pattern, "--", target], { signal, maxBytes: 4_000_000 });
+					signal?.throwIfAborted();
 					if (r.code > 1 && !r.stdout.length) throw explain(p.path ?? ".", r.stderr);
 					const prefix = target.endsWith(path.sep) ? target : target + path.sep;
 					const lines = r.stdout.toString("utf8").split("\n").filter(Boolean).map((l) => (l.startsWith(prefix) ? l.slice(prefix.length) : l));
@@ -208,5 +238,5 @@ export function sandboxedFileTools(fs: SandboxFs, enabled: string[]): any[] {
 				},
 			}),
 	};
-	return enabled.filter((name) => tools[name]).map((name) => tools[name]());
+	return enabled.filter((name) => tools[name]).map((name) => withCodingAliases(tools[name]()));
 }

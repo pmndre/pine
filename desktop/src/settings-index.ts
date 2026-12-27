@@ -1,7 +1,7 @@
 // What the search of Settings finds, and where each thing is. A page asks the daemon for what it shows only
 // when it is open, so the search cannot look at the pages: it has an index of its own. Two parts:
 // - PLACES: what the page itself draws (the app's own switches, a page's sections, an agent's fields). Each
-//   names the element it points at by a selector, which `test/settings-index.test.ts` finds in the page's source.
+//   names the element it points at by a selector.
 // - entries(): what pine has (its settings, agents, providers, servers, skills, sources, schedules, routes,
 //   machines), built from the lists the pages ask for anyway.
 // No React, no store: the palette and the tests use it too.
@@ -39,27 +39,27 @@ export interface Shown {
 	selfUpdate: boolean;
 	access: boolean;
 	windowAppearance?: boolean;
+	mobilePush?: boolean;
 }
 
 export const LABELS: Record<string, string> = {
-	general: "General",
 	models: "Models",
 	agents: "Agents",
 	mcp: "Tools & Web",
 	skills: "Skills",
 	extensions: "Extensions",
 	events: "Events",
+	general: "General",
 	safety: "Safety & Limits",
 	storage: "Storage",
-	environments: "Environments",
-	access: "Browser access",
+	pair: "Pair",
 };
 
 /** The sidebar navigation, grouped from everyday essentials to system/connection settings. */
 export const NAV_GROUPS: Array<{ id: string; label: string; sections: Array<keyof typeof LABELS> }> = [
-	{ id: "core", label: "Core", sections: ["general", "models", "agents"] },
+	{ id: "core", label: "Core", sections: ["models", "agents"] },
 	{ id: "capabilities", label: "Capabilities", sections: ["mcp", "skills", "extensions", "events"] },
-	{ id: "system", label: "System", sections: ["safety", "storage", "environments", "access"] },
+	{ id: "system", label: "System", sections: ["general", "safety", "storage", "pair"] },
 ];
 
 /** Where each backend setting key lives in the redesigned Settings. */
@@ -72,10 +72,22 @@ export interface SettingPlacement {
 	group: string;
 }
 
+/** Show the same short labels on the page and in search. Keep the daemon's titles as search terms. */
+const SHORT_TITLES: Record<string, string> = {
+	"ui.toolCalls": "Tool calls",
+	"defaults.replySuggestions": "Suggest replies",
+	"defaults.chatTitles": "Chat titles",
+	"defaults.search": "Default search engine",
+	"defaults.browser": "Default browser",
+};
+export function settingTitle(s: Setting): string {
+	return SHORT_TITLES[s.key] ?? s.title ?? s.key;
+}
+
 /** Map a backend setting key to the page, sub-tab and card heading that shows it (undefined = handled specially or hidden). */
 export function settingPlace(key: string): SettingPlacement | undefined {
-	if (key === "ui.toolCalls" || key === "defaults.replySuggestions") return { section: "general", group: "Appearance & conversations" };
-	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", group: "Agent defaults" };
+	if (key === "ui.toolCalls" || key === "defaults.replySuggestions" || key === "defaults.chatTitles") return { section: "general", tab: "appearance", group: "Appearance" };
+	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", tab: "defaults", group: "Agent defaults" };
 	if (key === "defaults.search") return { section: "mcp", group: "Web search" };
 	if (key === "defaults.browser") return { section: "mcp", group: "Browser" };
 	if (key === "defaults.standardSkills") return { section: "skills", group: "Standard skills" };
@@ -92,41 +104,49 @@ export const GROUPS: Array<{ prefix: string; title: string; about: string }> = [
 	{ prefix: "limits.", title: "Limits & timeouts", about: "How many tasks can run at once, and how long commands or tasks can run." },
 	{ prefix: "security.", title: "Security & approvals", about: "When pine asks for your permission before an agent acts." },
 	{ prefix: "cleanup.", title: "Cleanup rules", about: "What pine deletes automatically and when. Each agent can set its own rules too." },
-	{ prefix: "ui.toolCalls", title: "Appearance & conversations", about: "How conversations show what an agent is doing in this app, the terminal, and the web client." },
+	{ prefix: "ui.toolCalls", title: "Appearance", about: "How conversations show what an agent is doing in this app, the terminal, and the web client." },
 ];
 
-const at = (name: string) => `[data-find="${name}"]`;
+// CSS string escapes keep quotes and backslashes in paths (especially Windows skill directories) literal.
+const attr = (name: string, value: string) => `[data-${name}="${value.replace(/["\\\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"]`;
+const at = (name: string) => attr("find", name);
 
 type Static = { id: string; section: string; tab?: string; path?: string[]; title: string; about?: string; words?: string; find?: string; when?: (s: Shown) => boolean };
 
+const appearance = { section: "general", tab: "appearance", path: ["Appearance"] };
+const app = { section: "general", tab: "app", path: ["App & pine"] };
+const system = { ...app, path: [...app.path, "System & CLI"] };
+
 export const PLACES: Static[] = [
 	// General
-	{ id: "theme", section: "general", path: ["Appearance & conversations"], title: "Theme", about: "Pick the app's colors using any VS Code color theme.", words: "dark light appearance color colour look", find: "[data-setting=theme]" },
-	{ id: "window-backdrop", section: "general", path: ["Appearance & conversations"], title: "Window blur / backdrop", about: "Choose the frosted blur or glass backdrop behind translucent window surfaces.", words: "transparency translucent vibrancy blur acrylic mica glass frosted material ghostty subtle medium strong", find: at("window-backdrop"), when: (s) => s.windowAppearance === true },
-	{ id: "window-opacity", section: "general", path: ["Appearance & conversations"], title: "Background opacity", about: "Adjust how opaque panels and the terminal are over the window backdrop.", words: "transparency translucent alpha opacity background-opacity ghostty", find: at("window-opacity"), when: (s) => s.windowAppearance === true },
-	{ id: "sidebar-layout", section: "general", path: ["Appearance & conversations"], title: "Sidebar layout", about: "Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.", words: "sidebar indent indentation tree rail flush compact layout", find: at("sidebar-layout") },
-	{ id: "hover-previews", section: "general", path: ["Appearance & conversations"], title: "Show sidebar previews on hover", about: "Open a preview card with recent messages and live status when hovering a conversation in the sidebar.", words: "sidebar hover preview card hovercard popover tooltip transcript", find: at("hover-previews") },
-	{ id: "notifications", section: "general", path: ["Appearance & conversations"], title: "Notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications") },
-	{ id: "question-cards", section: "general", path: ["Appearance & conversations"], title: "Answer questions with a card", about: "Show an agent's questions in a collapsible card above the input, or in full in the conversation.", words: "question ask choices options card questionnaire answer conversation collapse fold", find: at("question-cards") },
-	{ id: "worktree-by-default", section: "general", path: ["Appearance & conversations"], title: "Start repo conversations in a worktree", about: "Check \"As worktree\" by default when starting a new conversation in a git repository.", words: "git worktree branch repo folder new conversation default", find: at("worktree-by-default") },
-	{ id: "worktree-nudges", section: "general", path: ["Appearance & conversations"], title: "Suggest attaching worktrees", about: "Show a quiet one-line suggestion when an Agent workspace conversation edits a git repository or creates a worktree.", words: "git worktree branch repo nudge banner attach link suggestion workspace", find: at("worktree-nudges") },
-	{ id: "updates", section: "general", path: ["App & pine"], title: "Updates", about: "Check if a newer version of Pine is available right now.", words: "version release new check restart upgrade", find: "[data-setting=updates]", when: (s) => s.updates },
-	{ id: "updates-at-start", section: "general", path: ["App & pine"], title: "Check for updates at start", about: "Check GitHub for a new app version each time Pine starts.", words: "github version", find: at("updates-at-start"), when: (s) => s.updates },
-	{ id: "auto-update", section: "general", path: ["App & pine"], title: "Update automatically", about: "Download app updates in the background and install them when you restart or quit.", words: "background install download", find: at("auto-update"), when: (s) => s.updates && s.selfUpdate },
-	{ id: "pine", section: "general", path: ["App & pine"], title: "pine and the log", about: "Status, logs, and restart controls for the background service running your agents.", words: "daemon service connected version log restart sandbox", find: at("pine") },
-	{ id: "keep-running", section: "general", path: ["App & pine"], title: "Keep pine running after the app quits", about: "Keep schedules, event sources, and Telegram active even after you quit the app.", words: "background quit close window daemon tray", find: at("keep-running"), when: (s) => s.local },
-	{ id: "command", section: "general", path: ["System & CLI"], title: "The pine command in a terminal", about: "Install or remove the pine command so you can run pine from your terminal.", words: "cli shell path install command line", find: at("command"), when: (s) => s.local },
-	{ id: "home", section: "general", path: ["System & CLI"], title: "Home folder", about: "The folder on this computer where pine stores your agents and settings.", words: "~/.pine data location directory", find: at("home"), when: (s) => s.local },
+	{ id: "theme", ...appearance, title: "Theme", about: "Pick the app's colors using any VS Code color theme.", words: "dark light appearance color colour look", find: "[data-setting=theme]" },
+	{ id: "window-backdrop", ...appearance, title: "Window blur / backdrop", about: "Choose the frosted blur or glass backdrop behind translucent window surfaces.", words: "transparency translucent vibrancy blur acrylic mica glass frosted material ghostty subtle medium strong", find: at("window-backdrop"), when: (s) => s.windowAppearance === true },
+	{ id: "window-opacity", ...appearance, title: "Background opacity", about: "Adjust how opaque panels and the terminal are over the window backdrop.", words: "transparency translucent alpha opacity background-opacity ghostty", find: at("window-opacity"), when: (s) => s.windowAppearance === true },
+	{ id: "sidebar-layout", ...appearance, title: "Sidebar layout", about: "Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.", words: "sidebar indent indentation tree rail flush compact layout", find: at("sidebar-layout") },
+	{ id: "hover-previews", ...appearance, title: "Preview conversations on hover", about: "Open a preview card with recent messages and live status when hovering a conversation in the sidebar.", words: "sidebar hover preview card hovercard popover tooltip transcript", find: at("hover-previews") },
+	{ id: "notifications", ...appearance, title: "Desktop notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications"), when: (s) => !s.mobilePush },
+	{ id: "mobile-notifications", ...appearance, title: "System notifications", about: "End-to-end encrypted push alerts for approvals, questions, finished turns, and live progress.", words: "push notify alert banner sound done live updates live activities lock screen", find: at("notifications"), when: (s) => s.mobilePush === true },
+	{ id: "live-activities", ...appearance, title: "Live Updates & Live Activities", about: "Show ongoing progress for active agent runs on the Lock Screen and status bar.", words: "live updates live activities dynamic island progress ongoing push notification", find: at("live-activities"), when: (s) => s.mobilePush === true },
+	{ id: "worktree-by-default", ...appearance, title: "Start new repository chats in a worktree", about: "Check \"As worktree\" by default when starting a new conversation in a git repository.", words: "git worktree branch repo folder new conversation default", find: at("worktree-by-default") },
+	{ id: "updates", ...app, title: "Updates", about: "Check if a newer version of Pine is available right now.", words: "version release new check restart upgrade", find: "[data-setting=updates]", when: (s) => s.updates },
+	{ id: "updates-at-start", ...app, title: "Check for updates at start", about: "Check GitHub for a new app version each time Pine starts.", words: "github version", find: at("updates-at-start"), when: (s) => s.updates },
+	{ id: "auto-update", ...app, title: "Update automatically", about: "Download app updates in the background and install them when you restart or quit.", words: "background install download", find: at("auto-update"), when: (s) => s.updates && s.selfUpdate },
+	{ id: "pine", ...app, title: "pine and the log", about: "Status, logs, and restart controls for the background service running your agents.", words: "daemon service connected version log restart sandbox", find: at("pine") },
+	{ id: "keep-running", ...app, title: "Keep Pine running after the app quits", about: "Keep schedules, event sources, and Telegram active even after you quit the app.", words: "background quit close window daemon tray", find: at("keep-running"), when: (s) => s.local },
+	{ id: "command", ...system, title: "pine terminal command", about: "Install or remove the pine command so you can run pine from your terminal.", words: "cli shell path install command line", find: at("command"), when: (s) => s.local },
+	{ id: "home", ...system, title: "Home folder", about: "The folder on this computer where pine stores your agents and settings.", words: "~/.pine data location directory", find: at("home"), when: (s) => s.local },
 
 	// Models
 	{ id: "default-model", section: "models", tab: "providers", title: "Default model", about: "The AI model all agents use unless an agent picks its own.", words: "fallback llm", find: "[data-setting=fallback-model]" },
 	{ id: "providers", section: "models", tab: "providers", title: "Subscriptions and API keys", about: "Connect your cloud AI accounts or API keys.", words: "sign in login account key token internet cloud claude chatgpt openai anthropic gemini mistral openrouter copilot", find: at("providers") },
-	{ id: "model-servers", section: "models", tab: "providers", title: "Models on your own computer", about: "Connect a local AI server running on your own computer.", words: "local llama.cpp llama ollama lm studio server offline limit runs at the same time at once parallel concurrent slots", find: at("model-servers") },
-	{ id: "acp", section: "models", tab: "acp", title: "Agent Client Protocol", about: "Run a coding agent you already pay for (like Claude Code or Codex) as a pine agent's model.", words: "acp claude code codex coding agent program plan install registry harness antigravity gemini opencode", find: at("acp") },
+	{ id: "model-servers", section: "models", tab: "providers", title: "Local servers", about: "Connect a local AI server running on your own computer.", words: "local llama.cpp llama ollama lm studio server offline limit runs at the same time at once parallel concurrent slots", find: at("model-servers") },
+	{ id: "acp", section: "models", tab: "acp", title: "Coding agents (ACP)", about: "Use a vendor's coding agent CLI (like Claude Code, Google Antigravity, Gemini CLI, or Codex) with your existing subscription.", words: "acp agent client protocol claude code codex coding agent program plan subscription anthropic google pro max ultra install registry harness antigravity gemini opencode", find: at("acp") },
 	{ id: "decision-models", section: "models", tab: "decisions", title: "Decision models", about: "Fast models that answer quick yes/no, choice, or level questions for automation routes.", words: "decision decide typesafe jev pinecone classify classifier probability option judge triage urgent route ask", find: at("decision-models") },
 
 	// Agents
 	{ id: "new-agent", section: "agents", tab: "list", title: "New agent", about: "Create a new agent with its own instructions, model, and permissions.", words: "create add make agent" },
+	{ id: "catalogs", section: "agents", tab: "catalogs", title: "Catalogs", about: "Browse and install Pine agents and third-party plugins from Git or local marketplace catalogs.", words: "catalogs catalog marketplace taps tap plugins plugin agents install registry", find: at("agent-catalogs") },
+	{ id: "import-agent", section: "agents", tab: "import", title: "Import agent", about: "Import an Agent Plugins bundle from a git URL or local folder.", words: "import bundle plugin git zip agent", find: at("agent-import") },
 	{ id: "shared-instructions", section: "agents", tab: "shared", title: "Instructions for all agents", about: "Shared instruction files that every agent reads before replying.", words: "AGENTS.md TOOLS.md USER.md shared everybody prompt rules notes", find: at("shared-instructions") },
 
 	// Tools & Web (section: mcp)
@@ -156,14 +176,14 @@ export const PLACES: Static[] = [
 	{ id: "storage-trash", section: "storage", tab: "trash", title: "Trash", about: "Inspect files tidied out of agents' workspaces, put them back, or delete them permanently.", words: "trash bin restore put back delete empty file viewer preview", find: at("storage-trash") },
 	{ id: "storage-cleanup", section: "storage", tab: "cleanup", title: "Automatic cleanup rules", about: "Rules for what old files, designs, logs, and chats pine deletes automatically.", words: "cleanup tidy retention days cache trash temp logs events worktree designs", find: at("storage-cleanup") },
 
-	// Environments & Browser access
-	{ id: "add-machine", section: "environments", title: "Add a machine", about: "Connect to pine running on another computer over SSH (secure remote login).", words: "ssh remote server host computer", find: at("add-machine") },
-	{ id: "machine-needs", section: "environments", title: "Machine requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "ssh key authorized_keys setup", find: at("machine-needs") },
-	{ id: "access-computer", section: "access", title: "Browser access on this computer", about: "Let a paired browser or phone reach pine on this computer directly.", words: "remote phone mobile web pair qr", find: at("access-computer"), when: (s) => s.access },
-	{ id: "access-devices", section: "access", title: "Paired devices", about: "Browsers and phones paired with this computer, plus options to add or remove them.", words: "phone browser pair qr code remove", find: at("access-devices"), when: (s) => s.access },
-	{ id: "access-service", section: "access", path: ["Advanced"], title: "Service address", about: "The web address browsers use to find this computer when connecting.", words: "meeting service worker url web client", find: "[data-setting=access-service]", when: (s) => s.access },
-	{ id: "access-relay", section: "access", path: ["Advanced"], title: "Relay server (TURN)", about: "A TURN relay server that passes traffic through when a direct connection is blocked.", words: "turn stun nat network mobile", find: "[data-setting=access-relay]", when: (s) => s.access },
-	{ id: "access-test-services", section: "access", path: ["Advanced"], title: "Test services", about: "Allow preview builds of the web client to pair with this computer while testing.", words: "preview pr test sensitive", find: "[data-setting=access-test-services]", when: (s) => s.access },
+	// Pair (single Devices screen + collapsed Advanced)
+	{ id: "peers-list", section: "pair", title: "Devices", about: "Paired computers, phones, browsers, and nearby devices on this network.", words: "peer pair device computer phone browser nearby trust sandbox owner qr code ssh", find: at("peers-list"), when: (s) => s.local },
+	{ id: "peers-this", section: "pair", title: "Visible on this network", about: "Let your other devices find this computer on the same Wi-Fi without a link.", words: "visible network bonjour lan discoverable", find: "[data-setting=peers-this]", when: (s) => s.local },
+	{ id: "access-computer", section: "pair", path: ["Advanced"], title: "Phones & browsers access", about: "Turn remote access for paired phones and browsers on or off, or open Pine at login.", words: "browser access remote phone mobile web pair qr open at login startup", find: "[data-setting=access]", when: (s) => s.access },
+	{ id: "peers-service", section: "pair", path: ["Advanced"], title: "Signaling service", about: "WebRTC meeting service used to connect computers, phones, and browsers.", words: "peers meet signaling webrtc browser access worker url", find: "[data-setting=peers-service]", when: (s) => s.local },
+	{ id: "access-relay", section: "pair", path: ["Advanced"], title: "Relay server (TURN)", about: "A TURN relay server that passes traffic through when a direct connection is blocked.", words: "turn stun nat network mobile browser access", find: "[data-setting=access-relay]", when: (s) => s.access },
+	{ id: "access-test-services", section: "pair", path: ["Advanced"], title: "Test services", about: "Allow preview builds of the web client to pair with this computer while testing.", words: "preview pr test sensitive browser access", find: "[data-setting=access-test-services]", when: (s) => s.access },
+	{ id: "machine-needs", section: "pair", path: ["Advanced"], title: "SSH requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "environments ssh key authorized_keys setup", find: at("machine-needs") },
 ];
 
 /** The fields of an agent's page, found for each agent, with the tab they live on. */
@@ -177,6 +197,7 @@ export const AGENT_PLACES: Array<{ id: string; tab: string; path: string; title:
 	{ id: "notify", tab: "overview", path: "Overview", title: "Notifications", about: "Send a desktop notification when this agent finishes, stops, or needs your input while Pine is in the background.", words: "notify mute silence alert banner sound quiet autonomous" },
 	{ id: "conversations", tab: "overview", path: "Overview", title: "Conversations and workspace", about: "View this agent's chats and open its workspace folder.", words: "workspace folder files chats" },
 	{ id: "designs", tab: "overview", path: "Overview", title: "Designs", about: "View or clear this agent's saved design workspaces.", words: "designs artboard canvas clear folder" },
+	{ id: "export", tab: "export", path: "Export", title: "Export bundle", about: "Package this agent as a portable, secret-free Agent Plugins bundle (.zip archive or local folder).", words: "export download zip folder bundle plugin share backup memory tools skills mcp" },
 	{ id: "remove", tab: "overview", path: "Overview", title: "Remove this agent", about: "Delete this agent along with its chats, skills, sources, schedules, and routes.", words: "delete", main: false },
 	{ id: "instructions", tab: "instructions", path: "Instructions", title: "Instructions", about: "Edit the instruction and memory files this agent reads before replying.", words: "AGENTS.md SOUL.md TOOLS.md MEMORY.md prompt files" },
 	{ id: "network", tab: "permissions", path: "Permissions", title: "Network for shell commands", about: "Let shell commands reach the internet in safe or manual mode.", words: "internet offline" },
@@ -206,7 +227,7 @@ export interface Lists {
 	sources?: SourceInfo[];
 	schedules?: Schedule[];
 	routes?: Route[];
-	/** The machines of Settings > Environments, with the names this app gives them. */
+	/** The machines of Settings > Pair, with the names this app gives them. */
 	machines?: Array<{ host: string; name: string }>;
 }
 
@@ -231,14 +252,16 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 					? " chrome brave edge built-in browser"
 					: x.key === "defaults.replySuggestions"
 						? " ghost placeholder autocomplete suggestion follow-up tab composer reply"
-						: "";
+						: x.key === "defaults.chatTitles"
+							? " title name sidebar conversation auto summary topic"
+							: "";
 		add({
 			id: `setting:${x.key}`,
-			title: x.title ?? x.key,
+			title: settingTitle(x),
 			path: [LABELS[dest.section], dest.group],
 			about: x.about.split("\n")[0],
-			words: `${x.key}${extra}`,
-			place: { section: dest.section, tab: dest.tab, find: `[data-setting-key="${x.key}"]` },
+			words: `${x.key}${extra} ${x.title ?? ""}`,
+			place: { section: dest.section, tab: dest.tab, find: attr("setting-key", x.key) },
 		});
 	}
 	for (const a of lists.agents ?? []) {
@@ -260,11 +283,11 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 	for (const p of lists.providers ?? []) {
 		if (p.id !== "mock" && !mine.has(p.id)) {
 			const status = [p.signedIn ? "signed in" : "", p.hidden ? "hidden" : ""].filter(Boolean).join(" · ") || undefined;
-			add({ id: `provider:${p.id}`, title: providerName(p), path: [LABELS.models, "Subscriptions and API keys"], about: status, words: `${providerWords(p)} provider sign in api key${p.hidden ? " hidden hide show" : " hide"}`, place: { section: "models", tab: "providers", find: `[data-provider="${p.id}"]`, filter: p.id } });
+			add({ id: `provider:${p.id}`, title: providerName(p), path: [LABELS.models, "Subscriptions and API keys"], about: status, words: `${providerWords(p)} provider sign in api key${p.hidden ? " hidden hide show" : " hide"}`, place: { section: "models", tab: "providers", find: attr("provider", p.id), filter: p.id } });
 		}
 	}
 	for (const x of lists.modelServers ?? []) {
-		add({ id: `model-server:${x.name}`, title: x.name, path: [LABELS.models, "Models on your own computer"], about: x.baseUrl, words: x.models.map((m) => m.id).join(" "), place: { section: "models", tab: "providers", find: at(`model-server:${x.name}`) } });
+		add({ id: `model-server:${x.name}`, title: x.name, path: [LABELS.models, "Local servers"], about: x.baseUrl, words: x.models.map((m) => m.id).join(" "), place: { section: "models", tab: "providers", find: at(`model-server:${x.name}`) } });
 	}
 	// Each thing is where it belongs: what is for all agents on its page, an agent's own on the agent's page.
 	const home = (agent: string | undefined, section: string, part: string, find: string, tab?: string): { path: string[]; place: Place } =>
@@ -278,7 +301,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 	for (const x of lists.sources ?? []) add({ id: `source:${x.scope}:${x.name}`, title: x.name, about: x.description ?? x.type, words: `${x.type} source`, ...home(own(x.scope), "events", "Sources", `source:${x.scope}:${x.name}`, "sources") });
 	for (const x of lists.schedules ?? []) add({ id: `schedule:${x.scope}:${x.name}`, title: x.name, about: x.when, words: `schedule ${x.task ?? ""}`, ...home(own(x.scope), "events", "Schedules", `schedule:${x.scope}:${x.name}`, "schedules") });
 	for (const r of lists.routes ?? []) add({ id: `route:${r.name}`, title: r.name, words: `route ${r.on.join(" ")}`, ...home(r.of, "events", "Routes", `route:${r.name}`, "routes") });
-	for (const m of lists.machines ?? []) add({ id: `machine:${m.host}`, title: m.name, path: [LABELS.environments], about: m.name === m.host ? undefined : m.host, words: `${m.host} machine ssh`, place: { section: "environments", find: `[data-environment="${m.host}"]` } });
+	for (const m of lists.machines ?? []) add({ id: `machine:${m.host}`, title: m.name, path: [LABELS.pair], about: m.name === m.host ? undefined : m.host, words: `${m.host} machine ssh environment`, place: { section: "pair", find: attr("environment", m.host) } });
 	return out;
 }
 

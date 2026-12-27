@@ -1,8 +1,8 @@
 import { cn } from "cn";
 import { TriangleAlertIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Pulse } from "@/components/pulse";
-import { CardActions } from "@/components/question-card";
+import { CardActions, DockedCardBody, DockedCardScroll } from "@/components/question-card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Questionnaire, QuestionnaireDescription, QuestionnaireInput, QuestionnaireItem, QuestionnaireSubmit, QuestionnaireTitle } from "@/components/ui/questionnaire";
@@ -14,7 +14,7 @@ import { Questionnaire, QuestionnaireDescription, QuestionnaireInput, Questionna
  * ways out, `end`: the rest). Its props go to the questionnaire, a data attribute that names the card
  * among them.
  */
-export function FormCard({ title, about, error, children, start, end, ...props }: Omit<React.ComponentProps<typeof Questionnaire>, "title" | "children"> & {
+export function FormCard({ title, about, error, children, start, end, className, ...props }: Omit<React.ComponentProps<typeof Questionnaire>, "title" | "children"> & {
 	title: React.ReactNode;
 	about?: React.ReactNode;
 	/** What went wrong, from the daemon or the provider: shown above what the card holds. */
@@ -24,20 +24,24 @@ export function FormCard({ title, about, error, children, start, end, ...props }
 	end?: React.ReactNode;
 }) {
 	const id = useId();
+	const docked = useContext(DockedCardScroll);
+	const body = (
+		<QuestionnaireItem name="value" aria-labelledby={id} className="wrap-anywhere">
+			<QuestionnaireTitle id={id} className="max-w-full select-text">{title}</QuestionnaireTitle>
+			{about ? <QuestionnaireDescription className="select-text">{about}</QuestionnaireDescription> : null}
+			{error ? (
+				<Alert variant="destructive">
+					<TriangleAlertIcon />
+					<AlertDescription className="select-text">{error}</AlertDescription>
+				</Alert>
+			) : null}
+			{children}
+		</QuestionnaireItem>
+	);
+	const footer = start || end ? <CardActions start={start}>{end}</CardActions> : null;
 	return (
-		<Questionnaire defaultItem="value" {...props}>
-			<QuestionnaireItem name="value" aria-labelledby={id}>
-				<QuestionnaireTitle id={id} className="select-text">{title}</QuestionnaireTitle>
-				{about ? <QuestionnaireDescription className="select-text">{about}</QuestionnaireDescription> : null}
-				{error ? (
-					<Alert variant="destructive">
-						<TriangleAlertIcon />
-						<AlertDescription className="select-text">{error}</AlertDescription>
-					</Alert>
-				) : null}
-				{children}
-			</QuestionnaireItem>
-			{start || end ? <CardActions start={start}>{end}</CardActions> : null}
+		<Questionnaire defaultItem="value" className={cn(docked && "min-h-0 flex-1 gap-0", className)} {...props}>
+			<DockedCardBody scrollClass={docked} body={body} footer={footer} />
 		</Questionnaire>
 	);
 }
@@ -51,11 +55,12 @@ export function FormCard({ title, about, error, children, start, end, ...props }
  * emptied once sent, so that a key is never kept on screen. What else the card shows goes under the
  * field (`children`).
  */
-export function FieldCard({ label, type = "text", help, error, button, busy, waiting, input, onSend, children, ...props }: Omit<React.ComponentProps<typeof FormCard>, "end" | "onSubmit"> & {
+export function FieldCard({ label, type = "text", help, error, button, create, busy, waiting, input, onSend, children, ...props }: Omit<React.ComponentProps<typeof FormCard>, "end" | "onSubmit"> & {
 	label: string;
 	type?: "text" | "url" | "password" | "number";
 	help?: React.ReactNode;
 	button: string;
+	create?: boolean;
 	/** Something is under way: what is said beside the button while it is, and the button waits. */
 	busy?: string;
 	/** The card cannot take a value yet (a sign-in that has not asked for it): the button waits, with no words. */
@@ -90,12 +95,12 @@ export function FieldCard({ label, type = "text", help, error, button, busy, wai
 							{busy}
 						</span>
 					) : null}
-					<QuestionnaireSubmit size="sm" disabled={!typed.trim() || !ready}>{button}</QuestionnaireSubmit>
+					<QuestionnaireSubmit size="sm" data-create={create ? "" : undefined} disabled={!typed.trim() || !ready}>{button}</QuestionnaireSubmit>
 				</>
 			}
 		>
 			<Field data-invalid={error ? true : undefined}>
-				<FieldLabel htmlFor={id}>{label}</FieldLabel>
+				<FieldLabel htmlFor={id} className="max-w-full">{label}</FieldLabel>
 				<QuestionnaireInput
 					ref={field}
 					id={id}
@@ -103,12 +108,13 @@ export function FieldCard({ label, type = "text", help, error, button, busy, wai
 					autoComplete="off"
 					spellCheck={false}
 					aria-invalid={error ? true : undefined}
+					aria-describedby={error ? `${id}-error` : undefined}
 					value={typed}
 					onChange={(e) => setTyped(e.target.value)}
 					{...input}
 				/>
 				{help ? <FieldDescription>{help}</FieldDescription> : null}
-				{error ? <FieldError className="select-text">{error}</FieldError> : null}
+				{error ? <FieldError id={`${id}-error`} className="select-text">{error}</FieldError> : null}
 			</Field>
 			{children}
 		</FormCard>

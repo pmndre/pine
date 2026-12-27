@@ -5,8 +5,8 @@
 //   - A model that reads: app_snapshot gives a window as an outline taken from the accessibility
 //     tree, in which every control that can be used has a reference; app_press, app_set_text and
 //     app_menu act on references and menu names. Nothing has to be seen.
-//   - A model that sees: app_screenshot gives a picture of a window or of the screen; app_click,
-//     app_drag and app_scroll take positions in that picture, which are turned into points on the
+//   - A model that sees: app_screenshot gives a picture of a window or of the screen. Pointer
+//     actions take positions in that picture, which are turned into points on the
 //     screen here (a picture is smaller than a Retina window, and a second display has its own
 //     place on the plane).
 //   - For both: app_type and app_key use the keyboard, app_open starts or brings forward, apps lists.
@@ -23,8 +23,8 @@
 //
 // On Windows the helper is computer.cs, built with the C# compiler every Windows carries
 // (src/csharp.ts), on UI Automation, SendInput and PrintWindow. On Linux it is
-// computer-linux.py, run by the system's python3: AT-SPI for the outline, xdotool for the mouse
-// and the keyboard, ImageMagick's `import` for pictures; X11 only, since under Wayland a program
+// computer-linux.py, run by the system's python3: AT-SPI for the outline, XTEST for input,
+// xdotool for typing and focus, ImageMagick's `import` for pictures; X11 only, since under Wayland a program
 // may neither see where another app's windows are nor send it keys. All three speak the same
 // protocol. Windows and X11 cannot send keys to a process, only to the window in front: those
 // helpers check before each piece of input that the app that was named is still in front, and
@@ -33,24 +33,28 @@
 // Who may use it is the daemon's business (src/agents.ts): only the owner's own conversations of
 // an agent whose reach is the account get this server, and the owner is asked once per app in a
 // conversation. What this server adds is that an action lands in the app that was named: a
-// reference belongs to it, a position lies in one of its windows, and keys are sent to its process alone.
+// reference belongs to it, a position lies in one of its windows, and the helper checks focus.
 // It does not click or type in the app pine itself runs in, nor in the Pine app wherever it runs: that
 // is where pine's questions are answered. The Pine app may use a pine it did not start (one started
 // in a terminal, or kept running after the app quit), and then it is no app pine runs in: it is
 // known by its bundle id instead (`PINE_APP`).
 //
-// Everything a screen shows is outside content; pine marks sessions that use it as tainted.
-//
 // options: { images?, imageSize?, block?: string[] }
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import crypto, { createHash } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { type McpContent, type McpTool, onLines, options, serve } from "./lib.ts";
 import { APP_LOOK, hasDesktop, WHOLE_SCREEN } from "../src/computer.ts";
+import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../src/computer-view.ts";
 import { buildCsharp, frameworkDir } from "../src/csharp.ts";
 import { prebuilt } from "../src/prebuilt.ts";
+import { buttonOf, type Checkpoint, inputPlan, integer, type Point, type System, typing } from "./computer-input.ts";
+import { inputFields } from "./input-schema.ts";
+export { modsFor, parseKeys, type System } from "./computer-input.ts";
 
 export interface ComputerOptions {
 	/** false: for a model that cannot see. app_screenshot and the tools that take positions in a picture are not offered. Default true. */
@@ -61,12 +65,12 @@ export interface ComputerOptions {
 	block?: string[];
 	/** Set by pine, not by the owner: where the built helper is kept, in pine's home. */
 	helperDir?: string;
+	/** Set by pine, not by the owner: where the live preview loopback door details are written. */
+	viewFile?: string;
 	/** A program that speaks the helper's protocol, used instead of building one: a path, or a command with its arguments. For development and tests. */
 	helper?: string | string[];
 }
 
-const X = { type: "number", description: "Pixels from the left edge of the last picture" };
-const Y = { type: "number", description: "Pixels from the top edge of the last picture" };
 const tool = (name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []) => ({
 	name,
 	description,
@@ -86,68 +90,87 @@ const wordsFor = (platform: string) => WORDS[platform] ?? WORDS.linux;
 export function toolsFor(platform: string = process.platform) {
 	const w = wordsFor(platform);
 	const APP = { type: "string", description: `The app's name, as apps lists it. Example: ${w.app}` };
+	const WINDOW = { type: "string", description: "Window number or part of its title, as listed by apps" };
+	const BACKGROUND = { type: "boolean", description: "If true, stay in the background and error instead of taking focus on screen" };
+	const { X, Y, BUTTON, HOLD, COUNT, DURATION, SCROLL, TEXT, KEY, steps } = inputFields(platform, w.mod);
+	const MODIFIERS = { type: "array", items: { type: "string", enum: ["ctrl", "alt", "shift", "rightctrl", "rightalt", "rightshift", ...(platform === "darwin" ? ["cmd", "rightcmd", "fn"] : [])] }, description: "Hold these keys throughout the gesture" };
 	return [
 		tool("apps", `List the apps that are running on your owner's ${w.machine}, with their windows. Start here: it shows what is open and what each app is called.`),
-		tool("app_open", "Open an app, or bring it to the front when it is already running.", { app: { type: "string", description: `The app's name. Example: ${w.opener}` } }, ["app"]),
+		tool(
+			"app_open",
+			platform === "darwin" ? "Open an app in the background, or pass focus: true to bring a window to the front." : "Open an app or bring one of its windows to the front.",
+			{ app: { type: "string", description: `The app's name. Example: ${w.opener}` }, window: WINDOW, ...(platform === "darwin" ? { focus: { type: "boolean", description: "Bring the app to the front (default false on Mac so single-app steering stays in the background)" } } : {}) },
+			["app"],
+		),
 		tool(
 			"app_snapshot",
-			"Read a window of an app as text: an outline of everything in it, with what it says. Every control that can be used has a reference like [ref=e12], for app_press and app_set_text. Take a new one after something has changed.",
+			"Read a window as text with control references for app_press and app_set_text. For [ref=e12], use ref e12. Take a new snapshot after a change.",
 			{ app: APP, window: { type: "string", description: "Which window, when the app has several: the window's number or a part of the title. Default: the front one" } },
 			["app"],
 		),
-		tool("app_press", "Press a control by the control's reference from app_snapshot: a button, a checkbox, a link, a tab, a row of a list.", { app: APP, ref: { type: "string", description: "The reference from app_snapshot. Example: e12" } }, ["app", "ref"]),
+		tool("app_press", "Press a control by the control's reference from app_snapshot: a button, a checkbox, a link, a tab, a row of a list.", { app: APP, ref: { type: "string", description: "The reference from app_snapshot. Example: e12" }, background: BACKGROUND }, ["app", "ref"]),
 		tool(
 			"app_set_text",
-			"Put text into a text field by the field's reference from app_snapshot. It replaces what the field held. A search or address field acts only on the return key: press it with app_key afterwards.",
-			{ app: APP, ref: { type: "string", description: "The reference from app_snapshot. Example: e12" }, text: { type: "string", description: "The text the field should hold" } },
+			"Replace the contents of a field using its reference from app_snapshot. If the field needs Return to submit, press it with app_key afterwards.",
+			{ app: APP, ref: { type: "string", description: "The reference from app_snapshot. Example: e12" }, text: { type: "string", description: "The text the field should hold" }, background: BACKGROUND },
 			["app", "ref", "text"],
 		),
 		tool(
 			"app_menu",
 			'Pick an entry from an app\'s menu bar. Example: path "File > Save". Without path it lists the menus; with the name of a menu it lists what is in it.',
-			{ app: APP, path: { type: "string", description: 'Menu names from the menu bar down, separated by " > ". Example: Format > Font > Bold' } },
+			{ app: APP, path: { type: "string", description: 'Menu names from the menu bar down, separated by " > ". Example: Format > Font > Bold' }, background: BACKGROUND },
 			["app"],
 		),
 		tool(
 			"app_screenshot",
-			"Take a picture of an app's window, or of the whole screen when no app is given. For a model that can see pictures; to read text, app_snapshot is better. The answer says how large the picture is: app_click, app_drag and app_scroll take positions in it.",
-			{ app: APP, window: { type: "string", description: "Which window, when the app has several: the window's number or a part of the title. Default: the front one" }, screen: { type: "number", description: "Without app: which screen, when there are several. Default 1, the main one" } },
+			"Take a window picture before pointing or cropping, then use pixels from its top left. Omit app for a whole display. A crop takes a fresh picture and becomes the new coordinate system.",
+			{ app: APP, window: WINDOW, screen: { type: "number", description: "Without app: which screen, when there are several. Default 1, the main one" },
+				crop: { type: "object", required: ["x", "y", "width", "height"], additionalProperties: false, properties: {
+					x: X, y: Y, width: { type: "integer", minimum: 1 }, height: { type: "integer", minimum: 1 },
+				} },
+			},
 		),
+		tool("app_move", "Hover without clicking to keep the selection or target an editor before a shortcut.", { app: APP, x: X, y: Y, modifiers: MODIFIERS }, ["app", "x", "y"]),
 		tool(
 			"app_click",
-			'Click at a position in the last picture from app_screenshot. count 2 is a double click. button "right" opens the context menu.',
-			{ app: APP, x: X, y: Y, button: { type: "string", enum: ["left", "right"], description: "Default left" }, count: { type: "number", description: "1, 2 or 3 clicks. Default 1" } },
+			'Click in the last app_screenshot (count 2 for a double click, button "right" for a context menu). Use holdMs for a long press.',
+			{ app: APP, x: X, y: Y, button: BUTTON, count: COUNT, modifiers: MODIFIERS, holdMs: HOLD, background: BACKGROUND },
 			["app", "x", "y"],
 		),
 		tool(
 			"app_drag",
-			"Press the mouse button at one position in the last picture, move to another and let go: to move something, to select, to pull a slider.",
-			{ app: APP, x: X, y: Y, to_x: { type: "number", description: "Where to let go: pixels from the left edge of the last picture" }, to_y: { type: "number", description: "Where to let go: pixels from the top edge of the last picture" } },
+			'Drag in the last app_screenshot (Blender: button "middle" to orbit, add modifiers ["shift"] to pan).',
+			{ app: APP, x: X, y: Y, button: BUTTON, modifiers: MODIFIERS, durationMs: DURATION, holdMs: HOLD, to_x: { type: "number", description: "Where to let go: pixels from the left edge of the last picture" }, to_y: { type: "number", description: "Where to let go: pixels from the top edge of the last picture" } },
 			["app", "x", "y", "to_x", "to_y"],
 		),
 		tool(
 			"app_scroll",
-			"Turn the scroll wheel over a position in the last picture.",
-			{ app: APP, x: X, y: Y, direction: { type: "string", enum: ["up", "down", "left", "right"] }, amount: { type: "number", description: "How many lines. Default 5" } },
+			'Scroll at a point in the last app_screenshot (unit "tick" for individual wheel notches).',
+			{ app: APP, x: X, y: Y, ...SCROLL, modifiers: MODIFIERS },
 			["app", "x", "y", "direction"],
 		),
 		tool(
 			"app_type",
-			"Type text on the keyboard into an app, where the app's cursor is. Put the cursor into the field first (app_press or app_click). A line break in the text presses the return key. The app may correct what is typed, as it does for a person; app_set_text writes exactly.",
-			{ app: APP, text: { type: "string", description: "The text to type" } },
+			"Type literal text in the focused field (try delayMs 60 for live search). A line break presses Return. Check the result before submitting. For shortcuts and numeric transforms use app_key.",
+			{ app: APP, ...TEXT, background: BACKGROUND },
 			["app", "text"],
 		),
 		tool(
 			"app_key",
-			`Press a key or a shortcut in an app. Examples: "return", "tab", "escape", "down", "${w.mod}+s", "${w.mod}+shift+z". Several, separated by spaces, are pressed one after another.`,
-			{ app: APP, keys: { type: "string", description: `Example: ${w.mod}+a` } },
+			`Press keys or shortcuts in order ("${w.mod}+s", "shift+f4", "numpad1", "g x - 2 . 5 return"). Join modifiers with + and separate presses with spaces. Use app_move first if the shortcut acts under the pointer.`,
+			{ app: APP, ...KEY },
 			["app", "keys"],
+		),
+		tool(
+			"app_input",
+			`Combine holds, paths${platform === "darwin" ? ", pen, trackpad" : platform === "win32" ? ", pen, touch" : ""} and checks (start paths with move; find_tools: app_input). Pair down/up and keyDown/keyUp. Take a window screenshot before capture or waitForChange. Check the selection before the next edit. Search the manual for "app_input" for examples.`,
+			{ app: APP, steps }, ["app", "steps"],
 		),
 	];
 }
 export const TOOLS = toolsFor();
 /** What needs eyes: left out for a model that cannot see. */
-export const PICTURE_TOOLS = ["app_screenshot", "app_click", "app_drag", "app_scroll"];
+export const PICTURE_TOOLS = ["app_screenshot", "app_move", "app_click", "app_drag", "app_scroll", "app_input"];
 
 /** Where `hasDesktop` says there is a screen to work on; with a stand-in for the helper, wherever that runs. */
 export const available = (o: Pick<ComputerOptions, "helper">, platform: string = process.platform, env: NodeJS.ProcessEnv = process.env) => hasDesktop(platform, env) || Boolean(o.helper);
@@ -161,9 +184,17 @@ export function unavailable(platform: string = process.platform, env: NodeJS.Pro
 	return `App control is not available on this system (${platform}). It works on macOS, Windows and Linux with X11. ${end}`;
 }
 
+function enabledTools(o: ComputerOptions, platform: string) {
+	const blocked = new Set(o.block);
+	// A sequence must not offer a second route to a disabled action.
+	if ([...PICTURE_TOOLS, "app_key", "app_type"].some((name) => blocked.has(name))) blocked.add("app_input");
+	const tools = toolsFor(platform).filter((t) => !blocked.has(t.name) && (o.images !== false || !PICTURE_TOOLS.includes(t.name)));
+	if (blocked.has("app_key")) for (const t of tools) delete t.inputSchema.properties.modifiers;
+	return tools;
+}
+
 export function toolsOffered(o: ComputerOptions, platform: string = process.platform, env: NodeJS.ProcessEnv = process.env) {
-	if (!available(o, platform, env)) return [];
-	return toolsFor(platform).filter((t) => !(o.block ?? []).includes(t.name) && (o.images !== false || !PICTURE_TOOLS.includes(t.name)));
+	return available(o, platform, env) ? enabledTools(o, platform) : [];
 }
 
 // ---- the outline ---------------------------------------------------------------------------------
@@ -259,35 +290,6 @@ export function outline(root: Node, limit = 24_000): string {
 }
 
 // ---- keys, windows, positions --------------------------------------------------------------------
-
-const MODS: Record<string, string> = {
-	cmd: "cmd", command: "cmd", meta: "cmd", super: "cmd", win: "cmd", "⌘": "cmd", ctrl: "ctrl", control: "ctrl", "⌃": "ctrl",
-	alt: "alt", option: "alt", opt: "alt", "⌥": "alt", shift: "shift", "⇧": "shift", fn: "fn",
-};
-const KEYS = ["return", "tab", "space", "delete", "forwarddelete", "escape", "left", "right", "up", "down", "home", "end", "pageup", "pagedown", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"];
-const KEY_ALIASES: Record<string, string> = {
-	enter: "return", esc: "escape", backspace: "delete", del: "forwarddelete", arrowleft: "left", arrowright: "right", arrowup: "up", arrowdown: "down", pgup: "pageup", pgdn: "pagedown", pgdown: "pagedown", spacebar: "space", "↵": "return", "⎋": "escape", "⇥": "tab", "⌫": "delete",
-};
-
-/** "cmd+shift+s return" as the keys to press, in order. Throws a sentence for the model when something is not a key. */
-export function parseKeys(text: unknown): Array<{ key: string; mods: string[] }> {
-	const parts = String(text ?? "").trim().split(/[\s,]+/).filter(Boolean);
-	if (!parts.length) throw new Error('Say which key: for example "return", "tab" or "cmd+s".');
-	return parts.map((part) => {
-		// "cmd++" is cmd and the plus key.
-		const pieces = part === "+" ? ["+"] : part.endsWith("++") ? [...part.slice(0, -2).split("+"), "+"] : part.split("+");
-		const last = pieces.pop() ?? "";
-		const mods = pieces.map((m) => {
-			const mod = MODS[m.toLowerCase()];
-			if (!mod) throw new Error(`"${m}" in "${part}" is not a modifier key. Use cmd, ctrl, alt, shift or fn.`);
-			return mod;
-		});
-		const name = last.toLowerCase().replace(/[-_]/g, "");
-		const key = KEY_ALIASES[name] ?? (KEYS.includes(name) ? name : [...last].length === 1 ? last.toLowerCase() : undefined);
-		if (!key) throw new Error(`"${last}" is not a key. Use one character, or one of: ${KEYS.join(", ")}. To type text, use app_type.`);
-		return { key, mods: [...new Set(mods)] };
-	});
-}
 
 export interface Win {
 	index: number;
@@ -394,18 +396,15 @@ export function grantText(kind: "accessibility" | "screen", host: string | undef
 
 type Result = string | McpContent[];
 
-/** Which helper answers: it says so in `status`. One that does not (the macOS helper, the tests' stand-in) is the Mac's. */
-export type System = "mac" | "windows" | "linux";
-
-/**
- * Modifier keys as the system has them. On Windows and Linux "cmd" is taken for ctrl, which is
- * what a shortcut there uses, and the Windows key is never pressed: it talks to the system, not
- * to the app, so the keys would not stay in the app that was named.
- */
-export function modsFor(system: System, mods: string[]): string[] {
-	if (system === "mac") return mods;
-	if (mods.includes("fn")) throw new Error(`There is no fn key to press on ${system === "windows" ? "Windows" : "Linux"}. Use ctrl, alt or shift, for example ctrl+s.`);
-	return [...new Set(mods.map((m) => (m === "cmd" ? "ctrl" : m)))];
+// Compare small, uncompressed RGB samples. Ignore small color shifts and isolated pixels.
+function visiblyDifferent(a: Buffer, b: Buffer) {
+	if (!a.length || a.length !== b.length || a.length % 3) throw new Error("The picture changed size during the check. Take another app_screenshot.");
+	let changes = 0;
+	const needed = Math.ceil(a.length / 300); // 1% of pixels
+	for (let i = 0; i < a.length; i += 3) {
+		if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) >= 18 && ++changes >= needed) return true;
+	}
+	return false;
 }
 
 /** How long the full-display steering glow lingers after the last takeover action, in milliseconds. */
@@ -415,25 +414,194 @@ export const GLOW_NOTICE_TEXT = "Pine is using your computer";
 /** How long the centered pill stays visible before fading away, in milliseconds. */
 export const GLOW_NOTICE_MS = 2800;
 
+/** How long the live preview stays marked active between consecutive tool calls, in milliseconds. */
+const LIVE_GRACE_MS = 8000;
+/** How long without a UI frame poll before the live SCStream automatically stops. */
+const STREAM_POLL_TTL_MS = 5000;
+
+export interface ComputerView {
+	state(): ComputerState;
+	frame(): Promise<Buffer | undefined>;
+	focus(): Promise<boolean>;
+}
+
 /**
  * The tools, on top of a helper that is started when the first one is used. Calls run one after
  * another: there is one mouse and one keyboard.
  */
-export function computer(o: ComputerOptions, io: ComputerIo): { call(name: string, args: Record<string, any>): Promise<Result>; close(): void } {
+export function computer(o: ComputerOptions, io: ComputerIo): { call(name: string, args: Record<string, any>, signal?: AbortSignal): Promise<Result>; view: ComputerView; close(): void } {
 	let child: ChildProcess | undefined;
 	let starting: Promise<ChildProcess> | undefined;
 	/** Requests a helper has not answered yet, with the helper they were sent to. */
 	const waiting = new Map<number, { to: ChildProcess; answer(msg: any): void }>();
 	let ids = 0;
-	/** The app pine runs in and the system the helper works on, once asked for. */
-	let facts: { host?: { name: string; pid: number }; system: System } | undefined;
+	/** The app pine runs in, the system the helper works on, and helper capabilities once asked for. */
+	let facts: { host?: { name: string; pid: number }; system: System; capabilities: Set<string> } | undefined;
 	/** The last picture the model was given, and what it showed. */
-	let picture: (Picture & { pid?: number; app?: string; ref?: string; dx: number; dy: number }) | undefined;
+	type Region = Point & { w: number; h: number };
+	type Shot = Picture & { pid?: number; app?: string; ref?: string; display?: number; dx: number; dy: number; windowW?: number; windowH?: number; region: Region; base: Region };
+	let picture: Shot | undefined;
 	/** macOS shows its own request once for each grant; after that it is the agent who says it. */
 	const prompted = new Set<string>();
 	const now = io.now ?? Date.now;
 	let glowUntil = -Infinity;
-	let queue: Promise<unknown> = Promise.resolve();
+	const enabled = new Set(enabledTools(o, process.platform).map((t) => t.name));
+	let queue = Promise.resolve();
+	let active: AbortSignal | undefined;
+	let closed = false;
+
+	// Live preview state shared with the daemon-only loopback door (when viewFile is configured).
+	const liveFile = path.join(io.scratch, "live.jpg");
+	type Box = { x: number; y: number; w: number; h: number };
+	const live = {
+		app: undefined as string | undefined,
+		pid: undefined as number | undefined,
+		windowRef: undefined as string | undefined,
+		windowTitle: undefined as string | undefined,
+		windowFrame: undefined as Box | undefined,
+		mode: undefined as ComputerMode | undefined,
+		inFlight: 0,
+		activeUntil: 0,
+		seq: 0,
+		lastMtimeMs: 0,
+		width: undefined as number | undefined,
+		height: undefined as number | undefined,
+		activity: undefined as ComputerActivity | undefined,
+		streamActive: false,
+		streamPid: undefined as number | undefined,
+		streamRef: undefined as string | undefined,
+		streamStarting: false,
+		lastFramePollAt: 0,
+		lastFallbackShotAt: 0,
+		fallbackShooting: false,
+	};
+	const isLiveActive = () => !closed && (live.inFlight > 0 || now() < live.activeUntil);
+	const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+	const syncLiveFile = (): boolean => {
+		if (!o.viewFile) return false;
+		try {
+			const st = fs.statSync(liveFile);
+			if (st.size > 3) {
+				if (st.mtimeMs !== live.lastMtimeMs) {
+					live.lastMtimeMs = st.mtimeMs;
+					live.seq += 1;
+				}
+				return true;
+			}
+		} catch {
+			// no frame yet
+		}
+		return false;
+	};
+	const writeLiveFrame = (bytes: Buffer, width?: number, height?: number) => {
+		if (!o.viewFile) return;
+		if (bytes.length <= 3 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return;
+		const tmp = `${liveFile}.tmp`;
+		try {
+			fs.writeFileSync(tmp, bytes);
+			fs.renameSync(tmp, liveFile);
+			if (width && height) { live.width = width; live.height = height; }
+			syncLiveFile();
+		} catch {
+			try { fs.rmSync(tmp, { force: true }); } catch {}
+		}
+	};
+	const trackWindow = (w?: Win) => {
+		if (!w) return;
+		live.windowRef = w.ref;
+		if (w.title) live.windowTitle = w.title;
+		if (typeof w.x === "number" && typeof w.y === "number" && typeof w.w === "number" && typeof w.h === "number" && w.w > 0 && w.h > 0) {
+			live.windowFrame = { x: w.x, y: w.y, w: w.w, h: w.h };
+		}
+	};
+	const trackApp = (a: AppInfo, mode?: ComputerMode, w?: Win) => {
+		if (live.pid !== a.pid) {
+			live.pid = a.pid;
+			live.windowRef = undefined;
+			live.windowTitle = undefined;
+			live.windowFrame = undefined;
+		}
+		live.app = a.name;
+		if (mode) live.mode = mode;
+		trackWindow(w);
+	};
+	const pointerFrom = (kind: ComputerPointer["kind"], hit?: { x: number; y: number; w?: number; h?: number }): ComputerPointer | undefined => {
+		const wf = live.windowFrame;
+		if (!hit || !wf || wf.w <= 0 || wf.h <= 0) return undefined;
+		const cx = hit.w !== undefined ? hit.x + hit.w / 2 : hit.x;
+		const cy = hit.h !== undefined ? hit.y + hit.h / 2 : hit.y;
+		return { x: clamp01((cx - wf.x) / wf.w), y: clamp01((cy - wf.y) / wf.h), kind };
+	};
+	const noteActivity = (tool: string, label: string, mode: ComputerMode, pointer?: ComputerPointer) => {
+		live.mode = mode;
+		live.activeUntil = Math.max(live.activeUntil, now() + LIVE_GRACE_MS);
+		live.activity = { at: now(), tool, label, mode, ...(pointer ? { pointer } : {}) };
+	};
+	const stopStream = () => {
+		if (!live.streamActive && !live.streamStarting) return;
+		live.streamActive = false;
+		live.streamPid = undefined;
+		live.streamRef = undefined;
+		if (child && facts?.capabilities.has("stream")) {
+			void ask("stream_stop", {}, 3000, true).catch(() => {});
+		}
+	};
+	const ensureStream = () => {
+		if (!o.viewFile || closed || !child || !live.pid) return;
+		const activeNow = isLiveActive();
+		const needSeed = !syncLiveFile();
+		if (!activeNow && !needSeed) return;
+		if (now() - live.lastFramePollAt > STREAM_POLL_TTL_MS) return;
+		if (facts?.capabilities.has("stream")) {
+			if (live.streamStarting) return;
+			if (live.streamActive && live.streamPid === live.pid && live.streamRef === live.windowRef) return;
+			live.streamStarting = true;
+			const pid = live.pid, ref = live.windowRef;
+			void ask("stream_start", { pid, ...(ref ? { ref } : {}), file: liveFile, edge: 960, fps: 4 }, 4000, true)
+				.then((r) => {
+					if (r?.streaming) {
+						live.streamActive = activeNow;
+						live.streamPid = pid;
+						live.streamRef = (r.ref as string | undefined) ?? ref;
+						if (r.title) live.windowTitle = String(r.title);
+						if (typeof r.width === "number" && typeof r.height === "number") { live.width = r.width; live.height = r.height; }
+						if (typeof r.wx === "number" && typeof r.wy === "number" && typeof r.ww === "number" && typeof r.wh === "number" && r.ww > 0 && r.wh > 0) {
+							live.windowFrame = { x: r.wx, y: r.wy, w: r.ww, h: r.wh };
+						}
+						syncLiveFile();
+						if (!activeNow) stopStream();
+					} else {
+						live.streamActive = false;
+					}
+				})
+				.catch(() => { live.streamActive = false; })
+				.finally(() => { live.streamStarting = false; });
+			return;
+		}
+		// Fallback for helpers without SCStream (macOS < 14, Windows, X11): throttled window shot when idle between calls.
+		if (live.fallbackShooting || live.inFlight > 0 || !live.windowRef || now() - live.lastFallbackShotAt < 750) return;
+		live.fallbackShooting = true;
+		live.lastFallbackShotAt = now();
+		const pid = live.pid, ref = live.windowRef;
+		void ask("shot", { pid, ref, edge: 960, area: 600_000, dir: io.scratch }, 4000, true)
+			.then((r) => {
+				if (r?.file) {
+					try {
+						const bytes = fs.readFileSync(r.file);
+						writeLiveFrame(bytes, r.width, r.height);
+					} finally {
+						fs.rmSync(r.file, { force: true });
+					}
+				}
+			})
+			.catch(() => {})
+			.finally(() => { live.fallbackShooting = false; });
+	};
+	const streamReaper = setInterval(() => {
+		if (!live.streamActive) return;
+		if (!isLiveActive() || now() - live.lastFramePollAt > STREAM_POLL_TTL_MS) stopStream();
+	}, 2000);
+	streamReaper.unref();
 
 	const wire = (c: ChildProcess) => {
 		let last = "";
@@ -448,43 +616,51 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		});
 		c.stdin?.on("error", () => {});
 		c.on("exit", () => {
-			if (child === c) {
-				child = undefined;
-				glowUntil = -Infinity;
-			}
+			if (child === c) reset();
 			const why = last.trim().split("\n").at(-1);
 			// Only what was asked of this helper: a new one may be at work already.
 			for (const w of [...waiting.values()]) if (w.to === c) w.answer({ ok: false, code: "ended", error: `pine's helper for app control stopped${why ? `: ${why.slice(0, 300)}` : ""}. Try once more.` });
 		});
 	};
 	const start = (): Promise<ChildProcess> => {
+		if (closed) return Promise.reject(new Error("App control has stopped."));
 		if (child) return Promise.resolve(child);
-		starting ??= io.launch().then(
-			(c) => {
-				wire(c);
-				child = c;
-				starting = undefined;
-				return c;
-			},
-			(e) => {
-				starting = undefined;
-				throw e;
-			},
-		);
+		starting ??= io.launch().then((c) => {
+			if (closed) {
+				c.kill();
+				throw new Error("App control has stopped.");
+			}
+			wire(c);
+			child = c;
+			return c;
+		}).finally(() => (starting = undefined));
 		// A call must not wait longer than a tool call may take. The build goes on, and the next call finds it done.
 		let timer: NodeJS.Timeout;
 		const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(BUILDING)), io.patience ?? 20_000)));
-		starting.catch(() => {});
 		return Promise.race([starting, late]).finally(() => clearTimeout(timer));
+	};
+	const reset = () => {
+		child = undefined;
+		facts = undefined;
+		picture = undefined;
+		glowUntil = -Infinity;
+		live.streamActive = false;
+		live.streamStarting = false;
 	};
 	const stop = () => {
 		const c = child;
-		child = undefined;
-		glowUntil = -Infinity;
-		c?.kill();
+		reset();
+		// Give the helper a chance to release held inputs before it exits.
+		if (c) {
+			c.stdin?.end();
+			const kill = setTimeout(() => c.kill(), 1500).unref();
+			c.once("exit", () => clearTimeout(kill));
+		}
 	};
-	const ask = async (cmd: string, params: Record<string, unknown> = {}, ms = 20_000): Promise<any> => {
+	const ask = async (cmd: string, params: Record<string, unknown> = {}, ms = 20_000, background = false): Promise<any> => {
+		if (!background) active?.throwIfAborted();
 		const c = await start();
+		if (!background) active?.throwIfAborted();
 		return new Promise((resolve, reject) => {
 			const id = ++ids;
 			const timer = setTimeout(() => {
@@ -509,12 +685,14 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 	const about = async () => {
 		if (!facts) {
 			const s = await ask("status");
-			facts = { host: (s.host as { name: string; pid: number } | undefined) ?? undefined, system: s.system === "windows" || s.system === "linux" ? s.system : "mac" };
+			const caps = Array.isArray(s.capabilities) ? new Set<string>(s.capabilities.filter((x: unknown): x is string => typeof x === "string")) : new Set<string>();
+			facts = { host: (s.host as { name: string; pid: number } | undefined) ?? undefined, system: s.system === "windows" || s.system === "linux" ? s.system : "mac", capabilities: caps };
 		}
 		return facts;
 	};
 	const hostApp = async () => (await about()).host;
 	const system = async () => (await about()).system;
+	const can = async (cap: string) => (await about()).capabilities.has(cap);
 	/** A failure of the helper as a sentence the agent can act on. */
 	const explain = async (e: unknown): Promise<Error> => {
 		if (!(e instanceof HelperError)) return e instanceof Error ? e : new Error(String(e));
@@ -573,10 +751,20 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		glowUntil = Math.max(glowUntil, t + ms);
 		return ask("glow", { ...target, ms, ...(fresh ? { text: GLOW_NOTICE_TEXT, noticeMs: GLOW_NOTICE_MS } : {}) }).catch(() => {});
 	};
-	/** That a point on the screen is in the app that was named, and what is there. */
-	const landsIn = async (a: AppInfo, at: { x: number; y: number }) => {
-		const there = await ask("at", at);
-		if (there.pid !== undefined ? there.pid === a.pid : there.wpid === a.pid) return there.pid === a.pid ? (there as { role?: string; subrole?: string; title?: string }) : {};
+	/** That a point on the screen is in the app that was named, and what is there. If Pine's own floating window sits over the point, ask it to dodge once and re-check. */
+	const landsIn = async (a: AppInfo, at: { x: number; y: number }, allPoints?: Array<{ x: number; y: number }>) => {
+		let there = await ask("at", at);
+		const matches = () => (there.pid !== undefined ? there.pid === a.pid : there.wpid === a.pid);
+		if (!matches()) {
+			const host = await hostApp().catch(() => undefined);
+			const isPine = PINE_APP.test(String(there.bundle ?? "")) || PINE_APP.test(String(there.wbundle ?? "")) || (host?.pid !== undefined && (there.pid === host.pid || there.wpid === host.pid) && /^pine$/i.test(String(host.name ?? "")));
+			if (isPine) {
+				await ask("dodge", { points: allPoints?.length ? allPoints : [at] }).catch(() => {});
+				await delay(120, undefined, { signal: active });
+				there = await ask("at", at);
+			}
+		}
+		if (matches()) return there.pid === a.pid ? (there as { role?: string; subrole?: string; title?: string }) : {};
 		const other = there.name ?? there.wname;
 		throw new Error(
 			other
@@ -585,25 +773,100 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		);
 	};
 	/** A position in the last picture as a point on the screen, in the app that was named. */
-	const place = async (a: AppInfo, x: unknown, y: unknown, what = "x and y") => {
-		if (!picture) throw new Error(`${what} are positions in a picture, and you have not taken one yet. Take one with app_screenshot first. Without pictures, use app_snapshot and app_press.`);
-		const px = Number(x);
-		const py = Number(y);
-		if (!Number.isFinite(px) || !Number.isFinite(py)) throw new Error(`${what} must be numbers: pixels in the last picture, from the top left corner.`);
-		if (px < 0 || py < 0 || px >= picture.width || py >= picture.height) throw new Error(`That position is outside the last picture, which is ${picture.width} by ${picture.height} pixels: x goes from 0 to ${picture.width - 1}, y from 0 to ${picture.height - 1}.`);
+	const place = (a: AppInfo, px: unknown, py: unknown) => {
+		if (!picture) throw new Error("x and y are positions in a picture, and you have not taken one yet. Take one with app_screenshot first. Without pictures, use app_snapshot and app_press.");
+		if (typeof px !== "number" || typeof py !== "number" || !Number.isFinite(px) || !Number.isFinite(py)) throw new Error("x and y must be numbers: pixels in the last picture, from the top left corner.");
+		if (px < 0 || py < 0 || px > picture.width - 1 || py > picture.height - 1) throw new Error(`That position is outside the last picture, which is ${picture.width} by ${picture.height} pixels: x goes from 0 to ${picture.width - 1}, y from 0 to ${picture.height - 1}.`);
 		if (picture.pid !== undefined && picture.pid !== a.pid) throw new Error(`The last picture shows ${picture.app}, not ${a.name}. Take a picture of ${a.name} first (app_screenshot), then give positions in that.`);
-		let shown: Picture = picture;
-		if (picture.ref) {
-			// The window may have been moved since the picture was taken.
-			try {
-				const f = await ask("frame", { ref: picture.ref });
-				// What the picture shows starts where it started in the window: beside it, when a menu hung out of it.
-				shown = { ...picture, x: f.x + picture.dx, y: f.y + picture.dy };
-			} catch {
-				throw new Error("The window in the last picture is gone. Take a new app_screenshot.");
-			}
+		return { x: px, y: py };
+	};
+	const imageLimits = { edge: Math.max(320, Math.min(4000, Number(o.imageSize) || 1280)), area: 1_150_000 };
+	const portion = (shot: Shot, x: number, y: number, width: number, height: number): Region => {
+		const r = shot.region;
+		return { x: r.x + x * r.w / shot.width, y: r.y + y * r.h / shot.height, w: width * r.w / shot.width, h: height * r.h / shot.height };
+	};
+	// Compile before taking focus. Re-read the window frame once after activation so all points
+	// use one transform, even on a path with hundreds of samples. The helper guards each sample.
+	const play = async (a: AppInfo, tool: string, args: Record<string, any>, fallback = false, frames?: McpContent[]) => {
+		const plan = inputPlan(tool, args, await system(), fallback ? (x, y) => ({ x, y } as Point) : (x, y) => place(a, x, y));
+		const visual = plan.captures > 0 || plan.checks.length > 0;
+		const shot = !fallback && (plan.points.length || visual) ? picture : undefined;
+		if (visual && (!shot?.ref || shot.pid !== a.pid)) throw new Error(`Take an app_screenshot of a window of ${a.name} first, not the whole display.`);
+		if (!fallback) await toFront(a, shot?.ref);
+		let shown: Picture | undefined = shot;
+		if (shot?.ref) {
+			const f = await ask("frame", { ref: shot.ref }).catch(() => { throw new Error("The window in the last picture is gone. Take a new app_screenshot."); });
+			if ((shot.windowW !== undefined && Math.abs(f.w - shot.windowW) > 1) || (shot.windowH !== undefined && Math.abs(f.h - shot.windowH) > 1)) throw new Error("The window changed size. Take a new app_screenshot.");
+			live.windowRef = shot.ref;
+			live.windowFrame = { x: f.x, y: f.y, w: f.w, h: f.h };
+			shown = { ...shot, x: f.x + shot.dx, y: f.y + shot.dy };
 		}
-		return toScreen(shown, px, py);
+		const screen = (p: Point) => shown ? toScreen(shown, p.x, p.y) : p;
+		const points = plan.points.map(screen);
+		let there: { role?: string; subrole?: string; title?: string } = {};
+		for (const at of points) there = await landsIn(a, at, points);
+		const events = plan.events.map((e) => {
+			if (e.type === "touch") return { ...e, contacts: e.contacts.map((c) => ({ ...c, ...screen(c) })) };
+			return "x" in e ? { ...e, ...screen(e) } : e;
+		});
+		if (!fallback) {
+			trackApp(a, "foreground");
+			const ptrKind: ComputerPointer["kind"] = tool === "app_move" ? "move" : tool === "app_drag" ? "drag" : "click";
+			const label = tool === "app_key" ? `Pressing ${args.keys}` : tool === "app_move" ? "Moving pointer" : tool === "app_drag" ? "Dragging" : tool === "app_scroll" ? `Scrolling ${args.direction}` : tool === "app_input" ? "Running input sequence" : `Clicking in ${a.name}`;
+			noteActivity(tool, label, "foreground", points[0] ? pointerFrom(ptrKind, points[0]) : undefined);
+			ensureStream();
+			await glow({ pid: a.pid, ...points[0], ms: GLOW_MS + plan.duration });
+		}
+		if (!visual || !shot || !shown) {
+			await ask("input", { pid: a.pid, events });
+			return there;
+		}
+
+		// Intermediate pictures are evidence, never new coordinate maps. Bind them to the
+		// approved window, never a display or a caller-supplied PID, ref or directory.
+		const dir = fs.mkdtempSync(path.join(io.scratch, "input-"));
+		const target = { pid: a.pid, ref: shot.ref, dir, ...imageLimits };
+		const left = shown.x - shot.region.x * shot.base.w, top = shown.y - shot.region.y * shot.base.h;
+		const sample = async (c: Checkpoint) => {
+			const crop = portion(shot, c.x, c.y, c.width, c.height);
+			const r = await ask("shot", { ...target, sample: true, edge: 96, crop }, 4000);
+			if (Math.abs(r.x - left) > 0.01 || Math.abs(r.y - top) > 0.01 || r.w !== shot.base.w || r.h !== shot.base.h || !r.crop) throw new Error("The window changed during the check. Take another app_screenshot.");
+			const pixels = fs.readFileSync(r.file);
+			fs.rmSync(r.file, { force: true });
+			if (pixels.length !== r.width * r.height * 3) throw new Error("Could not compare the window pictures. Take another app_screenshot.");
+			return pixels;
+		};
+		try {
+			// Check every layout-dependent key before breaking the plan into balanced runs.
+			if (plan.checks.length) await ask("validate", { ...target, events });
+			let start = 0;
+			for (const check of [...plan.checks, undefined]) {
+				if (start === events.length) break;
+				const before = check && await sample(check);
+				const end = check?.end ?? events.length;
+				const r = await ask("input", { ...target, events: events.slice(start, end) });
+				start = end;
+				for (const frame of r.frames ?? []) {
+					const data = fs.readFileSync(frame.file).toString("base64");
+					frames?.push({ type: "text", text: `During the gesture: ${frame.width} by ${frame.height}. Use app_screenshot for current positions.` }, { type: "image", data, mimeType: "image/jpeg" });
+				}
+				if (!check || !before) break;
+				const until = performance.now() + check.timeoutMs;
+				let previous: Buffer | undefined;
+				for (;;) {
+					await delay(60, undefined, { signal: active });
+					const current = await sample(check);
+					if (performance.now() > until) throw new Error(`Step ${check.step}: the region didn't change and settle in ${check.timeoutMs} ms. Stopped before later steps. Check the app before trying again.`);
+					if (visiblyDifferent(before, current)) {
+						if (previous && !visiblyDifferent(previous, current)) break;
+						previous = current;
+					} else previous = undefined;
+				}
+			}
+			return there;
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	};
 	const windowsOf = async (a: AppInfo): Promise<Win[]> => (await ask("windows", { pid: a.pid })).windows ?? [];
 	const others = (all: Win[], shown?: Win) => {
@@ -628,23 +891,38 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		async app_open(args) {
 			const name = appName(args).replace(/\.app$/i, "");
 			if (/[/\\]/.test(name)) throw new Error("Give the app's name, for example Safari, not a path to it.");
+			const bgDefault = await can("background_open");
+			const focus = args.focus === true || args.window !== undefined || !bgDefault;
 			let a: AppInfo;
 			try {
-				a = await ask("open", { app: name }, 25_000);
+				a = await ask("open", { app: name, ...(!focus ? { background: true } : {}) }, 25_000);
 			} catch (e) {
 				if (e instanceof HelperError && e.code === "not_found") throw new Error(`No app called "${name}" was found on this ${(await system()) === "mac" ? "Mac" : "computer"}. apps lists what is running.`);
 				throw e;
 			}
 			const was = a.launched ? "was opened" : "was already running";
-			try {
-				await ask("activate", { pid: a.pid });
-			} catch (e) {
-				throw new Error(`${a.name} ${was}, but it could not be brought to the front. ${(await explain(e)).message}`);
-			}
-			if (!answersHere(a)) await glow({ pid: a.pid });
-			// Its windows are listed where macOS lets pine see them; where not, the next call says what is missing.
 			const all = await windowsOf(a).catch(() => undefined);
-			return `${a.name} ${was} and is in front${a.name.toLowerCase() === name.toLowerCase() ? "" : ` (you asked for "${name}"; in other calls either name works)`}.${all ? ` ${all.length ? `${all.length === 1 ? "Window" : "Windows"}: ${all.map(windowLine).join(", ")}` : "It has no window open"}.` : ""} Read a window with app_snapshot${o.images === false ? "" : ", or look at it with app_screenshot"}.`;
+			const chosen = all ? (pickWindow(all, args.window) ?? all.find((x) => x.main && !x.minimized) ?? all.find((x) => !x.minimized) ?? all[0]) : undefined;
+			if (focus) {
+				try {
+					const target = args.window === undefined ? undefined : pickWindow(all ?? (await windowsOf(a)), args.window);
+					await toFront(a, target?.ref);
+				} catch (e) {
+					throw new Error(`${a.name} ${was}, but it could not be brought to the front. ${(await explain(e)).message}`);
+				}
+				if (!answersHere(a)) {
+					trackApp(a, "foreground", chosen);
+					noteActivity("app_open", `Opened ${a.name}`, "foreground");
+					ensureStream();
+					await glow({ pid: a.pid });
+				}
+			} else if (!answersHere(a)) {
+				trackApp(a, "background", chosen);
+				noteActivity("app_open", a.launched ? `Launched ${a.name} in background` : `Using ${a.name} in background`, "background");
+				ensureStream();
+			}
+			const where = focus ? "and is in front" : "in the background";
+			return `${a.name} ${was} ${where}${a.name.toLowerCase() === name.toLowerCase() ? "" : ` (you asked for "${name}"; in other calls either name works)`}.${all ? ` ${all.length ? `${all.length === 1 ? "Window" : "Windows"}: ${all.map(windowLine).join(", ")}` : "It has no window open"}.` : ""} Read a window with app_snapshot${o.images === false ? "" : ", or look at it with app_screenshot"}.`;
 		},
 
 		async app_snapshot(args) {
@@ -652,6 +930,11 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			const want = pickWindow(await windowsOf(a), args.window);
 			const r = await ask("tree", { pid: a.pid, ...(want ? { window: want.index } : {}) });
 			const all: Win[] = r.windows ?? [];
+			if (!answersHere(a)) {
+				trackApp(a, live.mode ?? "background", (r.window as Win | undefined) ?? want);
+				noteActivity("app_snapshot", `Inspecting ${a.name}`, live.mode ?? "background");
+				ensureStream();
+			}
 			if (!r.window || !r.root) return `${a.name} has no window open.${others(all)} The app's menu bar can still be used (app_menu), and app_open brings it to the front.`;
 			const shown = r.window as Win;
 			return `${a.name}, window ${windowLine(shown)}.${others(all, shown)}\nControls with [ref=...] can be used: app_press presses one, app_set_text writes into a text field.\n\n${outline(r.root)}${r.cut ? "\n[The window holds more controls than are listed here.]" : ""}`;
@@ -665,13 +948,19 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			if (it.pid !== a.pid) throw new Error(`The reference ${ref} is not a control of ${a.name}. Take an app_snapshot of ${a.name} and use a reference from it.`);
 			const r = await ask("press", { ref });
 			if (!r.done) {
+				if (args.background === true) throw new Error(`The ${called(it)} in ${a.name} has no background accessibility action and needs a foreground click. Retry without background: true to bring ${a.name} to the front.`);
 				// Nothing to press by name: click in its middle, as a person would.
+				trackApp(a, "foreground");
+				noteActivity("app_press", `Clicking ${called(it)}`, "foreground", pointerFrom("click", { x: r.x, y: r.y }));
+				ensureStream();
 				await toFront(a);
-				await landsIn(a, { x: r.x, y: r.y });
 				await glow({ pid: a.pid, x: r.x, y: r.y });
-				await ask("click", { x: r.x, y: r.y, pid: a.pid });
+				await play(a, "app_click", { x: r.x, y: r.y }, true);
 				return `Clicked the ${called(it)} in ${a.name}. Take a new app_snapshot to see what changed.`;
 			}
+			trackApp(a, "background");
+			noteActivity("app_press", `${r.selected ? "Selected" : "Pressed"} ${called(it)}`, "background", pointerFrom("press", r.frame));
+			ensureStream();
 			return `${r.selected ? "Selected" : "Pressed"} the ${called(it)} in ${a.name}.${r.unsure ? " The app has not answered yet, which often means a dialog has opened." : ""} Take a new app_snapshot to see what changed.`;
 		},
 
@@ -684,13 +973,22 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			if (it.pid !== a.pid) throw new Error(`The reference ${ref} is not a control of ${a.name}. Take an app_snapshot of ${a.name} and use a reference from it.`);
 			const r = await ask("set", { ref, text: args.text });
 			if (!r.done) {
-				// A field that cannot be written into directly: click it, select what is there, type over it.
+				if (args.background === true) throw new Error(`The ${called(it)} in ${a.name} cannot be edited in the background and needs keyboard input. Retry without background: true to bring ${a.name} to the front.`);
+				// Check the typing budget before selecting text we can't replace directly.
+				const duration = args.text ? typing(args.text, 0).duration : 0;
+				if (duration > 20_000) throw new Error("This field needs keyboard input. Use app_type in shorter calls.");
+				trackApp(a, "foreground");
+				noteActivity("app_set_text", `Writing in ${called(it)}`, "foreground", pointerFrom("type", { x: r.x, y: r.y }));
+				ensureStream();
 				await toFront(a);
-				await landsIn(a, { x: r.x, y: r.y });
-				await glow({ pid: a.pid, x: r.x, y: r.y, ms: Math.max(GLOW_MS, [...args.text].length * 10 + GLOW_MS) });
-				await ask("click", { x: r.x, y: r.y, pid: a.pid });
-				await ask("key", { key: "a", mods: modsFor(await system(), ["cmd"]), pid: a.pid });
-				await ask("type", { text: args.text, pid: a.pid });
+				await glow({ pid: a.pid, x: r.x, y: r.y, ms: GLOW_MS + duration });
+				await play(a, "app_click", { x: r.x, y: r.y }, true);
+				await play(a, "app_key", { keys: args.text ? "cmd+a" : "cmd+a delete" }, true);
+				if (args.text) await ask("type", { text: args.text, pid: a.pid }, 25_000);
+			} else {
+				trackApp(a, "background");
+				noteActivity("app_set_text", `Wrote in ${called(it)}`, "background", pointerFrom("type", r.frame));
+				ensureStream();
 			}
 			return `The ${called(it)} in ${a.name} now holds ${quote(args.text, 80)}.`;
 		},
@@ -699,41 +997,79 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			const names = String(args.path ?? "").split(">").map((s) => s.trim()).filter(Boolean);
 			// Looking into a menu changes nothing; picking from one is an action like any other.
 			const a = await find(args, false);
+			const isMac = (await system()) === "mac";
 			const same = (title: string, name: string) => title.replace(/(…|\.\.\.)$/, "").trim().toLowerCase() === name.replace(/(…|\.\.\.)$/, "").trim().toLowerCase();
 			const show = (items: any[]) => items.map((i) => `- ${i.title}${i.mark ? ` (${i.mark === "✓" ? "ticked" : i.mark})` : ""}${i.disabled ? " (not available now)" : ""}${i.submenu ? " >" : ""}${i.shortcut ? `   ${i.shortcut}` : ""}`).join("\n");
-			// On a Mac the first entry of the menu bar is the Apple menu, which belongs to the system.
-			const bar: any[] = (await ask("menu", { pid: a.pid })).items ?? [];
-			let items = (await system()) === "mac" ? bar.slice(1) : bar;
-			if (!names.length) return `The menus of ${a.name}:\n${show(items) || "(none)"}\nGive path to look into one or to pick an entry. Example: path "File > Save".`;
-			// An app in the background greys out most of its menus: they say what can be done once it is in front.
-			await toFront(a);
-			let entry: any;
-			for (let i = 0; i < names.length; i++) {
-				entry = items.find((x) => same(x.title, names[i]));
-				const where = i === 0 ? `the menu bar of ${a.name}` : `"${names.slice(0, i).join(" > ")}"`;
-				if (!entry) throw new Error(`There is no "${names[i]}" in ${where}. There is:\n${show(items) || "(nothing)"}`);
-				if (i < names.length - 1 || entry.submenu) {
-					if (!entry.submenu) throw new Error(`"${names.slice(0, i + 1).join(" > ")}" is an entry, not a menu: there is nothing below it.`);
-					items = (await ask("menu", { pid: a.pid, ref: entry.ref })).items ?? [];
+			const walkMenu = async () => {
+				// On a Mac the first entry of the menu bar is the Apple menu, which belongs to the system.
+				const bar: any[] = (await ask("menu", { pid: a.pid })).items ?? [];
+				let items = isMac ? bar.slice(1) : bar;
+				if (!names.length) return { items, entry: undefined as any, missing: undefined as { at: number; items: any[] } | undefined };
+				let entry: any;
+				for (let i = 0; i < names.length; i++) {
+					entry = items.find((x) => same(x.title, names[i]));
+					if (!entry) return { items, entry: undefined as any, missing: { at: i, items } };
+					if (i < names.length - 1 || entry.submenu) {
+						if (!entry.submenu) throw new Error(`"${names.slice(0, i + 1).join(" > ")}" is an entry, not a menu: there is nothing below it.`);
+						items = (await ask("menu", { pid: a.pid, ref: entry.ref })).items ?? [];
+					}
 				}
+				return { items, entry, missing: undefined as { at: number; items: any[] } | undefined };
+			};
+			let got = await walkMenu();
+			if (!names.length) return `The menus of ${a.name}:\n${show(got.items) || "(none)"}\nGive path to look into one or to pick an entry. Example: path "File > Save".`;
+			let broughtForward = false;
+			// Background menus work for most Mac apps without focus; only bring forward if a submenu was empty or the item was greyed out while unfocused.
+			const needsFocus = Boolean(got.missing || (got.entry && !got.entry.submenu && got.entry.disabled));
+			if (needsFocus && !a.front && args.background !== true) {
+				await toFront(a);
+				broughtForward = true;
+				got = await walkMenu();
 			}
-			if (entry.submenu) return `"${names.join(" > ")}" in ${a.name} holds:\n${show(items) || "(nothing)"}`;
-			if (entry.disabled) throw new Error(`"${names.join(" > ")}" is not available right now (it is greyed out). Something has to be selected or open first.`);
+			if (got.missing) {
+				const where = got.missing.at === 0 ? `the menu bar of ${a.name}` : `"${names.slice(0, got.missing.at).join(" > ")}"`;
+				throw new Error(`There is no "${names[got.missing.at]}" in ${where}. There is:\n${show(got.missing.items) || "(nothing)"}`);
+			}
+			if (got.entry.submenu) return `"${names.join(" > ")}" in ${a.name} holds:\n${show(got.items) || "(nothing)"}`;
+			if (got.entry.disabled) {
+				if (args.background === true && !a.front) throw new Error(`"${names.join(" > ")}" in ${a.name} is greyed out while in the background. Retry without background: true to bring ${a.name} to the front.`);
+				throw new Error(`"${names.join(" > ")}" is not available right now (it is greyed out). Something has to be selected or open first.`);
+			}
 			await find(args, true);
-			await glow({ pid: a.pid });
-			const r = await ask("press", { ref: entry.ref });
+			const mode: ComputerMode = broughtForward ? "foreground" : "background";
+			trackApp(a, mode);
+			noteActivity("app_menu", `${names.join(" › ")}`, mode);
+			if (broughtForward) await glow({ pid: a.pid });
+			const r = await ask("press", { ref: got.entry.ref });
+			// Menu actions often create or reveal a window (e.g. File > New Note, Window > Notes).
+			const afterWins = await windowsOf(a).catch(() => undefined);
+			if (afterWins?.length) trackWindow(afterWins.find((x) => x.main && !x.minimized) ?? afterWins.find((x) => !x.minimized) ?? afterWins[0]);
+			ensureStream();
 			return `Picked "${names.join(" > ")}" in ${a.name}.${r.unsure ? " The app has not answered yet, which often means a dialog has opened." : ""}`;
 		},
 
 		async app_screenshot(args) {
-			const size = { edge: Math.max(320, Math.min(4000, Number(o.imageSize) || 1280)), area: 1_150_000, dir: io.scratch };
+			// Crop a fresh capture before resizing. Coordinates refer to the previous picture,
+			// which itself can be a crop, so compose fractions of the original capture.
+			const prev = args.crop !== undefined ? picture : undefined;
+			picture = undefined;
+			let crop: Region | undefined;
+			if (args.crop !== undefined) {
+				if (!prev) throw new Error("Take an app_screenshot before asking for a crop.");
+				const x = integer(args.crop?.x, "crop.x", 0, prev.width - 1), y = integer(args.crop?.y, "crop.y", 0, prev.height - 1);
+				const w = integer(args.crop?.width, "crop.width", 1, prev.width - x), h = integer(args.crop?.height, "crop.height", 1, prev.height - y);
+				crop = portion(prev, x, y, w, h);
+			}
+			const size = { ...imageLimits, dir: io.scratch, crop };
+			const changed = new Error("The crop needs the same window or display at the same size. Take another full picture first.");
 			let r: any;
 			let what: string;
-			let of: { pid?: number; app?: string; ref?: string; dx?: number; dy?: number } = {};
+			let of: Pick<Shot, "pid" | "app" | "ref" | "display" | "windowW" | "windowH">;
 			if (typeof args.app === "string" && args.app.trim()) {
 				const a = await find(args, false);
 				const all = await windowsOf(a);
-				const w = pickWindow(all, args.window) ?? all.find((x) => x.main && !x.minimized) ?? all.find((x) => !x.minimized) ?? all[0];
+				const w = pickWindow(all, args.window) ?? (prev ? all.find((x) => x.ref === prev.ref) : all.find((x) => x.main && !x.minimized) ?? all.find((x) => !x.minimized) ?? all[0]);
+				if (prev && (prev.pid !== a.pid || !w || prev.ref !== w.ref)) throw changed;
 				if (!w) throw new Error(`${a.name} has no window open, so there is nothing to take a picture of. app_open brings it to the front.`);
 				const shoot = () => ask("shot", { ...size, pid: a.pid, ref: w.ref });
 				try {
@@ -746,98 +1082,260 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 					r = await shoot();
 				}
 				what = `${a.name}, window ${windowLine(w)}${r.more ? ", and what is open over it" : ""}`;
-				of = { pid: a.pid, app: a.name, ref: w.ref, dx: r.x - (r.wx ?? r.x), dy: r.y - (r.wy ?? r.y) };
+				of = { pid: a.pid, app: a.name, ref: w.ref, windowW: w.w, windowH: w.h };
+				if (!answersHere(a)) {
+					trackApp(a, live.mode ?? "background", w);
+					noteActivity("app_screenshot", `Viewing ${a.name}`, live.mode ?? "background");
+				}
 			} else {
-				r = await ask("shot", { ...size, ...(args.screen !== undefined ? { display: Number(args.screen) } : {}) });
+				const display = args.screen === undefined ? prev?.display ?? 1 : Number(args.screen);
+				if (prev && (prev.pid !== undefined || prev.display !== display)) throw changed;
+				r = await ask("shot", { ...size, display });
+				of = { display };
 				what = `${WHOLE_SCREEN}${r.displays > 1 ? ` ${r.display} of ${r.displays}` : ""}`;
 			}
+			const base = { x: r.x - (r.wx ?? r.x), y: r.y - (r.wy ?? r.y), w: r.w, h: r.h };
 			let bytes: Buffer;
 			try {
+				if (prev && (!r.crop || prev.base.x !== base.x || prev.base.y !== base.y || prev.base.w !== base.w || prev.base.h !== base.h)) throw changed;
 				bytes = fs.readFileSync(r.file);
 			} finally {
 				fs.rmSync(r.file, { force: true });
 			}
-			picture = { width: r.width, height: r.height, x: r.x, y: r.y, w: r.w, h: r.h, dx: 0, dy: 0, ...of };
-			const text = `Picture of ${what}: ${r.width} by ${r.height} pixels. For app_click, app_drag and app_scroll, x and y are pixels in this picture, counted from the top left corner (x from 0 to ${r.width - 1}, y from 0 to ${r.height - 1}).`;
+			// Seed the live preview immediately with full-window screenshots so the thumbnail appears without waiting for the first stream tick.
+			if (of.pid !== undefined && !crop) {
+				writeLiveFrame(bytes, r.width, r.height);
+				ensureStream();
+			}
+			const region: Region = r.crop ?? { x: 0, y: 0, w: 1, h: 1 };
+			const ox = region.x * base.w, oy = region.y * base.h;
+			picture = { ...of, base, region, width: r.width, height: r.height, x: r.x + ox, y: r.y + oy, w: base.w * region.w, h: base.h * region.h, dx: base.x + ox, dy: base.y + oy };
+			const x = Math.floor((r.cursorX - picture.x) * r.width / picture.w);
+			const y = Math.floor((r.cursorY - picture.y) * r.height / picture.h);
+			const cursor = x >= 0 && x < r.width && y >= 0 && y < r.height ? ` Pointer at ${x}, ${y}.` : "";
+			const text = `Picture of ${what}${crop ? " (crop)" : ""}: ${r.width} by ${r.height} pixels. Pointer coordinates start at the top left (x from 0 to ${r.width - 1}, y from 0 to ${r.height - 1}).${cursor}`;
 			return [{ type: "text", text }, { type: "image", data: bytes.toString("base64"), mimeType: bytes[0] === 0x89 ? "image/png" : "image/jpeg" }];
+		},
+
+		async app_move(args) {
+			const a = await find(args, true);
+			await play(a, "app_move", args);
+			return `Moved the pointer to ${args.x}, ${args.y} in ${a.name} without clicking.`;
 		},
 
 		async app_click(args) {
 			const a = await find(args, true);
-			const at = await place(a, args.x, args.y);
-			await toFront(a, picture?.ref);
-			const there = await landsIn(a, at);
-			const count = Math.max(1, Math.min(3, Math.round(Number(args.count) || 1)));
-			const right = args.button === "right";
-			await glow({ pid: a.pid, ...at });
-			await ask("click", { ...at, count, button: right ? "right" : "left", pid: a.pid });
-			return `${right ? "Right-clicked" : count === 2 ? "Double-clicked" : count === 3 ? "Triple-clicked" : "Clicked"}${there.role ? ` the ${called(there)}` : ""} at ${Math.round(Number(args.x))}, ${Math.round(Number(args.y))} in ${a.name}. Take a new app_screenshot to see what changed.`;
+			const button = buttonOf(args.button);
+			const count = args.count ?? 1;
+			const simple = button === "left" && count === 1 && !args.modifiers?.length && !args.holdMs;
+			if (simple && (await can("ax_hit")) && picture?.pid === a.pid && picture.ref) {
+				const pt = place(a, args.x, args.y);
+				const f = await ask("frame", { ref: picture.ref }).catch(() => { throw new Error("The window in the last picture is gone. Take a new app_screenshot."); });
+				if ((picture.windowW !== undefined && Math.abs(f.w - picture.windowW) > 1) || (picture.windowH !== undefined && Math.abs(f.h - picture.windowH) > 1)) throw new Error("The window changed size. Take a new app_screenshot.");
+				live.windowRef = picture.ref;
+				live.windowFrame = { x: f.x, y: f.y, w: f.w, h: f.h };
+				const shown: Picture = { ...picture, x: f.x + picture.dx, y: f.y + picture.dy };
+				const at = toScreen(shown, pt.x, pt.y);
+				const hit = await ask("ax_hit", { pid: a.pid, ref: picture.ref, x: at.x, y: at.y });
+				if (hit.done) {
+					trackApp(a, "background");
+					noteActivity("app_click", `Clicked ${called(hit)}`, "background", pointerFrom("click", hit.frame ?? at));
+					ensureStream();
+					return `Clicked the ${called(hit)} at ${args.x}, ${args.y} in ${a.name} (background). Take a new app_screenshot to see what changed.`;
+				}
+			}
+			if (args.background === true) throw new Error(`Could not click at ${args.x}, ${args.y} in ${a.name} in the background (no accessible control there, or gesture needs the screen). Retry without background: true to bring ${a.name} to the front.`);
+			const there = await play(a, "app_click", args);
+			const verb = button !== "left" ? `${button[0].toUpperCase()}${button.slice(1)}-clicked` : args.count === 2 ? "Double-clicked" : args.count === 3 ? "Triple-clicked" : "Clicked";
+			return `${verb}${there.role ? ` the ${called(there)}` : ""} at ${args.x}, ${args.y} in ${a.name}. Take a new app_screenshot to see what changed.`;
 		},
 
 		async app_drag(args) {
 			const a = await find(args, true);
-			const from = await place(a, args.x, args.y);
-			const to = await place(a, args.to_x, args.to_y, "to_x and to_y");
-			await toFront(a, picture?.ref);
-			await landsIn(a, from);
-			await landsIn(a, to);
-			await glow({ pid: a.pid, ...from });
-			await ask("drag", { ...from, x2: to.x, y2: to.y, pid: a.pid });
-			return `Dragged from ${Math.round(Number(args.x))}, ${Math.round(Number(args.y))} to ${Math.round(Number(args.to_x))}, ${Math.round(Number(args.to_y))} in ${a.name}. Take a new app_screenshot to see what changed.`;
+			await play(a, "app_drag", args);
+			return `Dragged from ${args.x}, ${args.y} to ${args.to_x}, ${args.to_y} in ${a.name}. Take a new app_screenshot to see what changed.`;
 		},
 
 		async app_scroll(args) {
 			const a = await find(args, true);
-			const at = await place(a, args.x, args.y);
-			const lines = Math.max(1, Math.min(100, Math.round(Number(args.amount) || 5)));
-			const turn: Record<string, { dx: number; dy: number }> = { up: { dx: 0, dy: lines }, down: { dx: 0, dy: -lines }, left: { dx: lines, dy: 0 }, right: { dx: -lines, dy: 0 } };
-			const d = turn[String(args.direction)];
-			if (!d) throw new Error("direction is up, down, left or right.");
-			await toFront(a, picture?.ref);
-			await landsIn(a, at);
-			await glow({ pid: a.pid, ...at });
-			await ask("scroll", { ...at, ...d, pid: a.pid });
-			return `Scrolled ${args.direction} by ${lines} lines in ${a.name}. Take a new app_screenshot to see where you are.`;
+			await play(a, "app_scroll", args);
+			const amount = args.amount ?? (args.unit === "tick" ? 1 : 5);
+			return `Scrolled ${args.direction} by ${amount} ${args.unit ?? "line"}${amount === 1 ? "" : "s"} in ${a.name}. Take a new app_screenshot to see where you are.`;
 		},
 
 		async app_type(args) {
 			const a = await find(args, true);
 			if (typeof args.text !== "string" || !args.text) throw new Error("Say what to type: text is the text.");
+			const { delayMs, count, duration } = typing(args.text, args.delayMs);
+			if (args.delayMs === undefined && (await can("insert"))) {
+				const r = await ask("insert", { pid: a.pid, text: args.text });
+				if (r.done) {
+					trackApp(a, "background");
+					noteActivity("app_type", `Writing ${quote(args.text, 40)}`, "background", pointerFrom("type", r.frame));
+					ensureStream();
+					return `Typed ${count} character${count === 1 ? "" : "s"} into ${a.name} (background).`;
+				}
+			}
+			if (args.background === true) throw new Error(`Could not type into ${a.name} in the background (no focused editable control accepted AXSelectedText). Focus a field or retry without background: true to bring ${a.name} to the front.`);
+			if (duration > 20_000) throw new Error("That would take over 20 seconds. Split the text into shorter calls or use app_set_text.");
+			trackApp(a, "foreground");
+			noteActivity("app_type", `Typing ${quote(args.text, 40)}`, "foreground");
+			ensureStream();
 			await toFront(a);
-			await glow({ pid: a.pid, ms: Math.max(GLOW_MS, [...args.text].length * 10 + GLOW_MS) });
-			// The keys are sent to this app and to no other, whatever comes to the front meanwhile.
-			await ask("type", { text: args.text, pid: a.pid }, 25_000);
-			return `Typed ${[...args.text].length} characters into ${a.name}.`;
+			await glow({ pid: a.pid, ms: GLOW_MS + duration });
+			await ask("type", { text: args.text, pid: a.pid, delayMs }, 25_000);
+			return `Typed ${count} character${count === 1 ? "" : "s"} into ${a.name}.`;
 		},
 
 		async app_key(args) {
-			const parsed = parseKeys(args.keys);
-			const on = await system();
-			const keys = parsed.map((k) => ({ ...k, mods: modsFor(on, k.mods) }));
 			const a = await find(args, true);
-			await toFront(a);
-			await glow({ pid: a.pid });
-			for (const k of keys) await ask("key", { ...k, pid: a.pid });
-			return `Pressed ${keys.map((k) => [...k.mods, k.key].join("+")).join(", then ")} in ${a.name}.`;
+			await play(a, "app_key", args);
+			return `Pressed ${args.keys} in ${a.name}.`;
+		},
+
+		async app_input(args) {
+			const a = await find(args, true);
+			const frames: McpContent[] = [];
+			await play(a, "app_input", args, false, frames);
+			const text = `Sent ${args.steps.length} input steps to ${a.name}. Check the result with app_screenshot before the next edit.`;
+			return frames.length ? [{ type: "text", text }, ...frames] : text;
+		},
+	};
+
+	const view: ComputerView = {
+		state() {
+			// Polling /state shows a UI is actively watching; kick off SCStream here too so /frame isn't deadlocked behind hasFrame.
+			live.lastFramePollAt = now();
+			ensureStream();
+			const hasFrame = syncLiveFile();
+			return {
+				active: isLiveActive(),
+				...(live.app ? { app: live.app } : {}),
+				...(live.windowTitle ? { window: live.windowTitle } : {}),
+				...(live.mode ? { mode: live.mode } : {}),
+				hasFrame,
+				seq: live.seq,
+				...(live.width && live.height ? { width: live.width, height: live.height } : {}),
+				...(live.activity ? { activity: live.activity } : {}),
+			};
+		},
+		async frame() {
+			live.lastFramePollAt = now();
+			ensureStream();
+			if (!syncLiveFile()) return undefined;
+			try {
+				const bytes = fs.readFileSync(liveFile);
+				return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 ? bytes : undefined;
+			} catch {
+				return undefined;
+			}
+		},
+		async focus() {
+			if (!live.pid || closed) return false;
+			try {
+				const r = await ask("activate", { pid: live.pid, ...(live.windowRef ? { ref: live.windowRef } : {}) }, 10_000, true);
+				return r?.front === true;
+			} catch {
+				return false;
+			}
 		},
 	};
 
 	return {
-		call(name, args) {
+		call(name, args, signal) {
 			const run = async () => {
+				signal?.throwIfAborted();
 				const fn = tools[name];
-				if (!fn || !toolsOffered(o, "darwin").some((t) => t.name === name)) throw new Error(`The tool ${name} is not available.`);
+				if (!fn || !enabled.has(name)) throw new Error(`The tool ${name} is not available.`);
+				if (o.block?.includes("app_key") && args?.modifiers?.length) throw new Error("Keyboard modifiers aren't available because app_key is disabled.");
+				// Only the running call may interrupt the helper. Cancelling a queued call must
+				// neither stop the gesture ahead of it nor run later when the queue drains.
+				active = signal;
+				signal?.addEventListener("abort", stop, { once: true });
+				const tracks = name !== "apps" && (name !== "app_screenshot" || Boolean(args?.app));
+				if (tracks) live.inFlight += 1;
 				try {
 					return await fn(args ?? {});
 				} catch (e) {
 					throw await explain(e);
+				} finally {
+					if (tracks) {
+						live.inFlight = Math.max(0, live.inFlight - 1);
+						if (live.app) live.activeUntil = Math.max(live.activeUntil, now() + LIVE_GRACE_MS);
+					}
+					signal?.removeEventListener("abort", stop);
+					active = undefined;
 				}
 			};
-			const next = queue.then(run, run);
-			queue = next.catch(() => {});
+			const next = queue.then(run);
+			// The queue needs completion, not a copy of the last screenshot for the life of the session.
+			queue = next.then(() => {}, () => {});
 			return next;
 		},
-		close: stop,
+		view,
+		close() {
+			closed = true;
+			clearInterval(streamReaper);
+			stopStream();
+			stop();
+		},
+	};
+}
+
+/** Loopback HTTP door for the daemon alone (mirrors startViewDoor in mcp/browser.ts). */
+export async function startComputerDoor(view: ComputerView, file: string): Promise<{ port: number; token: string; close(): void }> {
+	const token = crypto.randomBytes(32).toString("hex");
+	const allowed = (said: string | undefined) => {
+		const [a, b] = [Buffer.from(said ?? ""), Buffer.from(`Bearer ${token}`)];
+		return a.length === b.length && crypto.timingSafeEqual(a, b);
+	};
+	const server = http.createServer(async (req, res) => {
+		const json = (value: unknown, status = 200) => res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(value));
+		if (!allowed(req.headers.authorization) || req.headers.origin !== undefined) return json({ error: "not for you" }, 401);
+		try {
+			const at = `${req.method} ${(req.url ?? "").split("?")[0]}`;
+			if (at === "GET /state") return json(view.state());
+			if (at === "GET /frame") {
+				const picture = await view.frame();
+				return picture ? res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" }).end(picture) : res.writeHead(204).end();
+			}
+			if (at === "POST /focus") return json({ ok: await view.focus() });
+			json({ error: "not found" }, 404);
+		} catch (e) {
+			json({ error: e instanceof Error ? e.message : String(e) }, 400);
+		}
+	});
+	const port = await new Promise<number>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			const addr = server.address();
+			resolve(typeof addr === "object" && addr ? addr.port : 0);
+		});
+	});
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(tmp, JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
+		fs.renameSync(tmp, file);
+	} catch (e) {
+		server.close();
+		server.closeAllConnections();
+		fs.rmSync(tmp, { force: true });
+		throw e;
+	}
+	return {
+		port,
+		token,
+		close() {
+			server.close();
+			server.closeAllConnections();
+			try {
+				const cur = JSON.parse(fs.readFileSync(file, "utf8"));
+				if (cur?.port === port && cur?.token === token) fs.rmSync(file, { force: true });
+			} catch {
+				// already gone or replaced
+			}
+		},
 	};
 }
 
@@ -969,8 +1467,11 @@ if (import.meta.main) {
 		});
 		// Built while the conversation is still about something else, so that the first call does not wait for it.
 		if (!o.helper) program().catch(() => {});
+		let door: { close(): void } | undefined;
+		if (o.viewFile) startComputerDoor(server.view, o.viewFile).then((d) => { door = d; }).catch(() => {});
 		// However this process ends, the helper ends with it and no picture is left behind.
 		process.on("exit", () => {
+			door?.close();
 			server.close();
 			fs.rmSync(scratch, { recursive: true, force: true });
 		});
@@ -978,7 +1479,7 @@ if (import.meta.main) {
 		process.on("SIGINT", () => process.exit(0));
 		serve(
 			{ name: "pine-computer", version: "1.0.0" },
-			toolsOffered(o).map((t): McpTool => ({ ...t, handler: (args) => server.call(t.name, args) })),
+			toolsOffered(o).map((t): McpTool => ({ ...t, handler: (args, signal) => server.call(t.name, args, signal) })),
 		);
 	}
 }

@@ -1,4 +1,4 @@
-import { GripVerticalIcon, ListFilterIcon } from "lucide-react";
+import { GripVerticalIcon, ListFilterIcon, MinusIcon } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -41,7 +41,7 @@ function splitChecked<T extends string>(options: Option<T>[], active: readonly T
 	return { checked, unchecked };
 }
 
-type ViewMenuProps<G extends string, S extends string, F extends string, L extends string = string> = {
+export type ViewMenuItemsProps<G extends string, S extends string, F extends string, L extends string = string> = {
 	/** The grouping levels offered as checkboxes (excluding "none"), the default first. */
 	groups: Option<G>[];
 	/** Active group-by level(s), in nesting order. Empty means ungrouped ("None"). */
@@ -64,90 +64,157 @@ type ViewMenuProps<G extends string, S extends string, F extends string, L exten
 	/** How many rows each filter keeps, asked when its submenu opens. */
 	count: () => Partial<Record<F, number>>;
 	onToggle: (value: F) => void;
-	/** Sidebar presentation preference (e.g. flush vs tree rail), synced with Settings and independent of `atDefault` / `onReset`. */
+	/** Sidebar presentation preference (e.g. flush vs tree rail), synced with Settings. */
 	layout?: { options: Option<L>[]; value: L; onChange: (value: L) => void };
-	/** Sidebar hover preview preference, synced with Settings and independent of `atDefault` / `onReset`. */
-	hoverPreviews?: { checked: boolean; onChange: (checked: boolean) => void };
-	/** Whether nothing was changed: the button is lit otherwise, and Reset to defaults has something to do. */
+	/** Master toggle in global ViewMenu ("Only show in zones"): supports tri-state (`true` / `false` / `"mixed"`) and stays open on click. */
+	onlyHere?: { label: string; checked: boolean | "mixed"; onChange: (checked: boolean) => void };
+	/** Global ViewMenu toggle ("Show Archive"): shows or hides the populated Archive zone at rest while keeping its drag-reveal drop target active. */
+	showArchive?: { checked: boolean; onChange: (checked: boolean) => void };
+	/** Global ViewMenu toggle ("Show Ephemeral"): shows or hides ephemeral `_t...` sessions in the sidebar list. */
+	showEphemeral?: { checked: boolean; onChange: (checked: boolean) => void };
+	/** Per-zone mode: checked uses global sidebar settings and disables the options above; unchecked enables per-zone overrides. */
+	globalDefaults?: { checked: boolean; onChange: (checked: boolean) => void };
+	/** Whether nothing was changed: Reset to defaults has something to do when false. */
+	atDefault?: boolean;
+	onReset?: () => void;
+};
+
+type ViewMenuProps<G extends string, S extends string, F extends string, L extends string = string> = ViewMenuItemsProps<G, S, F, L> & {
 	atDefault: boolean;
 	onReset: () => void;
 	disabled?: boolean;
 };
 
+const labelOf = <T extends string>(options: Option<T>[], value: T) => options.find((o) => o.value === value)?.label ?? value;
+
 /**
- * How the side bar's list is shown, in one menu as the apps beside pine have it: Group by, Sort by, Show and (where
- * offered) Layout, each a line that says what it is at and opens its choices, then Reset to defaults. Its button in
- * the toolbar is lit while anything in the view is not at its default, and counts the filters that are on.
+ * Shared menu body for both the sidebar toolbar `ViewMenu` and per-zone `⋯` menus: Group by, Sort by, Show, Layout,
+ * optional global toggles (`Only show in zones`, `Show Archive`, `Show Ephemeral`),
+ * then either `Global defaults` (when `globalDefaults` is provided) or `Reset to defaults`.
  */
-export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, layout, hoverPreviews, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F, L>) {
-	const labelOf = <T extends string>(options: Option<T>[], value: T) => options.find((o) => o.value === value)?.label ?? value;
+export function ViewMenuItems<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, layout, onlyHere, showArchive, showEphemeral, globalDefaults, atDefault = true, onReset }: ViewMenuItemsProps<G, S, F, L>) {
 	const { checked: checkedGroups, unchecked: uncheckedGroups } = splitChecked(groups, group);
 	const groupValue = checkedGroups.length ? checkedGroups.map((o) => o.label).join(" › ") : "None";
 	const splitSort = sort ? splitChecked(sort.options, sort.by) : undefined;
 	const sortValue = splitSort ? (splitSort.checked.length ? splitSort.checked.map((o) => o.label).join(" › ") : "None") : "";
 	const shown = active.length ? active.map((f) => labelOf(filters, f)).join(", ") : "All";
+	const locked = Boolean(globalDefaults?.checked);
+	return (
+		<>
+			<DropdownMenuGroup>
+				<DropdownMenuSub>
+					<Line data-view="group" label="Group by" value={groupValue} disabled={locked} />
+					<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
+						<OrderedCheckItems kind="group" checked={checkedGroups} unchecked={uncheckedGroups} onToggle={onToggleGroup} onReorder={onReorderGroup} />
+					</DropdownMenuSubContent>
+				</DropdownMenuSub>
+				{sort && splitSort ? (
+					<DropdownMenuSub>
+						<Line data-view="sort" label="Sort by" value={sortValue} disabled={locked} />
+						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
+							<OrderedCheckItems kind="sort" checked={splitSort.checked} unchecked={splitSort.unchecked} onToggle={sort.onToggleBy} onReorder={sort.onReorderBy} />
+							<DropdownMenuSeparator />
+							<DropdownMenuRadioGroup value={sort.up ? "up" : "down"} onValueChange={(v) => sort.onUp(v === "up")}>
+								<DropdownMenuRadioItem value="down" data-sort-way="down">Descending</DropdownMenuRadioItem>
+								<DropdownMenuRadioItem value="up" data-sort-way="up">Ascending</DropdownMenuRadioItem>
+							</DropdownMenuRadioGroup>
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+				) : null}
+				<DropdownMenuSub>
+					<Line data-view="show" label="Show" value={shown} disabled={locked} />
+					<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
+						<Counted filters={filters} active={active} count={count} onToggle={onToggle} />
+					</DropdownMenuSubContent>
+				</DropdownMenuSub>
+				{layout ? (
+					<DropdownMenuSub>
+						<Line data-view="layout" label="Layout" value={labelOf(layout.options, layout.value)} disabled={locked} />
+						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-40">
+							<DropdownMenuRadioGroup value={layout.value} onValueChange={(v) => layout.onChange(v as L)}>
+								{layout.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sidebar-layout={o.value}>{o.label}</DropdownMenuRadioItem>)}
+							</DropdownMenuRadioGroup>
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+				) : null}
+				{onlyHere ? (
+					<DropdownMenuCheckboxItem
+						closeOnClick={false}
+						checked={onlyHere.checked === true}
+						aria-checked={onlyHere.checked === "mixed" ? "mixed" : onlyHere.checked}
+						data-indeterminate={onlyHere.checked === "mixed" ? "" : undefined}
+						onCheckedChange={(checked) => onlyHere.onChange(Boolean(checked))}
+						disabled={locked}
+						data-view-toggle="only-here"
+					>
+						{onlyHere.checked === "mixed" ? (
+							<span className="pointer-events-none absolute right-2 flex items-center justify-center" data-slot="dropdown-menu-checkbox-item-indicator">
+								<MinusIcon />
+							</span>
+						) : null}
+						{onlyHere.label}
+					</DropdownMenuCheckboxItem>
+				) : null}
+				{showArchive ? (
+					<DropdownMenuCheckboxItem
+						closeOnClick={false}
+						checked={showArchive.checked}
+						onCheckedChange={(checked) => showArchive.onChange(Boolean(checked))}
+						data-view-toggle="show-archive"
+					>
+						Show Archive
+					</DropdownMenuCheckboxItem>
+				) : null}
+				{showEphemeral ? (
+					<DropdownMenuCheckboxItem
+						closeOnClick={false}
+						checked={showEphemeral.checked}
+						onCheckedChange={(checked) => showEphemeral.onChange(Boolean(checked))}
+						data-view-toggle="show-ephemeral"
+					>
+						Show Ephemeral
+					</DropdownMenuCheckboxItem>
+				) : null}
+			</DropdownMenuGroup>
+			<DropdownMenuSeparator />
+			<DropdownMenuGroup>
+				{globalDefaults ? (
+					<DropdownMenuCheckboxItem
+						closeOnClick={false}
+						checked={globalDefaults.checked}
+						onCheckedChange={(checked) => globalDefaults.onChange(Boolean(checked))}
+						data-view-toggle="global-defaults"
+					>
+						Global defaults
+					</DropdownMenuCheckboxItem>
+				) : (
+					<DropdownMenuItem data-view-action="reset" disabled={atDefault} onClick={onReset}>Reset to defaults</DropdownMenuItem>
+				)}
+			</DropdownMenuGroup>
+		</>
+	);
+}
+
+/**
+ * How the side bar's list is shown, in one menu: Group by, Sort by, Show and (where offered) Layout, each a line that
+ * says what it is at and opens its choices, then Reset to defaults. Its button is lit while anything in the view is
+ * not at its default.
+ */
+export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ disabled = false, ...props }: ViewMenuProps<G, S, F, L>) {
+	const { checked: checkedGroups } = splitChecked(props.groups, props.group);
 	const groupSummary = checkedGroups.length ? `Grouped by ${checkedGroups.map((o) => o.label.toLowerCase()).join(" then ")}` : "Not grouped";
-	const label = `${groupSummary}${active.length ? `, ${active.length === 1 ? "1 filter" : `${active.length} filters`} on` : ""}. Group, sort and filter`;
+	const label = `${groupSummary}${props.active.length ? `, ${props.active.length === 1 ? "1 filter" : `${props.active.length} filters`} on` : ""}. Group, sort and filter`;
 	return (
 		<DropdownMenu>
 			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="view-menu" data-group-by={checkedGroups.length ? checkedGroups.map((o) => o.value).join(",") : "none"} isActive={!atDefault} disabled={disabled} className="w-auto min-w-8 flex-none" aria-label={label} />} />}>
+				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="view-menu" data-group-by={checkedGroups.length ? checkedGroups.map((o) => o.value).join(",") : "none"} isActive={!props.atDefault} disabled={disabled} className="w-auto min-w-8 flex-none" aria-label={label} />} />}>
 					<ListFilterIcon />
-					{active.length ? <span className="tabular-nums">{active.length}</span> : null}
+					{props.active.length ? <span className="tabular-nums">{props.active.length}</span> : null}
 				</TooltipTrigger>
 				<TooltipContent side="bottom">Group, sort and filter</TooltipContent>
 			</HoverTooltip>
 			<DropdownMenuContent align="end" className="w-fit min-w-56">
-				<DropdownMenuGroup>
-					<DropdownMenuSub>
-						<Line data-view="group" label="Group by" value={groupValue} />
-						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
-							<OrderedCheckItems kind="group" checked={checkedGroups} unchecked={uncheckedGroups} onToggle={onToggleGroup} onReorder={onReorderGroup} />
-						</DropdownMenuSubContent>
-					</DropdownMenuSub>
-					{sort && splitSort ? (
-						<DropdownMenuSub>
-							<Line data-view="sort" label="Sort by" value={sortValue} />
-							<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
-								<OrderedCheckItems kind="sort" checked={splitSort.checked} unchecked={splitSort.unchecked} onToggle={sort.onToggleBy} onReorder={sort.onReorderBy} />
-								<DropdownMenuSeparator />
-								<DropdownMenuRadioGroup value={sort.up ? "up" : "down"} onValueChange={(v) => sort.onUp(v === "up")}>
-									<DropdownMenuRadioItem value="down" data-sort-way="down">Descending</DropdownMenuRadioItem>
-									<DropdownMenuRadioItem value="up" data-sort-way="up">Ascending</DropdownMenuRadioItem>
-								</DropdownMenuRadioGroup>
-							</DropdownMenuSubContent>
-						</DropdownMenuSub>
-					) : null}
-					<DropdownMenuSub>
-						<Line data-view="show" label="Show" value={shown} />
-						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
-							<Counted filters={filters} active={active} count={count} onToggle={onToggle} />
-						</DropdownMenuSubContent>
-					</DropdownMenuSub>
-					{layout ? (
-						<DropdownMenuSub>
-							<Line data-view="layout" label="Layout" value={labelOf(layout.options, layout.value)} />
-							<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-40">
-								<DropdownMenuRadioGroup value={layout.value} onValueChange={(v) => layout.onChange(v as L)}>
-									{layout.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sidebar-layout={o.value}>{o.label}</DropdownMenuRadioItem>)}
-								</DropdownMenuRadioGroup>
-							</DropdownMenuSubContent>
-						</DropdownMenuSub>
-					) : null}
-					{hoverPreviews ? (
-						<DropdownMenuCheckboxItem
-							checked={hoverPreviews.checked}
-							onCheckedChange={(checked) => hoverPreviews.onChange(Boolean(checked))}
-							data-view-toggle="hover-previews"
-						>
-							Hover previews
-						</DropdownMenuCheckboxItem>
-					) : null}
-				</DropdownMenuGroup>
-				<DropdownMenuSeparator />
-				<DropdownMenuGroup>
-					<DropdownMenuItem data-view-action="reset" disabled={atDefault} onClick={onReset}>Reset to defaults</DropdownMenuItem>
-				</DropdownMenuGroup>
+				<ViewMenuItems {...props} />
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
@@ -196,7 +263,6 @@ function OrderedCheckItems<T extends string>({
 			| {
 					order: T[];
 					fromIndex: number;
-					rects: DOMRect[];
 					step: number;
 					minDy: number;
 					maxDy: number;
@@ -245,7 +311,6 @@ function OrderedCheckItems<T extends string>({
 				snapshot = {
 					order,
 					fromIndex,
-					rects: measured,
 					step,
 					minDy: measured[0].top - measured[fromIndex].top,
 					maxDy: measured[measured.length - 1].bottom - measured[fromIndex].bottom,
@@ -260,14 +325,9 @@ function OrderedCheckItems<T extends string>({
 			if (!snapshot) return;
 			ev.preventDefault();
 			const dy = Math.max(snapshot.minDy, Math.min(snapshot.maxDy, ev.clientY - startY));
-			const fromRect = snapshot.rects[snapshot.fromIndex];
-			const center = (fromRect.top + fromRect.bottom) / 2 + dy;
-			let toIndex = 0;
-			for (let i = 0; i < snapshot.rects.length; i++) {
-				if (i === snapshot.fromIndex) continue;
-				const mid = (snapshot.rects[i].top + snapshot.rects[i].bottom) / 2;
-				if (center > mid) toIndex++;
-			}
+			// Cross halfway to the next slot in either direction, including the two clamped ends.
+			const steps = Math.sign(dy) * Math.round(Math.abs(dy) / snapshot.step);
+			const toIndex = Math.max(0, Math.min(snapshot.order.length - 1, snapshot.fromIndex + steps));
 			currentTo = toIndex;
 			setDrag({ value, fromIndex: snapshot.fromIndex, toIndex, dy, step: snapshot.step });
 		};
@@ -343,11 +403,12 @@ function OrderedCheckItems<T extends string>({
 				data-dragging={isDragging ? "" : undefined}
 				style={drag && isChecked ? { transform: `translate3d(0, ${shiftY}px, 0)` } : undefined}
 				className={cn(
+					"gap-2 px-2.5 py-1.5",
 					draggable && "cursor-grab touch-none",
 					(isHolding || isDragging) && "cursor-grabbing",
-					isDragging && "z-10 bg-accent text-accent-foreground shadow-sm ring-1 ring-border",
+					isDragging && "z-10 bg-popover shadow-sm ring-1 ring-border focus:bg-popover",
 					drag && !isDragging && "pointer-events-none",
-					drag && isChecked && !isDragging && "transition-transform duration-150 ease-out",
+					drag && isChecked && !isDragging && "motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out",
 				)}
 				onPointerDown={draggable ? (e) => startPointer(o.value, e) : undefined}
 				onDragStart={draggable ? (e) => e.preventDefault() : undefined}
@@ -403,9 +464,9 @@ function OrderedCheckItems<T extends string>({
 }
 
 /** A line of the menu: what it sets, what that is at, and the way to its choices. */
-function Line({ label, value, ...props }: { label: string; value: string; "data-view": string }) {
+function Line({ label, value, disabled, ...props }: { label: string; value: string; disabled?: boolean; "data-view": string }) {
 	return (
-		<DropdownMenuSubTrigger {...props}>
+		<DropdownMenuSubTrigger disabled={disabled} {...props}>
 			<span className="flex-1">{label}</span>
 			<span className="max-w-32 truncate text-muted-foreground">{value}</span>
 		</DropdownMenuSubTrigger>

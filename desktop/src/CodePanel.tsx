@@ -1,31 +1,34 @@
 // The panel beside a conversation: the files with an editor, what changed in the folder (git, or
-// what the last message changed), what the agent's tool calls printed, the owner's terminal, the
+// what the last message changed), the owner's terminal, the agent's browser and design canvas, the
 // agent itself (AgentView.tsx), and, while there is something in them, what its commands left
 // running and the board it shares with its sub-agents (Board.tsx). Everything is read through the control API; a file is written through it too, by
 // the daemon, inside a sandbox that reaches only this folder.
-import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, Volume2Icon, VolumeXIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
-import { api, type Change, type GitBrief, type GitPrBrief, media, type TranscriptEntry } from "./api.ts";
+import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
+import { hasParticipantsForTab, participantsCountForTab, ParticipantsPanel } from "@/components/participants-panel";
+import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
-import { Markdown, type Where } from "./markdown.tsx";
+import { Markdown, Video, type Where } from "./markdown.tsx";
 import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
-import { changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
-import { ciDotTone, ciLabel, ciTextTone, prTone } from "./sidebar/git.tsx";
-import { clock, errText, oneLine, plural, short, size, tilde, took } from "./text.ts";
+import { BROWSER_AUDIO, changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
+import { ciDotTone, ciLabel, ciTextTone, prTone, safeGitHubPrUrl } from "./sidebar/git.tsx";
+import { clock, errText, oneLine, plural, short, size, tilde } from "./text.ts";
 import { ConfirmButton, ConfirmDialog } from "@/components/confirm-dialog";
 import { CODE_LINES, LISTBOX, onPick, rowClass, TREE_ITEM } from "./lists.tsx";
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
@@ -38,24 +41,24 @@ import { DesignPanel } from "./Design.tsx";
 import { Pulse } from "@/components/pulse";
 import { FileIcon as FileKind } from "@/components/file-icon";
 import { downloadFromView, SHOW_IN, useFileActions } from "./FileActions.tsx";
+import type { ShareAnchor } from "./bridge.ts";
+import { anchorOf, canShareFiles, shareIcon, shareWorkspacePaths } from "./share.ts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { cn } from "@/lib/utils";
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 
-/** What a file's place is shown in, by the name the system gives its file manager. */
-
 // The panel's parts: a bar of controls with a line under it, and what scrolls below: a stock
 // ScrollArea that fades where it is cut (scroll-fade sits on its viewport, the element that
 // scrolls), a flex column so that its viewport shrinks to it, and a sideways bar where a diff can
 // be wider than the panel. Inside, a flex column at least its height, for an Empty centred with `m-auto`.
 export const SUB = "flex min-h-9 flex-none items-center gap-1.5 border-b border-line-soft px-2.5 py-1.5 text-sm text-muted-foreground";
-const PICTURE = "block max-h-80 max-w-full rounded-lg border sm:max-w-md";
+const PICTURE = "block max-h-80 max-w-[min(100%,var(--container-md))] rounded-lg border";
 const STATUS: Record<string, string> = { M: "text-warn", A: "text-add", "?": "text-add", C: "text-add", D: "text-del", U: "text-del", R: "text-info" };
 
 /**
@@ -68,12 +71,10 @@ function gitTones(data?: { root: string; top?: string; files: Change[] }): (path
 	// git names a path from the top of the repository, which the folder may lie below.
 	const below = data.root.startsWith(`${data.top}/`) ? `${data.root.slice(data.top.length + 1)}/` : "";
 	const status = new Map<string, string>();
-	const newDirs: Change[] = [];
 	// Precompute every ancestor directory's aggregated tone once in O(files * depth) instead of scanning files per directory row.
 	const dirTone = new Map<string, string>();
 	for (const f of data.files) {
 		status.set(f.path, f.status);
-		if (f.path.endsWith("/")) newDirs.push(f);
 		const isNew = f.status === "?" || f.status === "A";
 		const cleaned = f.path.endsWith("/") ? f.path.slice(0, -1) : f.path;
 		for (let slash = cleaned.lastIndexOf("/"); slash > 0; slash = cleaned.lastIndexOf("/", slash - 1)) {
@@ -85,7 +86,10 @@ function gitTones(data?: { root: string; top?: string; files: Change[] }): (path
 	}
 	return (p, dir) => {
 		const full = below + p;
-		const own = status.get(full) ?? status.get(`${full}/`) ?? newDirs.find((f) => full.startsWith(f.path))?.status;
+		let own = status.get(full) ?? status.get(`${full}/`);
+		for (let slash = full.lastIndexOf("/"); !own && slash > 0; slash = full.lastIndexOf("/", slash - 1)) {
+			own = status.get(full.slice(0, slash + 1));
+		}
 		if (own) return STATUS[own];
 		if (!dir) return undefined;
 		return dirTone.get(full);
@@ -94,24 +98,53 @@ function gitTones(data?: { root: string; top?: string; files: Change[] }): (path
 
 /** A unified diff, colored line by line (shared with markdown diffs in chat and the manual). */
 export function Diff({ text }: { text: string }) {
-	return <DiffBlock text={text} className="m-2 w-auto" />;
+	return <div className="p-2"><DiffBlock text={text} /></div>;
 }
 
-/** A path in the folder, a crumb per folder and the file last. */
+/** A shortened value in a panel. The full text is selectable by keyboard and touch as well. */
+export function PanelValue({ value, children, className, current }: { value: string; children: React.ReactNode; className?: string; current?: boolean }) {
+	return (
+		<Popover>
+			<PopoverTrigger data-action-row="" aria-label={value} aria-current={current ? "page" : undefined} className={cn("flex min-h-6 min-w-6 max-w-full items-center rounded-md text-left data-[popup-open]:bg-active-fill", className)}>
+				{children}
+			</PopoverTrigger>
+			<PopoverContent align="start" className="max-h-[min(50dvh,var(--available-height))] max-w-[calc(100vw-2rem)] overflow-auto">
+				<code className="wrap-anywhere select-text">{value}</code>
+			</PopoverContent>
+		</Popover>
+	);
+}
+
+/** Keep the filename, extension and dirty mark ahead of the folder trail in a narrow split. */
 export function PathCrumbs({ path, children }: { path: string; children?: React.ReactNode }) {
 	const parts = path.split("/");
-	const last = parts.length - 1;
+	const name = parts.pop()!;
+	const dot = name.lastIndexOf(".");
+	const suffix = dot > 0 && name.length - dot <= 8 ? name.slice(dot) : "";
+	const trail = parts.length > 3 ? [parts[0], "…", parts.at(-1)!] : parts;
 	return (
-		<Breadcrumb className="min-w-0 flex-1" title={path}>
+		<Breadcrumb className="@container/path min-w-0 flex-1">
 			<BreadcrumbList className="flex-nowrap">
-				{parts.map((part, i) => (
-					<Fragment key={i}>
-						{i ? <BreadcrumbSeparator /> : null}
-						<BreadcrumbItem className={i === last ? "min-w-0" : undefined}>
-							{i === last ? <BreadcrumbPage className="truncate"><span className="font-mono">{part}</span>{children}</BreadcrumbPage> : <span className="font-mono">{part}</span>}
-						</BreadcrumbItem>
-					</Fragment>
-				))}
+				{trail.map((part, i) => {
+					const last = i === trail.length - 1;
+					return (
+						<Fragment key={i}>
+							<BreadcrumbItem className={cn("hidden min-w-0 shrink-0 @md/path:max-w-1/5 @md/path:inline-flex", last && "max-w-2/5 @3xs/path:inline-flex")}>
+								<span className="truncate font-mono">{last && i > 0 ? <span className="@md/path:hidden">…/</span> : null}{part}</span>
+							</BreadcrumbItem>
+							<BreadcrumbSeparator className={cn("hidden shrink-0 @md/path:block", last && "@3xs/path:block")} />
+						</Fragment>
+					);
+				})}
+				<BreadcrumbItem className="min-w-0">
+					<PanelValue value={path} current>
+						<span data-slot="breadcrumb-page" className="flex min-w-0 font-mono text-foreground">
+							<span className="truncate">{name.slice(0, name.length - suffix.length)}</span>
+							{suffix ? <span className="shrink-0">{suffix}</span> : null}
+						</span>
+					</PanelValue>
+					{children}
+				</BreadcrumbItem>
 			</BreadcrumbList>
 		</Breadcrumb>
 	);
@@ -134,12 +167,21 @@ function ChangeRowSkeleton() {
  * tab, whose parent has a height); else it keeps the size it has in the pane beside a conversation.
  */
 export function MediaFile({ kind, src, name, fill }: { kind: "image" | "video" | "audio"; src: string; name: string; fill?: boolean }) {
+	const srcSet = kind === "image" ? mediaSrcSet(src) : undefined;
 	return (
 		<div data-slot="media-file" data-kind={kind} className={fill ? "flex min-h-0 min-w-0 flex-1 items-center justify-center p-3.5" : "p-3.5"}>
 			{kind === "image" ? (
-				<img className={fill ? "block max-h-full max-w-full rounded-lg border object-contain" : PICTURE} src={src} alt={name} onContextMenu={onMediaContextMenu("image", src)} />
+				<img
+					className={fill ? "block max-h-full max-w-full rounded-lg border object-contain" : PICTURE}
+					src={src}
+					srcSet={srcSet}
+					sizes={srcSet ? (fill ? "(max-width: 768px) 95vw, 70vw" : "(max-width: 480px) 92vw, 448px") : undefined}
+					loading="lazy"
+					alt={name}
+					onContextMenu={onMediaContextMenu("image", src)}
+				/>
 			) : kind === "video" ? (
-				<video className={cn("block max-w-full rounded-lg bg-black", fill ? "max-h-full" : "max-h-90 sm:max-w-lg")} src={src} controls onContextMenu={onMediaContextMenu("video", src)} />
+				<Video className={cn("block rounded-lg bg-black", fill ? "max-h-full max-w-full" : "max-h-90 max-w-[min(100%,var(--container-lg))]")} src={src} onContextMenu={onMediaContextMenu("video", src)} />
 			) : (
 				<audio className="block w-full max-w-md" src={src} controls onContextMenu={onMediaContextMenu("audio", src)} />
 			)}
@@ -155,9 +197,12 @@ export function LinesSkeleton({ rows = 6 }: { rows?: number }) {
 	);
 }
 
+/** Leave room for both icon columns, a name and a lock even in the smallest Home tree. */
+export const indentOf = (depth: number) => ({ paddingLeft: `clamp(0.625rem, calc(var(--spacing) * ${2.5 + depth * 3.5}), 100% - 9rem)` });
+
 /** One row of the file tree: a folder (open or not) or a file with its size, indented by its depth. */
-export function DirRow(props: { name: string; dir: boolean; size: number; depth: number; open?: boolean; active?: boolean; /** Cut, and waiting to be pasted: drawn faded. */ cut?: boolean; /** git's color for it (`gitTones`). */ tone?: string; /** One of the agent's own files (AGENTS.md and the others): its name drawn grey. */ own?: boolean; skeleton?: false } | { name?: undefined; dir?: undefined; size?: undefined; depth: number; open?: undefined; active?: undefined; /** While a folder is read: a row of its shape. */ skeleton: true }) {
-	const indent = { paddingLeft: `calc(var(--spacing) * ${2.5 + props.depth * 3.5})` };
+export function DirRow(props: { name: string; path?: string; dir: boolean; size: number; depth: number; open?: boolean; active?: boolean; /** Cut, and waiting to be pasted: drawn faded. */ cut?: boolean; /** git's color for it (`gitTones`). */ tone?: string; /** One of the agent's own files (AGENTS.md and the others): its name drawn grey. */ own?: boolean; skeleton?: false } | { name?: undefined; dir?: undefined; size?: undefined; depth: number; open?: undefined; active?: undefined; /** While a folder is read: a row of its shape. */ skeleton: true }) {
+	const indent = indentOf(props.depth);
 	if (props.skeleton || props.name === undefined)
 		return (
 			<div data-slot="dir-row-skeleton" className={rowClass()} style={indent} aria-hidden>
@@ -168,11 +213,11 @@ export function DirRow(props: { name: string; dir: boolean; size: number; depth:
 		);
 	const { name, dir, size: bytes, open, active, cut, tone, own } = props;
 	return (
-		<TreeItemLabel className={cn(rowClass(active), cut && "opacity-50")} style={indent}>
+		<TreeItemLabel className={cn(rowClass(active), "@container", cut && "opacity-50")} style={indent} title={props.path ?? name}>
 			{dir ? (open ? <ChevronDownIcon className="size-3.5 shrink-0 text-faint" /> : <ChevronRightIcon className="size-3.5 shrink-0 text-faint" />) : <span className="w-3.5 flex-none" />}
 			<FileKind name={name} dir={dir} open={open} tone={tone} />
 			<span className={cn("min-w-0 flex-1 truncate", own && "text-muted-foreground")}>{name}</span>
-			{!dir ? <span className="text-faint">{size(bytes)}</span> : null}
+			{!dir ? <span className="hidden shrink-0 text-muted-foreground tabular-nums @min-[12rem]:inline">{size(bytes)}</span> : null}
 		</TreeItemLabel>
 	);
 }
@@ -188,7 +233,7 @@ export function ChangeRow(props: { c: Change; skeleton?: false } | { c?: undefin
 		<ListboxItem value={c.path} label={c.path.slice(at + 1)} className={rowClass()} title={c.path}>
 			<span className={cn("w-4 flex-none text-center font-mono font-semibold", STATUS[c.status])}>{c.status === "?" ? "U" : c.status}</span>
 			<span className="truncate">{c.path.slice(at + 1)}</span>
-			<span className="min-w-0 flex-1 truncate text-faint">{at > 0 ? c.path.slice(0, at) : ""}</span>
+			<span className="min-w-0 flex-1 truncate text-muted-foreground">{at > 0 ? c.path.slice(0, at) : ""}</span>
 			{c.added ? <span className="font-mono text-add">+{c.added}</span> : null}
 			{c.removed ? <span className="font-mono text-del">−{c.removed}</span> : null}
 		</ListboxItem>
@@ -200,15 +245,6 @@ function prIcon(state: GitPrBrief["state"]) {
 	if (state === "draft") return GitPullRequestDraftIcon;
 	if (state === "closed") return GitPullRequestClosedIcon;
 	return GitPullRequestIcon;
-}
-
-function safeGitHubPrUrl(url: string | undefined): string | undefined {
-	if (!url || !url.startsWith("https://github.com/") || /\s/.test(url)) return undefined;
-	try {
-		return new URL(url).origin === "https://github.com" ? url : undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 interface StackEntry {
@@ -303,8 +339,8 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 								<span className={cn("shrink-0 font-mono tabular-nums", prTone(pr.state))}>#{pr.number}</span>
 								{pr.title ? <span className="min-w-0 truncate" title={pr.title}>{pr.title}</span> : null}
 							</ItemTitle>
-							<ItemDescription>
-								<span className="inline-flex flex-wrap items-center gap-1.5">
+							<ItemDescription className="line-clamp-none">
+								<span className="flex flex-wrap items-center gap-1.5">
 									<Badge variant="secondary" data-slot="pr-state">
 										<span className={prTone(pr.state)}>{pr.state}</span>
 									</Badge>
@@ -314,7 +350,7 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 											<span className={prCiText}>{ciLabel(pr.ci)}</span>
 										</Badge>
 									) : null}
-									{pr.base ? <span className="truncate font-mono text-xs text-faint">→ {pr.base}</span> : null}
+									{pr.base ? <PanelValue value={pr.base}><span className="truncate font-mono text-xs">→ {pr.base}</span></PanelValue> : null}
 								</span>
 							</ItemDescription>
 						</ItemContent>
@@ -339,7 +375,7 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 						<Badge variant="secondary" data-slot="stack-position">
 							<span className="font-mono tabular-nums">{stack.index}/{stack.size}</span>
 						</Badge>
-						<span className="min-w-0 truncate font-mono text-faint">on {stack.root}</span>
+						<span className="min-w-0 truncate font-mono text-muted-foreground" title={stack.root}>on {stack.root}</span>
 					</CollapsibleTrigger>
 					<CollapsibleContent>
 						<ul className="flex flex-col gap-1 px-2 py-1">
@@ -352,15 +388,16 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 										data-branch={entry.branch}
 										data-current={entry.current || undefined}
 										className={cn(
-											"flex items-center gap-1.5 rounded-md px-2 py-1 text-xs",
+											"flex items-center gap-1.5 rounded-md px-2 text-xs",
 											entry.current ? "bg-muted font-medium text-foreground" : "text-muted-foreground",
 										)}
 									>
-										<span className="shrink-0 font-mono tabular-nums text-faint">{entry.index}</span>
-										<span className="min-w-0 flex-1 truncate font-mono" title={`${entry.parent} ← ${entry.branch}`}>
-											<span className="text-faint">{entry.parent} ← </span>
-											<span>{entry.branch}</span>
-										</span>
+										<span className="shrink-0 font-mono text-muted-foreground tabular-nums">{entry.index}</span>
+										<PanelValue className="flex-1 gap-1 font-mono" value={`${entry.parent} ← ${entry.branch}`}>
+											<span className="max-w-2/5 truncate text-muted-foreground">{entry.parent}</span>
+											<span className="shrink-0 text-muted-foreground">←</span>
+											<span className="truncate">{entry.branch}</span>
+										</PanelValue>
 										{entry.pr ? (
 											<span data-slot="stack-entry-pr" className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
 												<span className={prTone(entry.pr.state)}>#{entry.pr.number}</span>
@@ -380,15 +417,17 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 
 /** What differs from the last commit, from where a worktree's branch left its base, or from before the owner's last message. */
 function Changes({ tab, range, openFile, onSinceBase }: { tab: Tab; range: ChangesRange; openFile: (file: string) => void; onSinceBase: () => void }) {
+	const isPeer = tab.kind === "peer-chat";
+	const session = tab.viewSession;
 	const turn = range === "turn";
 	const base = range === "base" ? ("base" as const) : undefined;
-	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, tab.session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, tab.session, base)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, tab.codeTick, range]);
+	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, session, base)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, session, tab.codeTick, range]);
 	const [file, setFile] = useState<string>();
-	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, tab.session, file) : api.diff(tab.agent, tab.session, file, base)) : undefined), [tab.key, file, tab.codeTick, range]);
+	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, session, file) : api.diff(tab.agent, session, file, base)) : undefined), [tab.key, session, file, tab.codeTick, range]);
 	useEffect(() => setFile(undefined), [tab.key, range]);
 	const data = list.data;
 	const top = (data as { top?: string } | undefined)?.top;
-	const git = !turn ? (tab.worktree ? store.worktreeGit(tab.agent, tab.session) : (tab.folder ? store.folderGit(tab.folder) : undefined) ?? (top ? store.folderGit(top) : undefined)) : undefined;
+	const git = !turn && !isPeer ? (tab.worktree ? store.worktreeGit(tab.agent, tab.session) : (tab.folder ? store.folderGit(tab.folder) : undefined) ?? (top ? store.folderGit(top) : undefined)) : undefined;
 	const repo = tab.worktree?.repo ?? top ?? tab.folder;
 	// A change is named from the top of its repository; a file is opened by its path in the folder.
 	const inFolder = (p: string) => {
@@ -413,13 +452,13 @@ function Changes({ tab, range, openFile, onSinceBase }: { tab: Tab; range: Chang
 	return (
 		<>
 			<div className={SUB} data-slot="changes-head" data-range={range} data-ahead={turn ? undefined : data.worktree?.ahead}>
-				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.since ? ` · since ${shortBase(data.since.base)} (${data.since.sha.slice(0, 7)})` : data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : tab.folder && !tab.session.endsWith("~u") ? <HoverTooltip><TooltipTrigger render={<Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.makeWorktree(tab)}>Worktree</Button>} /><TooltipContent>Move this conversation into a git worktree</TooltipContent></HoverTooltip> : null}</>}
+				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{!isPeer && data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.since ? ` · since ${shortBase(data.since.base)} (${data.since.sha.slice(0, 7)})` : data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{!isPeer && data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : !isPeer && tab.folder && !tab.session.endsWith("~u") ? <HoverTooltip><TooltipTrigger render={<Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.makeWorktree(tab)}>Worktree</Button>} /><TooltipContent>Move this conversation into a git worktree</TooltipContent></HoverTooltip> : null}</>}
 				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={list.reload} data-action="refresh" aria-label="Refresh"><RotateCwIcon /></Button>} /><TooltipContent>Refresh</TooltipContent></HoverTooltip>
 			</div>
-			{git && (git.pr || (git.stack && git.stack.size > 1)) ? <ChangesGitDetail git={git} repo={repo} /> : null}
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
-				{data.note ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">{data.note}</p> : null}
-				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyDescription>{plural(data.worktree.ahead, "commit")} ahead of {shortBase(data.worktree.base)}.</EmptyDescription> : null}</EmptyHeader>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyContent><Button variant="outline" size="sm" data-action="since-base" onClick={onSinceBase}>Show since {shortBase(data.worktree.base)}</Button></EmptyContent> : null}</Empty>}
+				{git ? <ChangesGitDetail git={git} repo={repo} /> : null}
+				{data.note ? <p className="px-3 py-2.5 text-sm wrap-anywhere text-muted-foreground select-text">{data.note}</p> : null}
+				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyDescription>{plural(data.worktree.ahead, "commit")} ahead of {shortBase(data.worktree.base)}.</EmptyDescription> : null}</EmptyHeader>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyContent><Button variant="outline" size="sm" data-action="since-base" className="max-w-full" onClick={onSinceBase}>Show since <span className="truncate" title={data.worktree.base}>{shortBase(data.worktree.base)}</span></Button></EmptyContent> : null}</Empty>}
 				{data.more ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">… and more.</p> : null}
 			</ScrollContent></ScrollArea>
 		</>
@@ -431,17 +470,30 @@ interface TreeState {
 	dirs: Map<string, Array<{ name: string; dir: boolean; size: number }>>;
 	/** Why a folder could not be read, by folder, so a failed read is not taken for an empty folder. */
 	failed: Map<string, string>;
-	file?: string;
 	/** The rows selected in the tree and the search results, for the menu and the keys (`useFileActions`). */
 	selected: string[];
 	/** Whether the search looks inside files too, besides their names. */
 	contents: boolean;
+	/** The Markdown file in Edit or Source mode. Switching between dock and sheet remounts the view, not the file. */
+	editing?: string;
 	/** What was typed in a file and not saved, and what it was typed over, by file. Kept here and not in the editor's
 	 *  state because the panel's body is mounted again when the window crosses the width where it becomes a sheet. */
 	edits: Map<string, { draft?: string; base?: string }>;
 }
 const trees = new Map<string, TreeState>();
-const treeOf = (key: string): TreeState => trees.get(key) ?? (trees.set(key, { open: new Set(), dirs: new Map(), failed: new Map(), selected: [], contents: false, edits: new Map() }), trees.get(key)!);
+const panelKey = (tab: Tab) => `${store.service.host ?? ""}\0${store.home ?? ""}\0${tab.key}`;
+const treeKey = (tab: Tab) => `${panelKey(tab)}\0${tab.folder ?? tab.workspace ?? ""}`;
+function treeOf(tab: Tab): TreeState {
+	const key = treeKey(tab);
+	const cached = trees.get(key);
+	if (cached) return cached;
+	// Keep unsaved edits across panel remounts, but don't hold every closed conversation's directory listings.
+	const open = new Set(store.tabs.map(treeKey));
+	for (const [k, tree] of trees) if (!open.has(k) && !tree.edits.size) trees.delete(k);
+	const tree: TreeState = { open: new Set(), dirs: new Map(), failed: new Map(), selected: [], contents: false, edits: new Map() };
+	trees.set(key, tree);
+	return tree;
+}
 
 /** What a row of the tree or the search results does on a press, besides being selected: shared by both. */
 interface Rows {
@@ -461,7 +513,7 @@ const held = (e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey
  * double click or Enter opens a file, a click or Enter opens and closes a folder: as in an editor's tree.
  */
 function FileTree({ tab, tick, rows, select, isDir, redraw }: { tab: Tab; tick: number; rows: Rows; select: (paths: string[]) => void; isDir: (path: string) => boolean; redraw: () => void }) {
-	const state = treeOf(tab.key);
+	const state = treeOf(tab);
 	const entries = state.dirs.get("");
 	const failed = state.failed.get("");
 	const toggle = (full: string) => (state.open.has(full) ? state.open.delete(full) : state.open.add(full), redraw());
@@ -474,7 +526,21 @@ function FileTree({ tab, tick, rows, select, isDir, redraw }: { tab: Tab; tick: 
 				className="outline-none"
 				mode="multiple"
 				value={state.selected}
-				onValueChange={(v) => select(Array.isArray(v) ? v : [])}
+				onValueChange={(v, details) => {
+					const next = Array.isArray(v) ? v : [];
+					// `@ui-sdk` Tree toggles on every press in `mode="multiple"`; match Finder/VS Code so a
+					// plain click or Enter selects only that row, while Shift extends, ⌘/Ctrl toggles, and Space toggles.
+					if (details.reason === "item-press") {
+						const ev = details.event;
+						const plainClick = ev instanceof MouseEvent && !held(ev);
+						const plainEnter = ev instanceof KeyboardEvent && ev.key === "Enter" && !held(ev);
+						if (plainClick || plainEnter) {
+							const at = (ev.target instanceof Element ? ev.target : undefined)?.closest("[data-path]")?.getAttribute("data-path");
+							if (at) return select([at]);
+						}
+					}
+					select(next);
+				}}
 				expanded={[...state.open]}
 				onExpandedChange={(open) => ((state.open = new Set(open)), redraw())}
 				expandOnPress={false}
@@ -494,8 +560,9 @@ function FileTree({ tab, tick, rows, select, isDir, redraw }: { tab: Tab; tick: 
 
 /** A folder's rows in the tree, read when it opens; `onLoad` redraws the tree around once they are read. */
 function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; depth: number; tick: number; onLoad: () => void; rows: Rows }) {
-	const state = treeOf(tab.key);
-	const read = useLoad(() => api.tree(tab.agent, tab.session, dir), [tab.key, dir, tick]);
+	const state = treeOf(tab);
+	const session = tab.viewSession;
+	const read = useLoad(() => api.tree(tab.agent, session, dir), [tab.key, session, dir, tick]);
 	useEffect(() => {
 		if (read.loading) return;
 		if (read.data) state.dirs.set(dir, read.data.entries), state.failed.delete(dir);
@@ -504,7 +571,7 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [read.loading, read.data, read.error]);
 	const failed = state.failed.get(dir);
-	if (failed && dir) return <p className="py-2.5 pr-3 text-sm wrap-anywhere text-faint select-text" style={{ paddingLeft: `calc(var(--spacing) * ${2.5 + depth * 3.5})` }}>{failed}</p>;
+	if (failed && dir) return <p className="py-2.5 pr-3 text-sm wrap-anywhere text-muted-foreground select-text" style={indentOf(depth)}>{failed}</p>;
 	if (failed !== undefined) return null;
 	const entries = state.dirs.get(dir);
 	if (!entries) return <>{Array.from({ length: dir ? 2 : 6 }, (_, i) => <DirRow key={i} depth={depth} skeleton />)}</>;
@@ -515,7 +582,7 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 				const open = state.open.has(full);
 				return (
 					<TreeItem key={full} value={full} label={e.name} branch={e.dir} className={TREE_ITEM} data-path={full} onDoubleClick={e.dir ? undefined : (ev: React.MouseEvent) => held(ev) || rows.pick(full)}>
-						<DirRow name={e.name} dir={e.dir} size={e.size} depth={depth} open={open} active={store.codeFile(tab.key) === full} cut={rows.isCut(full)} tone={rows.tone(full, e.dir)} own={!e.dir && rows.own(full)} />
+						<DirRow name={e.name} path={full} dir={e.dir} size={e.size} depth={depth} open={open} active={store.codeFile(tab.key) === full} cut={rows.isCut(full)} tone={rows.tone(full, e.dir)} own={!e.dir && rows.own(full)} />
 						{e.dir ? <TreeGroup>{open ? <Dir tab={tab} dir={full} depth={depth + 1} tick={tick} onLoad={onLoad} rows={rows} /> : null}</TreeGroup> : null}
 					</TreeItem>
 				);
@@ -544,8 +611,12 @@ export interface FileSource {
 	where?: Where;
 	/** The folder the files lie in, on a computer that can show one in its file manager. */
 	root?: string;
+	/** Whether files live on this computer (false for SSH/remote environments and paired peer chats). */
+	local?: boolean;
 	/** Download this file when viewing a remote environment (replaces Show in Finder). */
 	download?: (file: string) => Promise<boolean>;
+	/** Share this file through the device's native share sheet. */
+	share?: (file: string, anchor?: ShareAnchor) => Promise<void>;
 	/** Counts up when the files may have changed: the file is read again. */
 	tick: number;
 	/** After a save: whatever else shows the place reads it again. */
@@ -561,23 +632,38 @@ const LOCKED = {
 };
 
 /** A conversation's folder as the place of a file view. */
-const conversationFiles = (tab: Tab): FileSource => ({
-	edits: treeOf(tab.key).edits,
-	read: (file) => api.file(tab.agent, tab.session, file),
-	write: (file, text) => api.writeFile(tab.agent, tab.session, file, text),
-	media: (file) => media.workspace(tab.agent, file, tab.session),
-	where: { agent: tab.agent, session: tab.session },
-	root: tab.folder ?? tab.workspace,
-	download: (file) => downloadFromView(`/agents/${encodeURIComponent(tab.agent)}/view/download`, { session: tab.session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
-	tick: tab.codeTick,
-	saved: () => (tab.codeTick++, tab.touch()),
-});
+const conversationFiles = (tab: Tab): FileSource => {
+	const session = tab.viewSession;
+	return {
+		edits: treeOf(tab).edits,
+		read: (file) => api.file(tab.agent, session, file),
+		write: (file, text) => api.writeFile(tab.agent, session, file, text),
+		media: (file) => media.workspace(tab.agent, file, session),
+		where: { agent: tab.agent, session },
+		root: tab.folder ?? tab.workspace,
+		local: store.local && !store.remote && tab.kind !== "peer-chat",
+		download: (file) => downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
+		share: async (file, anchor) => {
+			await shareWorkspacePaths(tab, [file], () => false, tab.folder ?? tab.workspace, anchor);
+		},
+		tick: tab.codeTick,
+		saved: () => (tab.codeTick++, tab.touch()),
+	};
+};
+
+type MarkdownMode = "preview" | "edit";
 
 /**
  * One file, to read and to change. What an agent changes meanwhile is shown unless the owner has typed: the file is
  * read again when its place says so (`tick`) and whenever anything may have changed on disk (`store.diskTick`).
  */
-export function FileView({ source, at, file, close }: { source: FileSource; at: string; file: string; close?: () => void }) {
+export function FileView({ source, at, file, close, markdownMode }: {
+	source: FileSource;
+	at: string;
+	file: string;
+	close?: () => void;
+	markdownMode?: [MarkdownMode, (mode: MarkdownMode) => void];
+}) {
 	useModel(DISK);
 	const disk = useLoad(() => source.read(file), [at, file, source.tick, store.diskTick]);
 	const edits = source.edits;
@@ -588,16 +674,22 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	const setBase = (base?: string) => edit({ base });
 	const [saving, setSaving] = useState(false);
 	const [downloading, setDownloading] = useState(false);
+	const [sharing, setSharing] = useState(false);
+	const shareBtnRef = useRef<HTMLButtonElement>(null);
+	const binaryShareBtnRef = useRef<HTMLButtonElement>(null);
 	const markdownFile = isMarkdownFile(file);
-	const [mode, setMode] = useState<"preview" | "edit">(markdownFile ? "preview" : "edit");
-	useEffect(() => {
-		setMode(markdownFile ? "preview" : "edit");
-	}, [file, markdownFile]);
-	// By its name a picture, a video or a sound, unless it turned out to be text or to hold a secret.
-	const kind = disk.data && (disk.data.secret || !disk.data.binary) ? undefined : mediaKind(file);
+	const localMode = useState<MarkdownMode>("preview");
+	const [mode, setMode] = markdownMode ?? localMode;
+	// By its name a picture, a video or a sound, unless it turned out to be text, missing, or to hold a secret.
+	const kind = disk.error || (disk.data && (disk.data.secret || !disk.data.binary)) ? undefined : mediaKind(file);
 	const text = disk.data?.text;
 	const locked = disk.data?.locked;
 	const dirty = draft !== undefined && draft !== base;
+	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
+	useEffect(() => () => {
+		const current = edits.get(file);
+		if (current?.draft === undefined || current.draft === current.base) edits.delete(file);
+	}, [edits, file]);
 	// What is on disk becomes what the editor shows, as long as nothing was typed.
 	useEffect(() => {
 		if (text !== undefined && !dirty) edit({ base: text, draft: undefined });
@@ -606,11 +698,11 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	// Leaving the file gives up what was typed in it.
 	const leave = () => (edits.delete(file), close?.());
 	const save = async () => {
-		if (!dirty || saving) return;
+		if (!dirty || saving || !shown || locked || disk.data?.truncated) return;
 		setSaving(true);
 		try {
 			await source.write(file, draft!);
-			setBase(draft);
+			if (edits.has(file)) setBase(draft);
 			source.saved();
 			store.flash(`Saved ${file}.`, "good", 1800);
 		} catch (e) {
@@ -623,8 +715,10 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	const [leaving, setLeaving] = useState(false);
 	const changedOnDisk = dirty && text !== undefined && text !== base;
 	const root = source.root;
-	const local = store.local && !store.remote;
-	const canDownload = !local && Boolean(source.download) && typeof bridge.download === "function" && !disk.data?.secret;
+	const local = source.local ?? (store.local && !store.remote);
+	const canReveal = Boolean(root && local && !disk.error);
+	const canDownload = !local && Boolean(source.download) && typeof bridge.download === "function" && !disk.data?.secret && !disk.error;
+	const canShare = Boolean(source.share) && canShareFiles() && !disk.data?.secret && !disk.error;
 	const doDownload = async () => {
 		if (!source.download || downloading) return;
 		setDownloading(true);
@@ -634,35 +728,51 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 			setDownloading(false);
 		}
 	};
-	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
+	const doShare = async (anchor?: ShareAnchor) => {
+		if (!source.share || sharing) return;
+		setSharing(true);
+		try {
+			await source.share(file, anchor);
+		} finally {
+			setSharing(false);
+		}
+	};
+	const ShareGlyph = shareIcon();
 	const currentText = dirty ? draft! : (base ?? text ?? "");
 	const previewMarkdown = Boolean(shown && markdownFile && mode === "preview");
 	return (
 		<>
-			<div className={SUB} data-slot="file-view" data-path={file}>
-				{close ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => (dirty ? setLeaving(true) : leave())} data-action="back" aria-label="Back to the files"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the files</TooltipContent></HoverTooltip> : null}
-				<ConfirmDialog open={leaving} onOpenChange={setLeaving} title={`Leave ${file} without saving your changes?`} confirmLabel="Leave" onConfirm={leave} />
-				<PathCrumbs path={file}>{dirty ? <span className="text-warn"> ●</span> : null}</PathCrumbs>
+			<div className={cn(SUB, "flex-wrap")} data-slot="file-view" data-path={file}>
+				<div className="flex min-w-0 flex-1 basis-28 items-center gap-1.5">
+					{close ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => (dirty ? setLeaving(true) : leave())} data-action="back" aria-label="Back to the files"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the files</TooltipContent></HoverTooltip> : null}
+					<ConfirmDialog open={leaving} onOpenChange={setLeaving} title={`Leave ${file} without saving your changes?`} confirmLabel="Leave" onConfirm={leave} />
+					<PathCrumbs path={file}>{dirty ? <span role="img" aria-label="Unsaved changes" className="size-1.5 shrink-0 rounded-full bg-warn" /> : null}</PathCrumbs>
+				</div>
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
 				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
-				{shown && markdownFile ? (
-					<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as "preview" | "edit")}>
-						<ToggleGroupItem value="preview" data-mode="preview">Preview</ToggleGroupItem>
-						<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
-					</ToggleGroup>
+				{(shown && (markdownFile || !locked)) || canReveal || canDownload || canShare ? (
+					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
+						{shown && markdownFile ? (
+							<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as MarkdownMode)}>
+								<ToggleGroupItem value="preview" data-mode="preview">Preview</ToggleGroupItem>
+								<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
+							</ToggleGroup>
+						) : null}
+						{canReveal ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
+						{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
+						{canShare ? <HoverTooltip><TooltipTrigger render={<Button ref={shareBtnRef} variant="ghost" size="icon-xs" data-action="share" disabled={sharing} onClick={() => void doShare(anchorOf(shareBtnRef.current))} aria-label="Share"><ShareGlyph /></Button>} /><TooltipContent>Share</TooltipContent></HoverTooltip> : null}
+						{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving || disk.data?.truncated} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
+					</div>
 				) : null}
-				{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
-				{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
-				{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
 			</div>
 			{changedOnDisk ? (
-				<Alert className="m-2 w-auto">
-					<AlertDescription>This file changed on disk while you were typing.</AlertDescription>
-					<AlertAction>
+				<div className="p-2">
+					<Alert className="flex flex-wrap items-center justify-between gap-2">
+						<AlertDescription>This file changed on disk while you were typing.</AlertDescription>
 						<Button variant="outline" size="xs" onClick={() => edit({ base: text, draft: undefined })}>Load the new version</Button>
-					</AlertAction>
-				</Alert>
+					</Alert>
+				</div>
 			) : null}
 			{/* The editor scrolls itself (CodeMirror draws only the lines in view): around it nothing scrolls. */}
 			{kind && source.fill ? (
@@ -692,12 +802,20 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 				) : (
 					<Empty>
 						<EmptyHeader><EmptyMedia variant="icon"><FileIcon /></EmptyMedia><EmptyTitle>A binary file</EmptyTitle><EmptyDescription>{size(disk.data.size)}. It is not shown as text.</EmptyDescription></EmptyHeader>
-						{canDownload ? (
-							<EmptyContent>
-								<Button variant="outline" size="sm" data-action="download-binary" disabled={downloading} onClick={() => void doDownload()}>
-									<DownloadIcon data-icon="inline-start" />
-									Download
-								</Button>
+						{canDownload || canShare ? (
+							<EmptyContent className="flex-row flex-wrap justify-center gap-2">
+								{canDownload ? (
+									<Button variant="outline" size="sm" data-action="download-binary" disabled={downloading} onClick={() => void doDownload()}>
+										<DownloadIcon data-icon="inline-start" />
+										Download
+									</Button>
+								) : null}
+								{canShare ? (
+									<Button ref={binaryShareBtnRef} variant="outline" size="sm" data-action="share-binary" disabled={sharing} onClick={() => void doShare(anchorOf(binaryShareBtnRef.current))}>
+										<ShareGlyph data-icon="inline-start" />
+										Share
+									</Button>
+								) : null}
 							</EmptyContent>
 						) : null}
 					</Empty>
@@ -709,9 +827,9 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 }
 
 function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file?: string) => void }) {
-	const state = treeOf(tab.key);
+	const state = treeOf(tab);
 	const [manualTick, setManualTick] = useState(0);
-	const tick = tab.codeTick + manualTick;
+	const tick = file ? 0 : tab.codeTick + manualTick;
 	const [, redrawn] = useState(0);
 	const redraw = () => redrawn((n) => n + 1);
 	const [query, setQuery] = useState("");
@@ -722,21 +840,10 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 		const id = setTimeout(() => setDebouncedQuery(trimmed), 150);
 		return () => clearTimeout(id);
 	}, [query]);
-	const q = debouncedQuery;
-	// Names first, then (with the toggle) files whose text holds it; a file found both ways shows its line.
-	const found = useLoad(async () => {
-		if (!q) return undefined;
-		const [names, texts] = await Promise.all([api.find(tab.agent, tab.session, q), state.contents ? api.grep(tab.agent, tab.session, q) : undefined]);
-		const rows = names.files.map((path) => ({ path, line: 0, text: "" }));
-		for (const t of texts?.files ?? []) {
-			const named = rows.find((r) => r.path === t.path);
-			if (named) Object.assign(named, t);
-			else rows.push(t);
-		}
-		return rows;
-	}, [tab.key, q, state.contents, tick]);
+	const q = query.trim();
+	const session = tab.viewSession;
 	// What git says of the folder's files, for the color of their icons; nothing where it is no repository.
-	const git = useLoad(() => api.changes(tab.agent, tab.session).catch(() => undefined), [tab.key, tick]);
+	const git = useLoad(async () => file ? undefined : api.changes(tab.agent, session).catch(() => undefined), [tab.key, session, tick, Boolean(file)]);
 	const tone = useMemo(() => gitTones(git.data), [git.data]);
 	const coarse = useMediaQuery("(pointer: coarse)");
 	const root = tab.folder ?? tab.workspace;
@@ -772,7 +879,29 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 		},
 	});
 	const rows: Rows = { pick: setFile, isCut: actions.isCut, coarse, tone, own: actions.own };
-	if (file) return <FileView source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} />;
+	useEffect(() => {
+		if (state.editing !== file) state.editing = undefined;
+		if (!file) return;
+		let changed = false;
+		for (let at = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ""; at; at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "") {
+			if (!state.open.has(at)) {
+				state.open.add(at);
+				changed = true;
+			}
+		}
+		if (state.selected.length !== 1 || state.selected[0] !== file) {
+			state.selected = [file];
+			changed = true;
+		}
+		if (changed) redraw();
+	}, [state, file]);
+	if (file) {
+		const setMode = (mode: MarkdownMode) => {
+			state.editing = mode === "edit" ? file : undefined;
+			redraw();
+		};
+		return <FileView key={file} source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} markdownMode={[state.editing === file ? "edit" : "preview", setMode]} />;
+	}
 	const inside = state.contents ? "Search inside files too: on" : "Search inside files too";
 	return (
 		<>
@@ -796,36 +925,12 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 				{/* A right click beside the rows is about the folder itself: new files go to its top. */}
 				<ScrollContent className="flex min-h-full flex-col" onContextMenu={(e) => void actions.menu(e)} onKeyDown={actions.keys} onCopy={actions.onCopy} onCut={actions.onCut} onPaste={actions.onPaste}>
-					{q ? (
-						found.data?.length ? (
-							<Listbox
-								aria-label="Matching files"
-								className="outline-none"
-								multiple
-								activation="automatic"
-								value={state.selected}
-								onValueChange={(v) => select(Array.isArray(v) ? v : [])}
-								onKeyDown={(e) => {
-									// Enter opens the row that has the keyboard, as in the tree.
-									const at = (e.target as Element).closest("[data-path]")?.getAttribute("data-path");
-									if (e.key === "Enter" && !held(e) && at) (e.preventDefault(), setFile(at));
-								}}
-							>
-								{found.data.map((f) => (
-									<ListboxItem key={f.path} value={f.path} label={f.path} data-path={f.path} className={cn(rowClass(), rows.isCut(f.path) && "opacity-50")} onDoubleClick={(e) => held(e) || setFile(f.path)} onClick={coarse ? () => setFile(f.path) : undefined}>
-										<FileKind name={f.path.slice(f.path.lastIndexOf("/") + 1)} tone={rows.tone(f.path)} />
-										<span className={cn(f.line ? "max-w-3/5 shrink-0 truncate" : "min-w-0 truncate", rows.own(f.path) && "text-muted-foreground")}>{f.path}</span>
-										{f.line ? <span className="min-w-0 flex-1 truncate font-mono text-faint">{f.line}: {f.text}</span> : null}
-									</ListboxItem>
-								))}
-							</Listbox>
-						) : found.loading ? (
-							<Pulse label="Loading" className="m-auto" />
-						) : (
-							<Empty><EmptyHeader><EmptyMedia variant="icon"><SearchIcon /></EmptyMedia><EmptyTitle>{state.contents ? "No file name or contents match" : "No matching files"}</EmptyTitle></EmptyHeader></Empty>
-						)
-					) : (
+					{!q ? (
 						<FileTree tab={tab} tick={tick} rows={rows} select={select} isDir={isDir} redraw={redraw} />
+					) : q !== debouncedQuery ? (
+						<Pulse label="Loading" className="m-auto" />
+					) : (
+						<FileMatches key={`${state.contents}:${q}`} tab={tab} tick={tick} query={q} rows={rows} select={select} />
 					)}
 				</ScrollContent>
 			</ScrollArea>
@@ -834,52 +939,48 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 	);
 }
 
-/** The tool calls of the last messages, each with what it printed. */
-function Output({ tab }: { tab: Tab }) {
-	const calls = useLoad(async () => {
-		const tasks = (await api.history(tab.agent, tab.session, 8)).filter((x) => x.depth === 0 && !x.meta?.compact);
-		const transcripts = await Promise.all(tasks.map((task) => api.transcript(task.id, true).catch(() => undefined)));
-		const out: Array<{ task: number; n: number; entry: TranscriptEntry }> = [];
-		tasks.forEach((task, i) => {
-			const entries = transcripts[i]?.entries ?? [];
-			entries.filter((e) => e.kind === "tool").forEach((entry, n) => out.push({ task: task.id, n, entry }));
-		});
-		return out;
-	}, [tab.key, tab.codeTick]);
-	const [open, setOpen] = useState<string>();
-	if (!calls.data) return calls.error ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not load the tool calls</EmptyTitle><EmptyDescription>{calls.error}</EmptyDescription></EmptyHeader></Empty> : <div className="flex flex-col">{Array.from({ length: 5 }, (_, i) => <ChangeRow key={i} skeleton />)}</div>;
-	if (!calls.data.length) return <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No tool calls yet</EmptyTitle><EmptyDescription>Output from the agent's commands and tools appears here.</EmptyDescription></EmptyHeader></Empty>;
-	const shown = calls.data.find((c) => `${c.task}:${c.n}` === open);
-	if (shown)
-		return (
-			<>
-				<div className={SUB}>
-					<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => setOpen(undefined)} data-action="back" aria-label="Back to the list"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the list</TooltipContent></HoverTooltip>
-					<span className="font-mono">{shown.entry.tool}</span>
-					<span className="min-w-0 flex-1 truncate font-mono text-faint">{shown.entry.subject}</span>
-				</div>
-				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
-					<Printed text={shown.entry.result || "(no output)"} failed={shown.entry.ok === false} className="m-2" contentClassName={CODE_LINES} />
-					{(shown.entry.images ?? []).map((id) => {
-						const url = media.tool(id);
-						return <div className="p-3" key={id}><img className={PICTURE} src={url} alt="" onContextMenu={onMediaContextMenu("image", url)} /></div>;
-					})}
-				</ScrollContent></ScrollArea>
-			</>
-		);
+/** Keyed by query and scope: a refresh keeps the same results, a new search never offers the old ones. */
+function FileMatches({ tab, tick, query, rows, select }: { tab: Tab; tick: number; query: string; rows: Rows; select: (paths: string[]) => void }) {
+	const { contents, selected } = treeOf(tab);
+	const found = useLoad(async () => {
+		// Names first. A file found both ways shows its matching line.
+		const [names, texts] = await Promise.all([api.find(tab.agent, tab.viewSession, query), contents ? api.grep(tab.agent, tab.viewSession, query) : undefined]);
+		const matches = new Map(names.files.map((path) => [path, { path, line: 0, text: "" }]));
+		for (const t of texts?.files ?? []) matches.set(t.path, t);
+		return [...matches.values()];
+	}, [tab.key, query, contents, tick]);
+	if (!found.data && found.loading) return <Pulse label="Loading" className="m-auto" />;
+	if (!found.data?.length) return (
+		<Empty>
+			<EmptyHeader>
+				<EmptyMedia variant="icon"><SearchIcon /></EmptyMedia>
+				<EmptyTitle>{found.error !== undefined ? "Could not search files" : contents ? "No file name or contents match" : "No matching files"}</EmptyTitle>
+				{found.error ? <EmptyDescription>{found.error}</EmptyDescription> : null}
+			</EmptyHeader>
+		</Empty>
+	);
 	return (
-		<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
-			<Listbox aria-label="Tool calls" className="outline-none" {...LISTBOX} onValueChange={onPick(setOpen)}>
-			{calls.data.map((c) => (
-				<ListboxItem key={`${c.task}:${c.n}`} value={`${c.task}:${c.n}`} label={`${c.entry.tool} ${c.entry.subject ?? ""}`} className={rowClass()}>
-					{c.entry.ok === false ? <XIcon className="size-4 flex-none text-destructive" /> : c.entry.ok ? <CheckIcon className="size-4 flex-none text-primary" /> : <Pulse />}
-					<span className="font-mono">{c.entry.tool}</span>
-					<span className="min-w-0 flex-1 truncate font-mono text-faint">{c.entry.subject ? oneLine(c.entry.subject) : ""}</span>
-					{c.entry.ms !== undefined ? <span className="text-faint">{took(c.entry.ms)}</span> : null}
+		<Listbox
+			aria-label="Matching files"
+			className="outline-none"
+			multiple
+			activation="automatic"
+			value={selected}
+			onValueChange={(v) => select(Array.isArray(v) ? v : [])}
+			onKeyDown={(e) => {
+				// Enter opens the row that has the keyboard, as in the tree.
+				const at = (e.target as Element).closest("[data-path]")?.getAttribute("data-path");
+				if (e.key === "Enter" && !held(e) && at) (e.preventDefault(), rows.pick(at));
+			}}
+		>
+			{found.data.map((f) => (
+				<ListboxItem key={f.path} value={f.path} label={f.path} data-path={f.path} title={f.path} className={cn(rowClass(), rows.isCut(f.path) && "opacity-50")} onDoubleClick={(e) => held(e) || rows.pick(f.path)} onClick={rows.coarse ? () => rows.pick(f.path) : undefined}>
+					<FileKind name={f.path.slice(f.path.lastIndexOf("/") + 1)} tone={rows.tone(f.path)} />
+					<span className={cn(f.line ? "max-w-3/5 shrink-0 truncate" : "min-w-0 truncate", rows.own(f.path) && "text-muted-foreground")}>{f.path}</span>
+					{f.line ? <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{f.line}: {f.text}</span> : null}
 				</ListboxItem>
 			))}
-				</Listbox>
-			</ScrollContent></ScrollArea>
+		</Listbox>
 	);
 }
 
@@ -898,14 +999,14 @@ function Running({ tab }: { tab: Tab }) {
 						<ItemMedia>
 							<span className="size-2 rounded-full bg-primary" />
 						</ItemMedia>
-						<ItemContent>
-							<ItemTitle><code className="font-mono">{p.command}</code></ItemTitle>
-							<ItemDescription>
+						<ItemContent className="min-w-0 basis-40">
+							<ItemTitle className="line-clamp-none max-w-full"><code className="font-mono wrap-anywhere select-text">{p.command}</code></ItemTitle>
+							<ItemDescription className="line-clamp-none">
 								running for {clock(p.seconds)} · {plural(p.processes, "process", "processes")}
 								{p.background ? " · in the background" : null}
 							</ItemDescription>
 						</ItemContent>
-						<ItemActions>
+						<ItemActions className="max-w-full flex-wrap">
 							{p.ports.map((port) => (
 								<HoverTooltip key={port}>
 									<TooltipTrigger render={<Button variant="link" size="xs" onClick={() => void store.showInBrowser(tab, `http://localhost:${port}`)} />}>localhost:{port}</TooltipTrigger>
@@ -940,27 +1041,40 @@ const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes
 export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(tab);
 	useModel(store);
+	useModel(BROWSER_AUDIO);
 	const [, redraw] = useState(0);
-	const view = store.codeView;
+	const isPeer = tab.kind === "peer-chat";
+	const isLiveShare = tab.kind === "live-share";
+	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
+	const rawView = store.codeView;
+	const view: CodeView = isLiveShare
+		? "participants"
+		: isPeer && (rawView === "design" || rawView === "running" || rawView === "board")
+			? "files"
+			: rawView;
 	const setView = (v: CodeView) => store.setCodeView(v);
-	const range = changesRange(view, tab);
+	const range = isLiveShare ? undefined : changesRange(view, tab);
+	const strip = useFileTabStrip(view, true);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
+	const hasParticipants = hasParticipantsForTab(tab);
+	const participantsCount = participantsCountForTab(tab);
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
 	// from the right, and putting it away is closing the panel. The owner's choice (open or not) is the same either way.
 	const sheet = !useMediaQuery(ROOM);
+	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
 	return (
 		<SideSheet
 			slot="code-panel"
 			title="Code panel"
 			sheet={sheet}
-			onClose={() => store.close("code")}
+			onClose={() => (store.designFullscreen ? store.setDesignFullscreen(false) : store.close("code"))}
 			bar={
 				<>
 					{/* What is always there first, in the order it is used: the folder (Changes, Files), the owner's Terminal,
-					    the agent's Browser and Design canvas, then tool Output and the Agent. After them the two that are there
+					    the agent's Browser and Design canvas, then the Agent. After them the two that are there
 					    only while they hold something, with their number, so that the others never move. In a narrow panel the
 					    row scrolls sideways, and fades where it is cut. The padding is the room for the line under the tab in
 					    front, which stock draws below the list. */}
@@ -968,32 +1082,72 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					<ScrollContent className="min-w-fit pb-1.5">
 					{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
 					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
-						<TabsList variant="line" activateOnFocus>
-							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
-							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
-							{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
-							{store.remote ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
-							<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
-							<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
-								Design
-								{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
-							</TabsTrigger>
-							<TabsTrigger value="output" data-view="output">Output</TabsTrigger>
-							<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
-							{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
-							{tab.programs.length || view === "running" ? (
-								<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
-									Running
-									{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
+						<TabsList ref={strip} variant="line" activateOnFocus>
+							{isLiveShare ? (
+								<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
+									Participants
+									{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
 								</TabsTrigger>
-							) : null}
-							{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
-							{tab.boards.length || view === "board" ? (
-								<TabsTrigger value="board" data-view="board" data-count={unsettled}>
-									Board
-									{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
-								</TabsTrigger>
-							) : null}
+							) : (
+								<>
+									<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
+									<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
+									{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
+									{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
+									<div className="flex h-full items-center">
+										<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
+										{browserAudio ? (
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<Button
+															variant="ghost"
+															size="icon-xs"
+															data-action="mute-browser"
+															data-muted={!browserAudio.audible || undefined}
+															aria-label={browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
+															aria-pressed={!browserAudio.audible}
+															className={cn(browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
+															onClick={() => store.toggleConversationBrowserMute(tab.agent, tab.session)}
+														/>
+													}
+												>
+													{browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
+												</TooltipTrigger>
+												<TooltipContent>{browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+											</HoverTooltip>
+										) : null}
+									</div>
+									{isPeer ? null : (
+										<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
+											Design
+											{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
+										</TabsTrigger>
+									)}
+									<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
+									{/* Only while the conversation is shared, or the owner asked for the tab: right beside Agent. */}
+									{!isPeer && (hasParticipants || view === "participants") ? (
+										<TabsTrigger value="participants" data-view="participants" data-count={participantsCount || undefined}>
+											Participants
+											{participantsCount ? <Badge variant="secondary">{participantsCount}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+									{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
+									{!isPeer && (tab.programs.length || view === "running") ? (
+										<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
+											Running
+											{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+									{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
+									{!isPeer && (tab.boards.length || view === "board") ? (
+										<TabsTrigger value="board" data-view="board" data-count={unsettled}>
+											Board
+											{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
+										</TabsTrigger>
+									) : null}
+								</>
+							)}
 						</TabsList>
 					</Tabs>
 					</ScrollContent>
@@ -1006,11 +1160,13 @@ export function CodePanel({ tab }: { tab: Tab }) {
 		>
 			{view === "agent" ? (
 				<AgentView tab={tab} />
+			) : view === "participants" ? (
+				<ParticipantsPanel tab={tab} />
 			) : range ? (
 				<>
 					{/* Which changes: all the worktree's branch did since its base, uncommitted work since HEAD, or what the owner's last message changed. */}
 					<div className={SUB}>
-						<ToggleGroup aria-label="Which changes" variant="outline" size="sm" value={[range]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
+						<ToggleGroup aria-label="Which changes" variant="outline" size="sm" className="flex-wrap" value={[range]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
 							{changeRanges(tab).map((r) => <ToggleGroupItem key={r} value={r} data-range={r}>{RANGE_LABELS[r]}</ToggleGroupItem>)}
 						</ToggleGroup>
 					</div>
@@ -1018,17 +1174,15 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					<Changes key={range} tab={tab} range={range} openFile={(f) => (setFile(f), setView("files"))} onSinceBase={() => setView("base")} />
 				</>
 			) : view === "files" ? (
-				<Files tab={tab} file={openFile} setFile={setFile} />
-			) : view === "output" ? (
-				<Output tab={tab} />
+				<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
 			) : view === "board" ? (
 				<BoardTab tab={tab} />
 			) : view === "browser" ? (
-				<BrowserView tab={tab} />
+				<BrowserView key={panelKey(tab)} tab={tab} />
 			) : view === "design" ? (
-				<DesignPanel key={tab.key} tab={tab} />
+				<DesignPanel key={panelKey(tab)} tab={tab} />
 			) : view === "terminal" ? (
-				store.remote ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {store.remote}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
+				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
 			) : (
 				<Running tab={tab} />
 			)}

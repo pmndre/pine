@@ -36,6 +36,20 @@ type Story = StoryObj<typeof meta>;
 
 export const Table: Story = {};
 
+export const Disclosures: Story = {
+	args: {
+		text: [
+			'<details><summary>Read the <strong>station report</strong> for <a href="https://example.org/archive">Wednesday</a> before filing a correction.</summary>',
+			"The gate counter missed the 08:10 train.",
+			"</details>",
+			"<details>",
+			"Extra counts from the east gate.",
+			"</details>",
+			"[![Platform plan](https://example.org/plan.png)](https://example.org/details)",
+		].join("\n\n"),
+	},
+};
+
 /** More columns than a phone has room for: the table scrolls sideways in a ScrollArea, the page does not, and the side with more beyond it fades. */
 export const WideTable: Story = { args: { text: wide } };
 
@@ -126,6 +140,23 @@ export const MarkdownFence: Story = {
 			"# Nested fence stays plain source",
 			"```",
 			"````",
+		].join("\n"),
+	},
+};
+
+/** Safe workspace-relative file links open in CodePanel in owner chats; escaping or unsafe links stay plain text. */
+export const LocalFileLinks: Story = {
+	args: {
+		where: { agent: "dev", session: "main", localFiles: true },
+		text: [
+			"Exported badges:",
+			"",
+			"- [Download left badge (.3mf)](exports/left.3mf)",
+			"- [Download right badge (.3mf)](exports/right%20badge.3mf)",
+			"- [docs/README.md](docs/README.md)",
+			"- Blocked traversal: [secret](../secret.txt)",
+			"- Blocked absolute path: [passwd](/etc/passwd)",
+			"- Blocked file URI: [local](file:///etc/passwd)",
 		].join("\n"),
 	},
 };

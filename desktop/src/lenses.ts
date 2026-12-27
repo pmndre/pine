@@ -1,4 +1,4 @@
-import type { BoardBrief, Conversation, GoalInfo, GroupList, Route, Schedule, SourceInfo, SwarmInfo, TodoEntry, WorkLists } from "./api.ts";
+import type { BoardBrief, Conversation, GoalInfo, Route, Schedule, SourceInfo, SwarmInfo, TodoEntry, WorkLists } from "./api.ts";
 import { type Standing, STANDING_WEIGHT } from "./standing.ts";
 import { DEFAULT_LENS, isLens, LENSES, type Lens } from "../electron/window-layout.ts";
 
@@ -27,16 +27,16 @@ export type GroupBy = (typeof GROUP_BY)[Lens][number];
 
 const GROUP_BY_LABEL: Record<GroupBy, string> = { agent: "Agent", time: "Time", none: "None", folder: "Folder", kind: "Kind" };
 
-/** What each lens can be filtered by. Several at once: the state ones (unread, working) widen each other, the others narrow. */
+/** What each lens can be filtered by. Several at once: the state ones (unread, working, drafts) widen each other, the others narrow. */
 export const FILTERS = {
-	all: ["unread", "working", "pinned"],
+	all: ["unread", "working", "drafts", "pinned"],
 	work: ["active", "needs"],
 	automations: ["errors"],
 } as const satisfies Record<Lens, readonly string[]>;
 
 export type Filter = (typeof FILTERS)[Lens][number];
 
-export const FILTER_LABEL: Record<Filter, string> = { unread: "Unread", working: "Working", pinned: "Pinned", active: "Active", needs: "Needs you", errors: "With errors" };
+export const FILTER_LABEL: Record<Filter, string> = { unread: "Unread", working: "Working", drafts: "Drafts", pinned: "Pinned", active: "Active", needs: "Needs you", errors: "With errors" };
 
 /**
  * What each lens keeps of its own: the group-by the owner chose (none chosen means the default for the scope) and the
@@ -178,8 +178,8 @@ export function defaultGroupBy(lens: Lens, scope: string[] = []): GroupBy {
 	return GROUP_BY[lens][0];
 }
 
-/** Automations has no Agent sections for one agent alone: it draws by kind then, and keeps the choice for a wider scope. */
-const agentOffered = (lens: Lens, scope: string[]) => lens === "all" || scope.length !== 1;
+/** Single-agent scope has no Agent sections: every lens drops `"agent"` when narrowed to one agent. */
+const agentOffered = (scope: string[]) => scope.length !== 1;
 
 /** Whether two group-by lists carry the exact same levels in the same order. */
 export function sameGroupBy(a: readonly GroupBy[], b: readonly GroupBy[]): boolean {
@@ -236,8 +236,8 @@ export function reorderGroupByIn<G extends string>(current: readonly G[], from: 
 export function groupBysOf(lens: Lens, scope: string[], group?: GroupBy | readonly GroupBy[]): GroupBy[] {
 	const raw = Array.isArray(group) ? group : group ? [group] : [];
 	const chosen = raw.length ? normalizeGroupBy(lens, raw) : [defaultGroupBy(lens, scope)];
-	const filtered = chosen.filter((g) => g !== "agent" || agentOffered(lens, scope));
-	return filtered.length ? filtered : [GROUP_BY[lens][0]];
+	const filtered = chosen.filter((g) => g !== "agent" || agentOffered(scope));
+	return filtered.length ? filtered : [defaultGroupBy(lens, scope)];
 }
 
 /** The primary (outermost) group-by a lens draws with. */
@@ -247,14 +247,13 @@ export function groupByOf(lens: Lens, scope: string[], group?: GroupBy | readonl
 
 /**
  * The grouping levels the view menu offers as checkboxes (excluding `none`, since unchecking all levels shows an
- * ungrouped list), the default first. With one agent shown there are no agents to group by: by folder is then the
- * default, and the agent mode is that agent's own list in the groups it keeps its conversations in, called Groups.
+ * ungrouped list), the default first. With one agent shown there are no agents to group by, so Folder is default.
  */
 export function groupByOptions(lens: Lens, scope: string[]): Array<{ value: Exclude<GroupBy, "none">; label: string }> {
 	const single = lens === "all" && scope.length === 1;
-	const list = GROUP_BY[lens].filter((g): g is Exclude<GroupBy, "none"> => g !== "none" && (g !== "agent" || agentOffered(lens, scope)));
+	const list = GROUP_BY[lens].filter((g): g is Exclude<GroupBy, "none"> => g !== "none" && (g !== "agent" || agentOffered(scope)));
 	const ordered = single ? ["folder" as const, ...list.filter((g) => g !== "folder")] : list;
-	return ordered.map((g) => ({ value: g, label: g === "agent" && single ? "Groups" : GROUP_BY_LABEL[g] }));
+	return ordered.map((g) => ({ value: g, label: GROUP_BY_LABEL[g] }));
 }
 
 // ---- activity -------------------------------------------------------------------------------------------
@@ -349,11 +348,11 @@ export const conversationKey = (agent: string, session: string) => `${agent}:${s
 /** Whether a conversation is in the Pinned section: pinned by the owner. */
 export const isPinned = (c: Conversation) => c.pinned;
 
-const DAY_MS = 86_400_000;
+export const isEphemeral = (c: Conversation) => c.session.startsWith("_t");
 
 const newestFirst = (x: Entry, y: Entry) => y.c.last - x.c.last;
 
-const newest = (entries: Entry[]) => Math.max(0, ...entries.map((e) => e.c.last));
+const newest = (entries: Entry[]) => entries.reduce((last, e) => Math.max(last, e.c.last), 0);
 
 export type Day = "today" | "yesterday" | "week" | "earlier" | "never";
 
@@ -367,32 +366,33 @@ export const DAY_LABEL: Record<Day, string> = {
 	never: "Not used yet",
 };
 
-function dayOfStart(ts: number, start: number): Day {
-	// A conversation nothing was said in yet (an agent's own one, before its first message) has no day.
-	if (ts <= 0) return "never";
-	if (ts >= start) return "today";
-	if (ts >= start - DAY_MS) return "yesterday";
-	if (ts >= start - 6 * DAY_MS) return "week";
-	return "earlier";
+/** Compute the boundaries once per list. Local days can be 23 or 25 hours long. */
+function daysAt(now: number): (ts: number) => Day {
+	const date = new Date(now);
+	const start = (daysAgo: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo).getTime();
+	const today = start(0), yesterday = start(1), week = start(6);
+	return (ts) => ts <= 0 ? "never" : ts >= today ? "today" : ts >= yesterday ? "yesterday" : ts >= week ? "week" : "earlier";
 }
 
 export function dayOf(ts: number, now: number): Day {
-	if (ts <= 0) return "never";
-	const midnight = new Date(now);
-	midnight.setHours(0, 0, 0, 0);
-	return dayOfStart(ts, midnight.getTime());
+	return daysAt(now)(ts);
 }
 
 /**
- * Whether a conversation passes the filters. Unread and Working widen each other (a conversation that calls for
- * something other than work counts as unread); Pinned narrows. `pinned` is the row's own pin, or its project's.
+ * Whether a conversation passes the filters. Unread, Working, and Drafts widen each other (waits/failed/unread count
+ * as unread, working/queued count as working, and unsent drafts count as drafts regardless of higher live standing);
+ * Pinned narrows. `pinned` is the row's own pin, or its project's.
  */
-export function passes(filters: readonly Filter[], pinned: boolean, standing: Standing | undefined): boolean {
+export function passes(filters: readonly Filter[], pinned: boolean, standing: Standing | undefined, draft = false): boolean {
 	if (filters.includes("pinned") && !pinned) return false;
 	const unread = filters.includes("unread");
 	const working = filters.includes("working");
-	if (!unread && !working) return true;
-	return standing === "working" || standing === "queued" ? working : standing !== undefined && unread;
+	const drafts = filters.includes("drafts");
+	if (!unread && !working && !drafts) return true;
+	if (drafts && (draft || standing === "draft")) return true;
+	if (working && (standing === "working" || standing === "queued")) return true;
+	if (unread && (standing === "waits" || standing === "failed" || standing === "unread")) return true;
+	return false;
 }
 
 /** A section of conversation rows across agents: Pinned, a day by time, or the one list. */
@@ -404,14 +404,11 @@ export interface EntrySection {
 
 /** By time: each day, from today back, in the order given in each (the newest first without one). Empty days are left out. (What is pinned is above every grouping: `Store.pinnedEntries`.) */
 export function timeSections(entries: Entry[], now: number, order: EntryOrder = newestFirst): EntrySection[] {
-	const sorted = [...entries].sort(order);
-	const midnight = new Date(now);
-	midnight.setHours(0, 0, 0, 0);
-	const start = midnight.getTime();
+	const dayOfEntry = daysAt(now);
 	const buckets: Record<Day, Entry[]> = { today: [], yesterday: [], week: [], earlier: [], never: [] };
-	for (const e of sorted) buckets[dayOfStart(e.c.last, start)].push(e);
+	for (const e of entries) buckets[dayOfEntry(e.c.last)].push(e);
 	const out: EntrySection[] = [];
-	for (const day of DAYS) if (buckets[day].length) out.push({ key: day, label: DAY_LABEL[day], entries: buckets[day] });
+	for (const day of DAYS) if (buckets[day].length) out.push({ key: day, label: DAY_LABEL[day], entries: buckets[day].sort(order) });
 	return out;
 }
 
@@ -446,71 +443,56 @@ export function threaded(rows: Conversation[]): Threaded[] {
 }
 
 /**
- * One agent's list as its section draws it: its own conversation with that one's branches (`head`), its groups,
- * then the conversations in no group (`rest`). A conversation branched from the main one stays with it, in no group.
+ * One agent's list as its section draws it: its conversations (`rest`) and trailing ephemeral sessions (`ephemeral`).
  */
 export interface AgentBody {
 	head: Threaded[];
-	groups: Array<{ name: string; rows: Threaded[] }>;
 	rest: Threaded[];
+	ephemeral: Threaded[];
 }
 
 /**
- * An agent's body from all its conversations. Groups are listed even when empty, as they are kept so; with `keep`
- * (filters on) only the conversations it keeps are, and a group left empty is not. `sort` is the side bar's order,
- * for the conversations and for the groups; without it, the order the agent keeps (`grouping.order`).
+ * An agent's body from all its conversations. With `keep` (filters on) only matching conversations stay.
+ * Ephemeral sessions (`_t...`) are always separated into `ephemeral` so they sit last underneath all other sessions.
  */
 export function agentBody(
 	rows: Conversation[],
-	grouping: GroupList,
 	titleOf: (session: string) => string,
 	keep?: (c: Conversation) => boolean,
-	sort: Sort = { by: [grouping.order === "name" ? "name" : "last"], up: grouping.order === "name" },
+	sort: Sort = DEFAULT_SORT,
 	standing?: (c: Conversation) => Standing | undefined,
 ): AgentBody {
-	const names = grouping.groups.map((g) => g.name);
-	const nameSet = new Set(names);
-	const byGroup = new Map<string, Conversation[]>();
-	const latestByGroup = new Map<string, number>();
-	for (const name of names) {
-		byGroup.set(name, []);
-		latestByGroup.set(name, -1);
-	}
 	const looseRows: Conversation[] = [];
+	const ephemeralRows: Conversation[] = [];
 	for (const c of rows) {
 		if (keep && !keep(c)) continue;
-		if (c.group && nameSet.has(c.group)) {
-			byGroup.get(c.group)!.push(c);
-			if (c.last > (latestByGroup.get(c.group) ?? -1)) latestByGroup.set(c.group, c.last);
-		} else {
-			looseRows.push(c);
-		}
+		if (isEphemeral(c)) ephemeralRows.push(c);
+		else looseRows.push(c);
 	}
 	const inOrder = compareBy<Conversation>(sort, (c) => c.last, (c) => titleOf(c.session), standing ? (c) => standingWeight(standing(c)) : undefined);
 	// In every list what is pinned first, then the order.
 	const ordered = (cs: Conversation[]) => [...cs].sort((x, y) => Number(y.pinned) - Number(x.pinned) || inOrder(x, y));
-	const order = [...names].sort(compareBy<string>(sort, (name) => latestByGroup.get(name) ?? -1, (name) => name, standing ? (name) => standingWeight(mostStanding(byGroup.get(name)!.map(standing))) : undefined));
-	const groups = order.map((name) => ({ name, rows: threaded(ordered(byGroup.get(name)!)) })).filter((g) => !keep || g.rows.length);
 	const loose = threaded(ordered(looseRows));
-	return { head: [], groups, rest: loose };
+	const ephemeral = threaded(ordered(ephemeralRows));
+	return { head: [], rest: loose, ephemeral };
 }
 
-export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.groups.length && !body.rest.length;
+export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.rest.length && !body.ephemeral.length;
 
 /** A node in the unified conversation grouping tree (1, 2, or 3 levels, or flat `"none"`). */
 export type ConversationNode =
 	| { kind: "none"; key: string; entries: Entry[]; children?: ConversationNode[] }
 	| { kind: "agent"; key: string; agent: string; entries: Entry[]; children?: ConversationNode[] }
-	| { kind: "group"; key: string; agent: string; group?: string; entries: Entry[]; children?: ConversationNode[] }
 	| { kind: "folder"; key: string; project?: Project; entries: Entry[]; children?: ConversationNode[] }
-	| { kind: "time"; key: string; day: Day; label: string; entries: Entry[]; children?: ConversationNode[] };
+	| { kind: "time"; key: string; day: Day; label: string; entries: Entry[]; children?: ConversationNode[] }
+	| { kind: "ephemeral"; key: string; agent?: string; entries: Entry[]; children?: ConversationNode[] };
 
 const nestKey = (prefix: string, part: string) => (prefix ? `${prefix}/${part}` : part);
 
 /**
  * Recursively partitions `entries` according to an ordered list of group-by levels (`agent`, `folder`, `time`, `none`).
- * One path for single-level and multi-level groupings alike. When `sole` is set (single-agent scope), `"agent"`
- * partitions by that agent's manual conversation groups (`Groups`).
+ * One path for single-level and multi-level groupings alike. Ephemeral sessions (`_t...`) stay with their agent when
+ * multi-agent grouping starts by agent, and otherwise collect into a trailing `"ephemeral"` section.
  */
 export function conversationTree(
 	levels: readonly GroupBy[],
@@ -520,13 +502,16 @@ export function conversationTree(
 		order: string[];
 		sole?: string;
 		filtered?: boolean;
-		groupsOf?: (agent: string) => GroupList;
 		pins: ReadonlySet<string>;
 		sort?: Sort;
 		standing?: (e: Entry) => Standing | undefined;
 		titleOf?: (e: Entry) => string;
 		nameOf?: (folder: string) => string;
 		entryOrder?: EntryOrder;
+		/** Optional root section-key prefix (e.g. a zone's section key) so nested fold keys stay isolated from the main list. */
+		prefix?: string;
+		/** Whether empty agents can appear at the root level (defaults to `!filtered`). */
+		keepEmpty?: boolean;
 	},
 ): ConversationNode[] {
 	const sort = input.sort ?? DEFAULT_SORT;
@@ -534,55 +519,53 @@ export function conversationTree(
 	const nameOf = input.nameOf ?? ((folder: string) => folder);
 	const standing = input.standing;
 	const entryOrder = input.entryOrder ?? compareBy<Entry>(sort, (e) => e.c.last, titleOf, standing ? (e) => standingWeight(standing(e)) : undefined);
+	const rootPrefix = input.prefix ?? "";
+	const allowEmptyRoot = input.keepEmpty ?? !input.filtered;
 	const split = (remaining: readonly GroupBy[], items: Entry[], prefix: string): ConversationNode[] => {
 		const [head, ...rest] = remaining;
 		if (!head) return [];
-		if (head === "none") return items.length ? [{ kind: "none", key: prefix || "all", entries: [...items].sort(entryOrder) }] : [];
-		if (head === "agent") {
-			if (input.sole) {
-				const grouping = input.groupsOf?.(input.sole) ?? { order: "recent", groups: [] };
-				const names = grouping.groups.map((g) => g.name);
-				const nameSet = new Set(names);
-				const byGroup = new Map<string, Entry[]>(names.map((n) => [n, []]));
-				const latestByGroup = new Map<string, number>(names.map((n) => [n, -1]));
-				const loose: Entry[] = [];
-				for (const e of items) {
-					if (e.c.group && nameSet.has(e.c.group)) {
-						byGroup.get(e.c.group)!.push(e);
-						if (e.c.last > (latestByGroup.get(e.c.group) ?? -1)) latestByGroup.set(e.c.group, e.c.last);
-					} else {
-						loose.push(e);
-					}
-				}
-				const orderedNames = [...names].sort(compareBy<string>(sort, (n) => latestByGroup.get(n) ?? -1, (n) => n, standing ? (n) => standingWeight(mostStanding(byGroup.get(n)!.map(standing))) : undefined));
-				const keepEmpty = !input.filtered && !rest.length && !prefix;
-				const out: ConversationNode[] = [];
-				for (const name of orderedNames) {
-					const bucket = [...byGroup.get(name)!].sort(entryOrder);
-					if (!bucket.length && !keepEmpty) continue;
-					const key = nestKey(prefix, `group:${name}`);
-					out.push({ kind: "group", key, agent: input.sole, group: name, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
-				}
-				if (loose.length) {
-					const bucket = [...loose].sort(entryOrder);
-					const key = nestKey(prefix, "ungrouped");
-					out.push({ kind: "group", key, agent: input.sole, group: undefined, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
-				}
-				return out;
-			}
-			const keepEmpty = !input.filtered && !rest.length && !prefix;
+		if (head === "agent" && !input.sole) {
+			const keepEmpty = allowEmptyRoot && !rest.length && prefix === rootPrefix;
 			const out: ConversationNode[] = [];
+			const byAgent = new Map<string, Entry[]>();
+			for (const e of items) {
+				let bucket = byAgent.get(e.agent);
+				if (!bucket) byAgent.set(e.agent, (bucket = []));
+				bucket.push(e);
+			}
 			for (const agent of input.order) {
-				const bucket = items.filter((e) => e.agent === agent).sort(entryOrder);
-				if (!bucket.length && !(keepEmpty && (input.groupsOf?.(agent).groups.length ?? 0) > 0)) continue;
+				const bucket = (byAgent.get(agent) ?? []).sort(entryOrder);
+				if (!bucket.length) continue;
 				const key = nestKey(prefix, `agent:${agent}`);
 				out.push({ kind: "agent", key, agent, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
 			}
 			return out;
 		}
+		const normal: Entry[] = [];
+		const ephemeral: Entry[] = [];
+		for (const e of items) (isEphemeral(e.c) ? ephemeral : normal).push(e);
+		const appendEphemeral = (out: ConversationNode[]) => {
+			if (ephemeral.length) {
+				out.push({
+					kind: "ephemeral",
+					key: nestKey(prefix, "ephemeral"),
+					...(input.sole ? { agent: input.sole } : {}),
+					entries: [...ephemeral].sort(entryOrder),
+				});
+			}
+			return out;
+		};
+		if (head === "none") {
+			const out: ConversationNode[] = normal.length ? [{ kind: "none", key: prefix || "all", entries: [...normal].sort(entryOrder) }] : [];
+			return appendEphemeral(out);
+		}
+		if (head === "agent") {
+			const out: ConversationNode[] = normal.length ? [{ kind: "none", key: prefix || "all", entries: [...normal].sort(entryOrder) }] : [];
+			return appendEphemeral(out);
+		}
 		if (!items.length) return [];
 		if (head === "folder") {
-			const fv = folderView(items, { filters: [], standing: standing ?? (() => undefined), pins: input.pins, sort, titleOf, nameOf });
+			const fv = folderView(normal, { filters: [], standing: standing ?? (() => undefined), pins: input.pins, sort, titleOf, nameOf });
 			const out: ConversationNode[] = [];
 			for (const project of fv.projects) {
 				const key = nestKey(prefix, projectKey(project.folder));
@@ -592,21 +575,29 @@ export function conversationTree(
 				const key = nestKey(prefix, "no-folder");
 				out.push({ kind: "folder", key, project: undefined, entries: fv.loose, ...(rest.length ? { children: split(rest, fv.loose, key) } : {}) });
 			}
-			return out;
+			return appendEphemeral(out);
 		}
 		if (head === "time") {
-			return timeSections(items, input.now, entryOrder).map((sec) => {
+			const out: ConversationNode[] = timeSections(normal, input.now, entryOrder).map((sec) => {
 				const key = nestKey(prefix, sec.key);
 				return { kind: "time" as const, key, day: sec.key as Day, label: sec.label ?? sec.key, entries: sec.entries, ...(rest.length ? { children: split(rest, sec.entries, key) } : {}) };
 			});
+			return appendEphemeral(out);
 		}
 		return [];
 	};
-	return split(levels, entries, "");
+	return split(levels, entries, rootPrefix);
 }
 
 /** Section keys along a conversation's path in `conversationTree`, from outermost to innermost. */
 export function revealSectionKeys(groups: readonly GroupBy[], agent: string, c: Conversation | undefined, sole: boolean, now: number): string[] {
+	if (c && isEphemeral(c)) {
+		if (!sole && groups[0] === "agent") {
+			const agentKey = `agent:${agent}`;
+			return [agentKey, nestKey(agentKey, "ephemeral")];
+		}
+		return ["ephemeral"];
+	}
 	const folder = c?.worktree?.repo ?? c?.folder;
 	const keys: string[] = [];
 	let prefix = "";
@@ -614,9 +605,7 @@ export function revealSectionKeys(groups: readonly GroupBy[], agent: string, c: 
 		const part =
 			g === "agent"
 				? sole
-					? c?.group
-						? `group:${c.group}`
-						: "ungrouped"
+					? ""
 					: `agent:${agent}`
 				: g === "folder"
 					? folder
@@ -701,9 +690,9 @@ function pinnedFirst<T>(rows: T[], key: (row: T) => string, pins: ReadonlySet<st
  * The filters applied to a project's rows: a project stays while one of its rows passes.
  * Pinned keeps every row of a pinned project.
  */
-export function filterProjects(list: Project[], filters: readonly Filter[], standing: (e: Entry) => Standing | undefined, pins: ReadonlySet<string>): Project[] {
+export function filterProjects(list: Project[], filters: readonly Filter[], standing: (e: Entry) => Standing | undefined, pins: ReadonlySet<string>, hasDraft?: (e: Entry) => boolean): Project[] {
 	if (!filters.length) return list;
-	const keep = (e: Entry, held: boolean) => passes(filters, e.c.pinned || held, standing(e));
+	const keep = (e: Entry, held: boolean) => passes(filters, e.c.pinned || held, standing(e), hasDraft?.(e) ?? false);
 	return list.flatMap((p) => {
 		const held = pins.has(projectKey(p.folder));
 		const entries = p.entries.filter((e) => keep(e, held));
@@ -722,16 +711,16 @@ export interface FolderView {
  * their parent repository), pinned ones first, with the filters applied (`filterProjects`); then what works in no
  * folder and passes the filters, the newest first.
  */
-export function folderView(entries: Entry[], input: { filters: readonly Filter[]; standing: (e: Entry) => Standing | undefined; pins: ReadonlySet<string>; sort?: Sort; titleOf?: (e: Entry) => string; nameOf?: (folder: string) => string }): FolderView {
-	const { filters, standing, pins, sort = DEFAULT_SORT, titleOf = (e) => e.c.session, nameOf = (folder) => folder } = input;
+export function folderView(entries: Entry[], input: { filters: readonly Filter[]; standing: (e: Entry) => Standing | undefined; hasDraft?: (e: Entry) => boolean; pins: ReadonlySet<string>; sort?: Sort; titleOf?: (e: Entry) => string; nameOf?: (folder: string) => string }): FolderView {
+	const { filters, standing, hasDraft, pins, sort = DEFAULT_SORT, titleOf = (e) => e.c.session, nameOf = (folder) => folder } = input;
 	// The side bar's order, for the folders and the conversations in each; what is pinned still comes first.
 	const rows = compareBy<Entry>(sort, (e) => e.c.last, titleOf, (e) => standingWeight(standing(e)));
 	const folders = compareBy<Project>(sort, (p) => p.last, (p) => nameOf(p.folder), (p) => standingWeight(mostStanding(p.entries.map(standing))));
 	const trees = compareBy<WorktreeGroup>(sort, (w) => w.last, (w) => w.branch, (w) => standingWeight(mostStanding(w.entries.map(standing))));
-	const inOrder = filterProjects(projects(entries), filters, standing, pins)
+	const inOrder = filterProjects(projects(entries), filters, standing, pins, hasDraft)
 		.map((p) => ({ ...p, entries: [...p.entries].sort(rows), worktrees: [...p.worktrees].sort(trees).map((w) => ({ ...w, entries: [...w.entries].sort(rows) })) }))
 		.sort(folders);
-	const loose = entries.filter((e) => !e.c.folder && !e.c.worktree && passes(filters, e.c.pinned, standing(e))).sort(rows);
+	const loose = entries.filter((e) => !e.c.folder && !e.c.worktree && passes(filters, e.c.pinned, standing(e), hasDraft?.(e) ?? false)).sort(rows);
 	return { projects: pinnedFirst(inOrder, (p) => projectKey(p.folder), pins), loose };
 }
 

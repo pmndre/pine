@@ -1,4 +1,5 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
+import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState } from "../../src/live-links.ts";
 import type { Bridge } from "../electron/preload.ts";
 import type { NearbyFound } from "./machines.ts";
 import type { Look } from "./theme.ts";
@@ -44,6 +45,8 @@ export type ServiceState = {
 			fingerprint?: string;
 			/** Whether that key differs from the one the owner trusted before (never trusted then: the machine is forgotten and added again), or is not known yet (`trustHostKey`). */
 			changed?: boolean;
+			/** Whether the failure may pass on its own (network drop, host asleep) while the bridge retries in the background. */
+			passing?: boolean;
 	  };
 
 /** How the sidebar indents rows under folders and agents: flush-left for wider titles, or along a subtle tree rail. */
@@ -63,15 +66,14 @@ export interface Prefs {
 	names?: Record<string, string>;
 	notify: boolean;
 	updates: boolean;
-	/** Whether an agent's open questions get their card above the composer; off: the thread shows them in full, and the owner answers by typing. Absent: on. */
-	questionCards?: boolean;
 	/** Whether a new conversation in a git repository starts in a worktree by default. Absent: on. */
 	worktreeByDefault?: boolean;
-	worktreeNudges?: boolean;
 	/** How the sidebar indents rows under folders and agents ("curved" by default for a rounded tree rail, "tree" for a straight rail, or "flush" for flush-left). */
 	sidebarLayout?: SidebarLayout;
 	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */
 	hoverPreviews?: boolean;
+	/** Optional BCP-47 speech language override for dictation and Read Aloud (unset = OS default / Android 14+ auto-switch). */
+	voiceLanguage?: string;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */
 	autoUpdate?: boolean;
 	/** The theme the window was last drawn in (theme.ts), so that it opens in it; none: pmndre. */
@@ -86,14 +88,121 @@ export interface Prefs {
 }
 
 export type { NotifyAction, NotifyOptions } from "../electron/notifications.ts";
+
+/** Progress event emitted by on-device text-to-speech across desktop and mobile bridges. */
+export type SpeechEvent =
+	| { type: "start"; id?: string }
+	| { type: "pulse"; id?: string }
+	| { type: "bars"; id?: string; bars: number[] }
+	| { type: "done"; id?: string; error?: string }
+	| { type: "remoteStop" };
+export type { OutgoingShare, OutgoingShareDownload, OutgoingShareFile, ShareAnchor, ShareOutcome, ShareSupport } from "../electron/share.ts";
 export type { Update, UpdaterState } from "../electron/updates.ts";
 export type { WindowAppearance, WindowAppearanceSupport, WindowMaterial } from "../electron/window-appearance.ts";
-export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths } from "../electron/window-layout.ts";
+export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths, ZoneViewSaved } from "../electron/window-layout.ts";
+import type { ShareSupport } from "../electron/share.ts";
 import type { WindowAppearance, WindowAppearanceSupport } from "../electron/window-appearance.ts";
 import type { ChromeLayout, EnvSidebar, WindowDraft, WindowLayout, WindowTabRef } from "../electron/window-layout.ts";
 
+export interface GuestShareEntry {
+	kind: "thinking" | "text" | "tool";
+	text?: string;
+	tool?: string;
+	subject?: string;
+	ok?: boolean;
+	ms?: number;
+	result?: string;
+	images?: string[];
+}
+
+export interface GuestShareTurn {
+	taskId: number;
+	kind?: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join" | "notice";
+	prompt: string;
+	at: number;
+	status: "pending" | "queued" | "running" | "done" | "failed" | "cancelled";
+	images: string[];
+	entries: GuestShareEntry[];
+	answer?: string;
+	answerImages?: string[];
+	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
+	notice?: { label: string; body: string; meta?: string[] };
+	silentStart?: boolean;
+}
+
+export interface GuestShareStreamEvent {
+	seq?: number;
+	ts: number;
+	kind:
+		| "started"
+		| "delta"
+		| "thinking"
+		| "tool"
+		| "tool_done"
+		| "message"
+		| "done"
+		| "failed"
+		| "cancelled"
+		| "guest_message"
+		| "room_message"
+		| "join_event"
+		| "notice";
+	taskId: number;
+	prompt?: string;
+	text?: string;
+	tool?: string;
+	subject?: string;
+	call?: string;
+	ok?: boolean;
+	ms?: number;
+	result?: string;
+	images?: string[];
+	answerImages?: string[];
+	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
+	notice?: { label: string; body: string; meta?: string[] };
+	silentStart?: boolean;
+}
+
+export interface GuestShareSnapshot {
+	shareId: string;
+	role?: ShareRole;
+	title: string;
+	hostName: string;
+	agent: { id: string; color?: string; initials?: string; description?: string };
+	session: string;
+	model?: string;
+	folder?: string;
+	branch?: string;
+	running: boolean;
+	turns: GuestShareTurn[];
+	agents?: RoomAgentInfo[];
+	seen?: ShareSeenState[];
+	workingAgents?: ShareAgentWorkingState[];
+}
+
+export type GuestShareState =
+	| { status: "connecting"; phase: "opening" | "reconnecting"; hostName?: string; snapshot?: GuestShareSnapshot; detail?: string }
+	| { status: "live"; snapshot: GuestShareSnapshot }
+	| { status: "offline"; hostName?: string; snapshot?: GuestShareSnapshot; detail?: string }
+	| { status: "invalid"; message: string }
+	| { status: "revoked"; message: string };
+
+export type GuestShareUpdate =
+	| { kind: "state"; state: GuestShareState }
+	| { kind: "event"; event: GuestShareStreamEvent }
+	| { kind: "meta"; title?: string; agent?: string; session?: string; agents?: RoomAgentInfo[] }
+	| { kind: "presence"; presence: SharePresenceEvent };
+
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
+	/** Present only when opened via a live conversation share link (`#share=` / `?shared=`). */
+	guestShare?: GuestShareState;
 	state: ServiceState;
 	/** Whether the event stream is up. */
 	connected?: boolean;
@@ -162,9 +271,11 @@ export interface AppState {
 	initialDraft?: WindowDraft;
 	/** Desktop-only: remote hosts currently displayed in any open window. */
 	openHosts?: string[];
+	/** Native outbound share sheet capabilities on this device; absent where none exists. */
+	share?: ShareSupport;
 }
 
-export type { AccessChange, AccessDevice, AccessProblem, AccessState } from "../electron/access/control.ts";
+export type { AccessChange, AccessDevice, AccessProblem, AccessState } from "../../src/access/prefs.ts";
 export type { LocalDaemon } from "./machines.ts";
 
 /**
@@ -176,14 +287,31 @@ export type AccessCalls = "access" | "setAccess" | "openPairing" | "copyPairingL
 /** The app's own update (`AppState.selfUpdate`): only the desktop app's bridge has these calls. */
 export type UpdateCalls = "installUpdate" | "onUpdate";
 
+export type { BrowserAudioMap, BrowserRoomAudio, BrowserTabAudio } from "../electron/browser-host.ts";
+
 /**
  * The agent's real browser laid over the panel (electron/browser-host.ts): only the desktop app's bridge has these
  * calls, and only for this computer's pine. Elsewhere the panel draws the pictures the daemon hands over.
  */
-export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "onBrowserPreempted";
+export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "browserAudio" | "browserMute" | "onBrowserPreempted" | "onBrowserAudio";
 
 /** Multi-window lifecycle and coordination calls: only the desktop app's bridge provides these. */
-export type WindowCalls = "newWindow" | "closeWindow" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone";
+export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onComputerFloat" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone" | "speechClaim" | "speechState" | "speechOwner" | "speechFocus" | "speechStopRemote" | "onSpeechClaimed" | "onSpeechOwner" | "onSpeechFocus";
+
+/** Continuous Read Aloud state held by another desktop window, shown in sibling windows' `ConvHead`. */
+export interface RemoteSpeechOwner {
+	agent: string;
+	session: string;
+	title: string;
+	speaking: boolean;
+	loading?: boolean;
+}
+
+/** On-device neural TTS voice pack calls: provided by desktop and mobile apps; web client and preview leave them out. */
+export type VoiceModelCalls = "voiceModelsStatus" | "voiceModelSelect" | "voiceModelDownload" | "voiceModelCancel" | "voiceModelDelete" | "onVoiceModels";
+
+/** On-device wake-word spotter ("Hey Pine" / "Pine") calls: desktop app only for now. */
+export type WakeWordCalls = "wakeWordStatus" | "wakeWordSetEnabled" | "wakeWordSetPhrase" | "wakeWordCancelDownload" | "wakeWordDeleteModel" | "onWakeWord" | "onWakeWordTriggered";
 
 /** A file handed in by the OS share sheet (Android `ACTION_SEND` / iOS Share Extension). */
 export interface SharedFile {
@@ -218,6 +346,95 @@ export interface ShareTarget {
 	rank: number;
 }
 
+/** Native mobile push notification status (Android FCM / iOS APNs). */
+export interface PushStatus {
+	supported: boolean;
+	platform: "android" | "ios";
+	permission: "granted" | "denied" | "prompt";
+	enabled: boolean;
+	liveActivities: boolean;
+	liveActivitiesSupported?: boolean;
+	promotedAllowed?: boolean;
+	firebaseReady?: boolean;
+	deviceId: string;
+	pushKey: string;
+	token?: string;
+	liveStartToken?: string;
+}
+
+/** Download/install state of one on-device neural TTS voice pack. */
+export type VoiceModelStatus = "not_installed" | "downloading" | "installed" | "error";
+
+/** Declarative voice pack entry returned by the native voice model manager. */
+export interface VoiceModelInfo {
+	id: string;
+	name: string;
+	engine: "supertonic";
+	languages: string[];
+	sizeBytes: number;
+	installedBytes: number;
+	license: string;
+	licenseNote?: string;
+	status: VoiceModelStatus;
+	/** Download / extraction progress in `0..1` while `status === "downloading"`. */
+	progress?: number;
+	error?: string;
+}
+
+/** Current active voice, bounded storage usage, and downloadable neural voice catalog. */
+export interface VoiceModelsState {
+	/** `"system"` for OS TTS, or the installed pack id. */
+	active: string;
+	totalBytes: number;
+	maxBytes: number;
+	models: VoiceModelInfo[];
+}
+
+/** Supported on-device wake phrases. */
+export type WakeWordPhrase = "hey-pine" | "pine";
+
+/** Download/install state of the on-device wake-word model. */
+export type WakeWordModelStatus = "not_installed" | "downloading" | "installed" | "error";
+
+/** Why wake-word microphone capture is currently paused. */
+export type WakeWordPauseReason = "dictating" | "speaking" | "hidden" | "sleep";
+
+/** Live runtime state of the on-device wake-word spotter. */
+export type WakeWordRuntimeState = "off" | "downloading" | "starting" | "listening" | "paused" | "error";
+
+/** On-device wake-word status snapshot sent from the native host to the page. */
+export interface WakeWordState {
+	supported: boolean;
+	enabled: boolean;
+	phrase: WakeWordPhrase;
+	modelStatus: WakeWordModelStatus;
+	/** Download / extraction progress in `0..1` while `modelStatus === "downloading"`. */
+	progress?: number;
+	modelSizeBytes: number;
+	installedBytes: number;
+	license: string;
+	state: WakeWordRuntimeState;
+	pauseReason?: WakeWordPauseReason;
+	error?: string;
+}
+
+/** Emitted when the on-device wake-word spotter hears the configured phrase. */
+export interface WakeWordTriggerEvent {
+	phrase: WakeWordPhrase;
+	keyword: string;
+	at: number;
+}
+
+/** Deep-link target delivered when the owner taps a mobile system notification. */
+export interface NotificationTap {
+	machineId?: string;
+	agent?: string;
+	session?: string;
+	approvalId?: string;
+	questionId?: number;
+	alertId?: string;
+}
+
 /** Order agents for share pickers and Direct Share targets: active first, then `main`, then alphabetical. */
 export function orderShareAgents<T extends { id: string }>(agents: readonly T[], activeAgent?: string): T[] {
 	return [...agents].sort((a, b) => {
@@ -233,9 +450,21 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
+	/** Live shared conversation updates (web client share links only). */
+	onGuestShare?: (fn: (update: GuestShareUpdate) => void) => () => void;
+	/** Post a message (and optional uploaded `share:<file>` media refs) to a `role === "chat"` shared conversation (web client share links only). */
+	guestSharePost?: (text: string, name?: string, media?: string[]) => Promise<{ ok: boolean; taskId: number; ts: number }>;
+	/** Upload an image/media attachment (base64 bytes) to a `role === "chat"` shared conversation (web client share links only). */
+	guestShareUpload?: (dataBase64: string) => Promise<{ ok: boolean; file: string; ref: string; urlToken: string; mime: string }>;
+	/** Ask a room agent in a `role === "chat"` shared conversation (runs sandboxed on that agent's Pine). */
+	guestShareAsk?: (agent: string, text: string, name?: string, grantId?: string) => Promise<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>;
+	/** Send ephemeral typing indicator in a `role === "chat"` shared conversation (web client share links only). */
+	guestShareTyping?: (active: boolean, name?: string) => void;
+	/** Send ephemeral read receipt in a `role === "chat"` shared conversation (web client share links only). */
+	guestShareSeen?: (taskId: number, name?: string) => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
 	/** WSL on Windows: its distributions, and the pine the app carries brought into one. The desktop app's only. */
@@ -255,6 +484,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	copyFile?: Bridge["copyFile"];
 	/** Downloads a file or ZIP archive from an allowed daemon download endpoint (desktop app and web client). */
 	download?: Bridge["download"];
+	/** Opens the device's native share sheet (macOS ShareMenu, iOS UIActivityViewController, Android ACTION_SEND, Web Share API). */
+	share?: Bridge["share"];
 	/**
 	 * Where the daemon's pictures, video and sound are fetched from, set by a bridge whose page
 	 * fetches them from another address than the app's scheme (the mobile app's, on its own origin; the web client's, whose page asks its bridge for the bytes).
@@ -307,6 +538,16 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	clearShare?: (shareId: string) => Promise<void>;
 	/** Publish recent conversations and agents as Direct Share targets in the OS share sheet (Android). */
 	setShareTargets?: (targets: ShareTarget[]) => Promise<void>;
+	/** Notify native mobile background playback session state (Android / iOS only). */
+	speechSession?: (opts: { active: boolean; title?: string; subtitle?: string }) => Promise<void>;
+	/** Native mobile push notifications (Android / iOS only). */
+	pushStatus?: () => Promise<PushStatus>;
+	pushEnable?: (enabled: boolean) => Promise<PushStatus>;
+	pushSetLiveActivities?: (enabled: boolean) => Promise<PushStatus>;
+	pushSync?: () => Promise<void>;
+	pushOpenSettings?: (section?: "notifications" | "live") => Promise<void>;
+	pushTest?: () => Promise<{ ok: boolean; error?: string }>;
+	onNotificationTap?: (fn: (tap: NotificationTap) => void) => () => void;
 	/**
 	 * Look for computers that announce themselves on this network (ADR 0005), for as long as the page
 	 * listens: told every computer found, each time the list changes. Set by a bridge that can look (the

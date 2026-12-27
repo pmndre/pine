@@ -77,12 +77,13 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.checker` | unset | Swarm answer-checker model (`provider/model-id`); unset uses the agent's model. `/swarm` fails if missing ([boards.md](boards.md)). |
 | `defaults.introduce` | `true` | Each agent introduces itself once in its first reply to you ([agents.md](agents.md)). |
 | `defaults.replySuggestions` | `true` | Agents append a short predicted follow-up reply (`<pine-next>`) at the end of owner-facing answers (no extra model turn), shown as Tab-acceptable ghost text in the composer. |
+| `defaults.chatTitles` | `true` | Name unnamed owner conversations at the end of an answer (`<pine-title>`, no extra model turn), and refresh sparingly when the topic shifts (every 6 owner messages or after a 30-minute break). Legacy string values (`"ask"`/`"auto"` -> `true`, `"off"` -> `false`) still load. Manual names never change automatically, manual **Regenerate Title** stays available when off, and agent-facing conversation lists keep owner-written topics. |
 | `defaults.browser` | `pine` | `"chrome"` uses your Chrome, Brave, or Edge with pine's extension in owner conversations ([mcp.md](mcp.md)). |
 | `defaults.search` | unset | Default search engine: `brave`, `keenable`, `duckduckgo`. Unset: `brave` if `BRAVE_API_KEY` set, else `keenable` if `KEENABLE_API_KEY` set, else `duckduckgo` ([mcp.md](mcp.md)). |
-| `defaults.standardSkills` | `true` | Load read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. Overridden per agent by `standardSkills`. |
+| `defaults.standardSkills` | `false` | Load read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. Overridden per agent by `standardSkills`. |
 | `defaults.subagentWait` | `agent` | Sub-agent wait default: `agent` (per-call `wait`), `always`, `never` (plain `tasks` returns immediately and delivers answers later; pools, `worktree`, swarms, goals, and non-owner runs still wait). Overridden by `subagents.wait`. |
 | `defaults.bashTimeoutSec` | `900` | Max seconds per shell command (15 min; range 5–86400; restart required). Models cannot raise it; background commands are exempt ([coding.md](coding.md)). |
-| `defaults.taskTimeoutSec` | `7200` | Max seconds per task (2 h; range 30–604800; restart required). |
+| `defaults.taskTimeoutSec` | `7200` | Max seconds a task can sit idle with no activity (no streaming, tool calls, or turn progress) before stopping (2 h; range 0–604800, `0` = off; restart required). Active tasks keep running, and waiting on sub-agents or approvals doesn't count. |
 | `defaults.idleMs` | `15m` | Duration before closing an idle live session (resumes from disk later). |
 | `defaults.settings` | `{}` | pi settings merged into every agent, e.g. `{ "compaction": { "reserveTokens": 8000 } }`. |
 
@@ -90,12 +91,12 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 
 | Key | Default | Meaning |
 |---|---|---|
-| `limits.maxConcurrentRuns` | `8` | Max active model runs across all agents (range 1–64). Waiting runs release their slot. Match `-np` on local servers or use `limits.models`. |
+| `limits.maxConcurrentRuns` | `8` | Shared limit on active runs for models without a `limits.models` entry (`pine.json`: any positive integer; `set_setting`: 1–64). Waiting runs release their slot. Match `-np` on local servers. |
 | `limits.maxBackgroundPerAgent` | `2` | Max concurrent unattended background event runs per agent (daemon-wide cap is `max(1, floor(maxConcurrentRuns / 2))`). |
-| `limits.backgroundTimeoutSec` | `600` | Max seconds for unattended background event runs (further capped by `taskTimeoutSec`). |
+| `limits.backgroundTimeoutSec` | `600` | Hard wall-clock cap in seconds for unattended background event runs (further capped by `taskTimeoutSec` when non-zero). |
 | `limits.models` | `{}` | Per-model concurrency `{ "provider/model-id": <1..64> }`, each with its own queue. Also edited via `configure_model` (`runs`) or Settings > Models; dropped when the model or server is removed. |
-| `limits.maxSubagents` | `4` | Default `subagents.maxParallel` per conversation (range 1–32). |
-| `limits.maxPoolTasks` | `100` | Max tasks in one pool `subagent` call (range 1–1000; [boards.md](boards.md)). |
+| `limits.maxSubagents` | `4` | Default `subagents.maxParallel` per conversation (`pine.json`: any positive integer; `set_setting`: 1–32). |
+| `limits.maxPoolTasks` | `100` | Maximum tasks per `subagent` [pool call](boards.md#sub-agent-pools) (`pine.json`: any positive integer; `set_setting`: 1–1000). |
 | `limits.maxDelegationDepth` | `3` | Max depth of chained `delegate` calls. |
 | `limits.maxDownloadMb` | `200` | Max download size in MB for `download` (range 1–100000). |
 | `limits.maxEventHops` | `8` | Events beyond this hop count from an outside trigger are not routed. |
@@ -119,7 +120,8 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 
 | Key | Default | Meaning |
 |---|---|---|
-| `cleanup.conversationDays` | `7` | Days before deleting inactive conversations (excludes main, pinned, grouped, open-tab, subscribed, scheduled). `0` = forever. |
+| `cleanup.conversationDays` | `7` | Days before deleting inactive conversations (excludes main, pinned, zoned, open-tab, subscribed, scheduled). `0` = forever. |
+| `cleanup.archiveDays` | `7` | Days before deleting conversations in the Archive zone. `0` = forever. |
 | `cleanup.runDays` | `7` | Days to keep finished sub-agent and delegated run logs (`sessions/_tasks/`). `0` = keep with conversation. |
 | `cleanup.scratchDays` | `7` | Days before deleting untouched files in sandbox `tmp/`. `0` = forever. |
 | `cleanup.cacheMb` | `1024` | Max MB for an agent's private home caches (npm, pip, browser); oldest evicted first. `0` = unlimited. |
@@ -185,14 +187,14 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | `model` | from `defaults` | Agent model (`provider/model-id`). |
 | `thinking` | from `defaults` | Reasoning level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). |
 | `settings` | from `defaults` | pi settings merged over `defaults.settings`; overrides `agents/<id>/settings.json`. |
-| `taskTimeoutSec` | from `defaults` | Max seconds per task. |
+| `taskTimeoutSec` | from `defaults` | Max idle seconds with no activity before stopping (`0` = off). |
 | `idleMs` | from `defaults` | Duration before closing an idle live session. |
 
 ### Tools and extensions
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tools` | `read`, `bash`, `edit`, `write` | pi built-in tools from `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`. `pine init` and `create_agent` enable all seven. |
+| `tools` | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | pi built-in tools enabled for owner turns (all seven by default). |
 | `mcp` | `{}` | Per-agent MCP servers (overrides same-named global server). Optional `"session"` scopes to one conversation. |
 | `globalMcp` | `true` | Global MCP servers inherited: `true` (all listing this agent), `false` (none), or array of server names (must exist in `pine.json`). |
 | `sources` | `{}` | Per-agent event sources; optional `"session"` scopes to one conversation ([sources.md](sources.md)). |
@@ -200,7 +202,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | `schedules` | `[]` | Per-agent schedules (`name` and `task` required, plus one of `cron`, `every`, `at`, `start: true`; optional `session`, `topic`, `payload`, `catchUp`; [events.md](events.md)). |
 | `extensions` | `[]` | Extra pi extension paths (must exist). |
 | `skills` | `[]` | Extra skill folders (must exist). Own `skills/` needs no entry; folders inside `workspace` are agent-editable, outside are read-only. |
-| `standardSkills` | `defaults.standardSkills` (`true`) | Boolean; override whether this agent loads read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. |
+| `standardSkills` | `defaults.standardSkills` (`false`) | Boolean; override whether this agent loads read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. |
 | `bashTimeoutSec` | from `defaults` | Longest shell command, in seconds. |
 | `bashDeny` | `[]` | Regexes rejecting matching shell commands (convenience guard, not a boundary). |
 
@@ -209,7 +211,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | Key | Default | Meaning |
 |---|---|---|
 | `delegates` | `["*"]` | Agents it may delegate to (`*` = all except main; name main explicitly to include it; `[]` hides `delegate`). Runs at the stricter of caller and callee mode. |
-| `subagents` | enabled (`maxParallel`: `limits.maxSubagents`, `mcp`: `true`, `wait`: `defaults.subagentWait`) | `false`, or `{ "enabled"?, "maxParallel"?, "tools"?, "mcp"?, "wait"? }`: `tools` narrows theirs; `mcp: false` strips MCP servers; `wait` (`agent`, `always`, `never`) overrides `defaults.subagentWait`. |
+| `subagents` | enabled (`maxParallel`: `limits.maxSubagents`, `mcp`: `true`, `wait`: `defaults.subagentWait`) | `true` for defaults, `false` to disable, or `{ "enabled"?, "maxParallel"?, "tools"?, "mcp"?, "wait"? }`. `maxParallel` accepts any positive integer, including a value from `"${NAME}"`. `tools` restricts which tools sub-agents can use; `mcp: false` excludes MCP servers; `wait` (`agent`, `always`, `never`) overrides `defaults.subagentWait`. |
 | `publish` | `[]` | Topic patterns allowed for `publish_event` (`+` single level, trailing `#` only; empty hides tool). |
 | `listen` | `[]` | Non-pine topic patterns (owner topics, `hook/<name>`) this agent's own routes may hear. Rejects `#`, `+`, or prefixes `approval`, `agent`, `pine`, `state`, `timer`, `board`, `question`, `source`, `out` ([events.md](events.md)). |
 | `state.read` | `["#"]` | Shared state key patterns this agent may read. |
@@ -267,6 +269,7 @@ pi's model file, passed through by pine. Holds custom model servers and newly ad
 ```
 
 - **Naming**: `provider/model-id` (e.g. `studio/deepseek-v4.1-flash`).
+- For a custom provider with `"api": "anthropic-messages"`, set `baseUrl` to the server root (e.g. `https://example.org/gateway`). Pine reads `/v1/models` under that address when listing, adding or refreshing models. The Anthropic SDK appends `/v1/messages` for chat.
 - **Hot reload**: changes to `models.json`, `auth.json`, and model keys in `.env` apply on the next turn without restarting pine.
 - **Fields**: `contextWindow` (`512`–`10000000`) must match per-slot context (`-c / slots`); `maxTokens` defaults to `min(8192, floor(contextWindow / 2))` and must be `< contextWindow`; add `"image"` to `input` only for vision models; `compat` suppresses fields plain llama.cpp servers reject.
 - Full schema: `node_modules/@earendil-works/pi-coding-agent/docs/models-configuration.md`.

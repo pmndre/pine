@@ -22,11 +22,11 @@ Pine draws its trust line at entry, not by what a conversation later reads:
 
 Every tool call passes the `tool_call` handler, in this order:
 
-1. For `bash`: `bashDeny`, the `find /` (`WHOLE_DISK`) refusal in a sandbox, the time limit capped
+1. For `bash`: outside `bypass`, `bashDeny`, the `find /` (`WHOLE_DISK`) refusal in a sandbox, the time limit capped
    at `bashTimeoutSec`, `background` refused where no conversation can be told
-   (`backgroundRefused`), no shell in `safe` mode on a machine without a sandbox, and without a
-   sandbox `pineOwn` (`src/actions.ts`), which checks the command line for pine's home, pine's
-   code, the `pine` binary, and the control port.
+   (`backgroundRefused`), no shell in `safe` mode on a machine without a sandbox, and in `auto`
+   (without a sandbox, outside `bypass`) `pineOwn` (`src/actions.ts`), which checks the command
+   line for pine's home, pine's code, the `pine` binary, and the control port.
 2. Plan mode (`live.mode() === "plan"`): anything `classify()` does not call `look` is refused
    with `PLAN_REFUSAL`.
 3. `ownAsks`: in sandboxed `safe` and `manual` mode, guards writes to the agent's own memory,
@@ -38,24 +38,24 @@ Every tool call passes the `tool_call` handler, in this order:
 5. Shell in a sandbox (`!isOpen(live.variant())`): `named()` (`reaches` in `src/access.ts`) asks
    before the command; a `~` that means the owner's home is refused with the path written out.
 6. Browser local addresses (`localTarget` in `src/net.ts`, `allowLocal`):
-   - Link-local and cloud metadata hosts (`isMetadataHost`: `169.254.0.0/16`, `fe80::/10`,
+   - In `bypass` mode, all local/LAN/metadata/control-port targets auto-allow with zero prompts.
+   - Outside `bypass`, link-local and cloud metadata hosts (`isMetadataHost`: `169.254.0.0/16`, `fe80::/10`,
      `fd00:ec2::254`, `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`)
-     and pine's control port are hard-blocked in every mode, including `bypass`.
-   - Ordered `permissions` rules are checked for `("browser:local", local.key)`: `deny` blocks in
-     every mode; `allow` passes; `ask` prompts even for loopback in `auto`.
-   - Otherwise: `bypass` allows; loopback (`isLoopbackHost`: `127.0.0.1`, `localhost`, `::1`)
+     and pine's control port are hard-blocked.
+   - Ordered `permissions` rules are checked for `("browser:local", local.key)`: `deny` blocks outside `bypass`; `allow` passes; `ask` prompts even for loopback in `auto`.
+   - Otherwise: loopback (`isLoopbackHost`: `127.0.0.1`, `localhost`, `::1`)
      auto-allows in `auto` mode; LAN and other private hosts ask once per `host:port` per
      conversation and offer `persist` to save a `browser:local` rule.
 7. App control (`appTarget` in `src/computer.ts`, `allowApp`): refused when `!live.wide()`.
    Ordered `permissions` rules are checked for `("computer", appName)` (or `"screen"` for
-   whole-screen capture): `deny` blocks in every mode; `allow` passes. Otherwise `bypass` allows,
+   whole-screen capture): `deny` blocks outside `bypass`; `allow` passes. Otherwise `bypass` allows,
    and other modes ask once per app per conversation, offering both "every app" for the
    conversation and `persist` to save a `computer` rule.
 8. `classify()` gives the class, permission coordinates `(permAction, permTarget)` are computed,
    and `matchPermission()` checks global then per-agent `permissions`:
-   - `deny` blocks in every mode, including `bypass`.
+   - `mode === "bypass"`: passes unconditionally (skips `deny`, `approve`, `ask`, `critical`, `manual`).
    - Otherwise, in order:
-     1. `mode === "bypass"`: passes.
+     1. `ruleEffect === "deny"`: blocks.
      2. `ruleEffect === "allow"`: passes.
      3. `agent.approve` match or MCP server `"approve": "always"`: asks every time (no `remember`
         or `persist`).
@@ -126,13 +126,15 @@ Classes: `look`, `local`, `reach`, `send`, `tell`, `own`, `critical`, `setup`.
     container credentials, LaunchAgents/systemd/autostart, `.git/config`, `.git/hooks`, `.husky`)
     and `isGitRunPath()`.
 - **`SETUP_TOOLS` (`src/tools.ts`)**: confirm by their own tiers instead of the generic tool gate:
-  - *Every mode (including `bypass`)*: secret `inputs` dialogs, `sign_in`/`sign_out`/`sign_in_mcp_server`,
-    `add_extension`/`update_extension`/`remove_extension`, `add_source_type`/`remove_source_type`,
-    `remove_agent`, shortening `cleanup` retention, and shared `board_remove`.
-  - *Outside `bypass` (including `auto`)*: local-command `add_mcp_server` (runs host code),
-    `add_route` with `run_command` or `trust: "owner"`, `add_source` with `own` (trust elevation),
-    widening `set_setting` (`checked.wider`), `update_agent` setting `mode: "bypass"`, and
-    `cleanup` with `trashDays: 0`.
+  - *Every mode (including `bypass`, only when owner input/tokens are needed)*: secret `inputs`
+    dialogs and interactive `sign_in` OAuth/token prompts (`ownerPrompter`).
+  - *Outside `bypass` (including `auto`)*: host-code installs/updates/removals
+    (`add_extension`/`update_extension`/`remove_extension`, `add_source_type`/`remove_source_type`),
+    `sign_out`, `remove_agent`, shortening `cleanup` retention, `clean_workspace` ask/early sweeps,
+    shared `board_remove`, local-command `add_mcp_server` (runs host code), `add_route` with
+    `run_command` or `trust: "owner"`, `add_source` with `own` (trust elevation), widening
+    `set_setting` (`checked.wider`), `update_agent` setting `mode: "bypass"`, and `cleanup` with
+    `trashDays: 0`.
   - *Sandboxed modes only (`routineAsks()`: `safe` and `manual`)*: routine sources, remote MCP
     servers without secrets, schedules, skills, creating or renaming agents, non-widening settings,
     plain routes, model servers and models, and conversation or group management.
@@ -146,9 +148,9 @@ Classes: `look`, `local`, `reach`, `send`, `tell`, `own`, `critical`, `setup`.
   stays `safe` (and gets no shell without a sandbox).
 - `effectiveLevel()` forces every untrusted (`~u`) run to `safe`. Owner conversations follow
   `stricter(sessionLevel, live.cap)` directly; `bypass` never pauses.
-- `live.variant()` picks `"open"` when `live.wide()` (`auto`/`bypass` in owner chats),
-  `"restricted"` for untrusted (`~u`) runs, and `"normal"` for sandboxed owner chats
-  (`safe`/`manual`).
+- `live.variant()` picks `"bypass"` when `effectiveLevel() === "bypass"`, `"open"` when
+  `live.wide()` (`auto` in owner chats), `"restricted"` for untrusted (`~u`) runs, and `"normal"`
+  for sandboxed owner chats (`safe`/`manual`).
 - `shellEnv()` builds a child's environment from an allow-list; without a sandbox it is the
   owner's own, minus the daemon's variables and names matching `SECRET_NAME`. On macOS it sets
   `CFFIXED_USER_HOME` and `CLANG_MODULE_CACHE_PATH` to the private home.

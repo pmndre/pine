@@ -1,10 +1,14 @@
 // The control API, typed. Every call goes through the main process, which holds the token.
 import { bridge, MEDIA_BASE } from "./bridge.ts";
+import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as buildMediaVariant, type MediaThumbWidth } from "./lib/media-variant.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
-import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignWorkspaceInfo } from "../../src/design.ts";
+import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
+import type { GuestShareSnapshot } from "./bridge.ts";
+import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -116,7 +120,13 @@ async function call<T>(method: "GET" | "POST", url: string, body?: unknown): Pro
 
 const get = <T>(url: string) => call<T>("GET", url);
 /** A file's bytes, which the main process hands on as base64. */
-export const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+export function bytesOf(base64: string): Uint8Array<ArrayBuffer> {
+	// Uint8Array.from on a string first collects every character into an intermediate array.
+	const raw = atob(base64);
+	const bytes = new Uint8Array(raw.length);
+	for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+	return bytes;
+}
 const post = <T>(url: string, body: unknown = {}) => call<T>("POST", url, body);
 const e = encodeURIComponent;
 const qs = (o: Record<string, string | number | undefined>) => {
@@ -179,7 +189,7 @@ export interface Task {
 	id: number;
 	agent: string;
 	session: string;
-	kind: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify";
+	kind: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join" | "notice";
 	prompt: string;
 	status: "pending" | "running" | "done" | "failed" | "cancelled";
 	created: number;
@@ -189,7 +199,8 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	reply?: unknown;
+	meta: { images?: unknown[]; shareMedia?: string[]; toolImages?: string[]; label?: string; noticeMeta?: string[]; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; tainted?: string; answers?: number; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -227,7 +238,9 @@ export interface AgentInfo {
 	delegates: string[];
 	/** Number of enabled event subscriptions reaching this agent (its own plus global ones), when > 0. */
 	subscriptions?: number;
-	/** True while the owner has paused this agent's event subscriptions. */
+	/** Number of schedules reaching this agent (its own plus global task schedules), when > 0. */
+	schedules?: number;
+	/** True while the owner has paused this agent's event subscriptions and schedules. */
 	subscriptionsPaused?: boolean;
 	/** Why its model cannot answer, where the daemon can tell: no sign-in, or the stand-in's command is missing. */
 	modelProblem?: string;
@@ -260,25 +273,37 @@ export interface Conversation {
 	branch?: { from: string; at?: number };
 	/** The worktree it works in: a checkout of its own of its folder's repository, on a branch pine/<name>. */
 	worktree?: { branch: string; base: string; path: string; repo: string };
-	/** The group of the agent's conversations it is in. A branch is in its original's. */
-	group?: string;
+	/** The custom sidebar zone this conversation belongs to, if any. */
+	zone?: string;
+	/** Epoch ms when this conversation was placed in the Archive zone, if archived. */
+	archived?: number;
 }
 
-/** An agent's groups of conversations, empty ones too, and how its list is sorted. */
-export interface GroupList {
-	order: "recent" | "name";
-	groups: Array<{ name: string; conversations: number }>;
+/** A cross-agent sidebar zone generalizing Pinned. */
+export interface Zone {
+	id: string;
+	name: string;
+	icon?: string;
+	onlyHere: boolean;
+	members: string[];
 }
 
-/** What removing a group took with it: its conversations (the main one stays) and what was set up for them. */
-export interface GroupRemoved {
-	group: string;
-	removed: string[];
-	kept: string[];
-	unsubscribed: string[];
-	sources: string[];
-	servers: string[];
-	worktrees: string[];
+import type { SidebarFavorite } from "../electron/window-layout.ts";
+
+/** Durable owner sidebar preferences synced across devices via `/ui/sidebar`. */
+export interface UiSidebar {
+	colored?: Record<string, string>;
+	named?: Record<string, string>;
+	pinned?: string[];
+	pinnedOnlyHere?: boolean;
+	onlyShowInZones?: boolean;
+	showArchive?: boolean;
+	showEphemeral?: boolean;
+	zoneViews?: Record<string, { global?: boolean; group?: string; sort?: string; filters?: string[]; layout?: "flush" | "tree" | "curved" }>;
+	foldedZones?: string[];
+	grouped?: Record<string, string>;
+	sorted?: Record<string, string>;
+	favorites?: SidebarFavorite[];
 }
 
 /** A conversation's worktree and where it stands against what it was made from. */
@@ -334,12 +359,12 @@ export interface GoalInfo {
 	event?: string;
 }
 
-/** A question an agent asked its owner, as pine cleaned it (src/types.ts): a header of a few words, two to six options or none. */
+/** A question an agent asked its owner, as pine cleaned it (src/types.ts): a header of a few words, two or more options or none. */
 export interface AskedQuestion {
 	question: string;
 	header?: string;
 	/** The answers it offers, the recommended one first; none: the owner answers by typing. */
-	options?: Array<{ label: string; description?: string }>;
+	options?: Array<{ label: string; description?: string; media?: string; image?: string }>;
 	/** Several of `options` may be picked. */
 	multiSelect?: true;
 	/** When it was asked (the daemon's clock, ms): a message steered into the turn before this does not answer it. */
@@ -385,7 +410,6 @@ export interface Approval {
 	root?: number;
 	/** Owning conversation provenance resolved by the daemon. */
 	session?: string;
-	group?: string;
 	folder?: string;
 	branch?: string;
 	title?: string;
@@ -398,7 +422,7 @@ export interface Approval {
 	remember?: string;
 	holds?: string;
 	persist?: { action: string; target: string; label: string };
-	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
+	inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>;
 	choices?: string[];
 }
 
@@ -423,6 +447,7 @@ export interface TodoEntry {
 	agent: string;
 	session: string;
 	items: Todo[];
+	updated?: number;
 }
 
 /** Ongoing work across every agent: boards, step lists, goals and swarms. */
@@ -443,6 +468,16 @@ export interface BoardBrief {
 	counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 }
 
+/** In-place numeric progress on a board task (updated by `board_progress`, control API, or background command output). */
+export interface BoardProgress {
+	current: number;
+	total?: number;
+	unit?: string;
+	label?: string;
+	etaSec?: number;
+	updatedAt: number;
+}
+
 /** A task or a note of a board. Its text is an agent's (or the owner's) and is drawn as plain text. */
 export interface BoardItem {
 	id: number;
@@ -456,6 +491,7 @@ export interface BoardItem {
 	/** A sub-agent has it. */
 	sub: boolean;
 	result?: string;
+	progress?: BoardProgress;
 	after: number[];
 	/** The tasks an open task still waits for. */
 	waits: number[];
@@ -496,11 +532,20 @@ export type FileChange =
 	| { op: "copy" | "move"; paths: string[]; into: string }
 	| { op: "delete"; paths: string[] };
 
+export interface RestoredAttachment {
+	name: string;
+	size: number;
+	data: string;
+	mimeType?: string;
+}
+
 export interface UndoResult {
 	task: number;
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	stopped: number;
 	waiting?: boolean;
@@ -511,7 +556,7 @@ export interface UndoResult {
 	/** Going back to an earlier message (`to`): how many messages were taken back, it and every later one. */
 	taken?: number;
 	/** Later messages that still waited their turn and were withdrawn with it, oldest first: nothing brings them back but the owner. */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; attachments?: RestoredAttachment[]; body?: string }>;
 }
 
 export interface WithdrawResult {
@@ -520,6 +565,8 @@ export interface WithdrawResult {
 	prompt?: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	steered?: number;
 }
@@ -576,6 +623,334 @@ export interface Setting {
 	live: boolean;
 }
 
+export interface AgentImportAutomations {
+	sources: string[];
+	routes: string[];
+	schedules: string[];
+}
+
+export interface AgentImportResult {
+	id: string;
+	description?: string;
+	version?: string;
+	workspace: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	missingEnv: string[];
+	automations: AgentImportAutomations;
+	disabledItems: AgentImportAutomations;
+	dryRun: boolean;
+}
+
+export type CatalogBundleKind = "agent" | "plugin";
+
+export type CatalogAuthor = string | { name?: string; email?: string; url?: string };
+
+export type CatalogFormat = "marketplace" | "ard";
+
+export interface CatalogPluginEntry {
+	name: string;
+	description?: string;
+	version?: string;
+	source: string;
+	sourceType: "local" | "git" | "ard";
+	kind: CatalogBundleKind;
+	mediaType?: string;
+	identifier?: string;
+	capabilities?: string[];
+	representativeQueries?: string[];
+	installable?: boolean;
+	tags?: string[];
+	author?: CatalogAuthor;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	commit?: string;
+	error?: string;
+}
+
+export type A2ATaskState =
+	| "TASK_STATE_SUBMITTED"
+	| "TASK_STATE_WORKING"
+	| "TASK_STATE_COMPLETED"
+	| "TASK_STATE_FAILED"
+	| "TASK_STATE_CANCELED"
+	| "TASK_STATE_INPUT_REQUIRED"
+	| "TASK_STATE_REJECTED"
+	| "TASK_STATE_AUTH_REQUIRED";
+
+export type A2ARole = "ROLE_USER" | "ROLE_AGENT";
+
+export interface A2APart {
+	text?: string;
+	data?: unknown;
+	url?: string;
+	raw?: string;
+	filename?: string;
+	mediaType?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AMessage {
+	messageId: string;
+	role: A2ARole;
+	parts: A2APart[];
+	contextId?: string;
+	taskId?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AArtifact {
+	artifactId: string;
+	name?: string;
+	description?: string;
+	parts: A2APart[];
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ATaskStatus {
+	state: A2ATaskState;
+	message?: A2AMessage;
+	timestamp: string;
+}
+
+export interface A2ATask {
+	id: string;
+	contextId: string;
+	status: A2ATaskStatus;
+	artifacts?: A2AArtifact[];
+	history?: A2AMessage[];
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AAgentInterface {
+	url: string;
+	protocolBinding: string;
+	protocolVersion: string;
+}
+
+export interface A2AAgentExtension {
+	uri: string;
+	description?: string;
+	required?: boolean;
+	params?: Record<string, unknown>;
+}
+
+export interface A2ASkill {
+	id: string;
+	name: string;
+	description: string;
+	tags: string[];
+	inputModes?: string[];
+	outputModes?: string[];
+}
+
+export interface A2AAgentCard {
+	name: string;
+	description: string;
+	version: string;
+	supportedInterfaces: A2AAgentInterface[];
+	capabilities: {
+		streaming: boolean;
+		pushNotifications: boolean;
+		stateTransitionHistory?: boolean;
+		extensions?: A2AAgentExtension[];
+	};
+	defaultInputModes: string[];
+	defaultOutputModes: string[];
+	skills: A2ASkill[];
+}
+
+export interface A2ACardResponse {
+	cards: A2AAgentCard[];
+	card?: A2AAgentCard;
+}
+
+export interface A2ASendResponse {
+	task: A2ATask;
+}
+
+export interface A2ATaskStatusUpdateEvent {
+	taskId: string;
+	contextId: string;
+	status: A2ATaskStatus;
+	final?: boolean;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ATaskArtifactUpdateEvent {
+	taskId: string;
+	contextId: string;
+	artifact: A2AArtifact;
+	append?: boolean;
+	lastChunk?: boolean;
+	metadata?: Record<string, unknown>;
+}
+
+export type P2PSourceKind = "peer" | "share";
+
+export interface P2PCatalogEntry {
+	sourceKind: P2PSourceKind;
+	sourceId: string;
+	sourceName: string;
+	hostName: string;
+	peerId: string;
+	online: boolean;
+	canInvoke: boolean;
+	agentId: string;
+	card: A2AAgentCard;
+	exportable: boolean;
+}
+
+export interface P2PCatalogSource {
+	kind: P2PSourceKind;
+	id: string;
+	name: string;
+	hostName: string;
+	peerId: string;
+	online: boolean;
+	canInvoke: boolean;
+	refreshedAt?: number;
+	error?: string;
+	entries: P2PCatalogEntry[];
+}
+
+export interface P2PCatalogSnapshot {
+	sources: P2PCatalogSource[];
+	entries: P2PCatalogEntry[];
+}
+
+export interface P2PCloneResult extends AgentImportResult {
+	sourceKind: P2PSourceKind;
+	sourceId: string;
+	remoteAgent: string;
+	sha256: string;
+	bytes: number;
+}
+
+export interface CatalogView {
+	id: string;
+	name: string;
+	source: string;
+	format?: CatalogFormat;
+	builtin?: boolean;
+	enabled: boolean;
+	manifestPath?: string;
+	catalogName?: string;
+	catalogDescription?: string;
+	commit?: string;
+	refreshedAt?: string;
+	error?: string;
+	entries: CatalogPluginEntry[];
+}
+
+export interface CatalogBundleProvenance {
+	catalog?: string;
+	source: string;
+	plugin: string;
+	version?: string;
+	commit?: string;
+	importedAt: string;
+	kind: CatalogBundleKind;
+}
+
+export interface CatalogAttachPluginResult {
+	agentId: string;
+	plugin: string;
+	version?: string;
+	description?: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	missingEnv: string[];
+	dryRun: boolean;
+}
+
+export type CatalogInstallMode = "agent" | "attach";
+
+export type CatalogInstallResult =
+	| {
+			mode: "agent";
+			catalog: string;
+			plugin: string;
+			provenance: CatalogBundleProvenance;
+			result: Omit<AgentImportResult, "automations"> & { automations?: AgentImportAutomations };
+	  }
+	| {
+			mode: "attach";
+			catalog: string;
+			plugin: string;
+			provenance: CatalogBundleProvenance;
+			result: CatalogAttachPluginResult;
+	  };
+
+export interface AgentExportOptions {
+	include?: string[];
+	includeSoul?: boolean;
+	includeTools?: boolean;
+	includeMemory?: boolean;
+	includeAutomations?: boolean;
+	includeDefaults?: boolean;
+	skills?: string[];
+	mcpServers?: string[];
+	automations?: {
+		sources?: string[];
+		routes?: string[];
+		schedules?: string[];
+	};
+	version?: string;
+}
+
+export interface ExportWorkspaceFileInfo {
+	name: "AGENTS.md" | "SOUL.md" | "TOOLS.md" | "MEMORY.md";
+	exists: boolean;
+	bytes: number;
+	required: boolean;
+	defaultIncluded: boolean;
+}
+
+export interface ExportMcpItem {
+	name: string;
+	requiredEnv: string[];
+}
+
+export interface ExportAutomationItem {
+	kind: "source" | "route" | "schedule";
+	name: string;
+	requiredEnv: string[];
+}
+
+export interface AgentExportInventory {
+	agentId: string;
+	filename: string;
+	description?: string;
+	workspaceFiles: ExportWorkspaceFileInfo[];
+	skills: string[];
+	mcpServers: ExportMcpItem[];
+	automations: ExportAutomationItem[];
+	defaults: {
+		model?: string;
+		mode: string;
+		thinking: string;
+		toolCount: number;
+	};
+}
+
+export interface AgentExportPreview {
+	agentId: string;
+	filename: string;
+	description?: string;
+	version: string;
+	skills: string[];
+	mcpServers: string[];
+	workspaceFiles: string[];
+	includedFiles: string[];
+	automations: AgentImportAutomations;
+	requiredEnv: string[];
+	dryRun: true;
+}
+
 export interface AgentDetail {
 	id: string;
 	main: boolean;
@@ -613,9 +988,9 @@ export interface AgentDetail {
 	read: string[];
 	write: string[];
 	/** What pine removes by itself that this agent sets differently, and the folders of its workspace swept by age. */
-	cleanup?: { conversationDays?: number; ephemeralDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
+	cleanup?: { conversationDays?: number; archiveDays?: number; ephemeralDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
 	/** The settings for all agents, which hold where it sets nothing. */
-	defaultCleanup?: { conversationDays: number; ephemeralDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
+	defaultCleanup?: { conversationDays: number; archiveDays: number; ephemeralDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
 	holdings: { conversations: string[]; sources: string[]; servers: string[]; schedules: string[]; skills: string[]; designs?: string[]; routes: string[]; files: number; outside: boolean };
 	files: { instructions?: string; soul?: string; tooling?: string; memory?: string; rules?: string };
 }
@@ -626,7 +1001,7 @@ export type Tidy = "auto" | "ask" | "off";
 /** What pine's home holds, in bytes, by what it is (GET /storage). */
 export interface Storage {
 	total: number;
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number };
+	pine: { database: number; log: number; media: number; thumbs?: number; snapshots: number; sources: number; shares?: number };
 	agents: Array<{ id: string; conversations: number; runs: number; workspace: number; designs: number; trash: number; scratch: number; caches: number; home: number }>;
 	/** Worktrees no conversation works in any more. */
 	orphans: Array<{ path: string; branch: string; repo: string; bytes: number; left?: number }>;
@@ -734,6 +1109,8 @@ export interface Schedule {
 	when: string;
 	task?: string;
 	next?: number;
+	/** True while the owning agent's subscriptions and schedules are paused. */
+	paused?: boolean;
 	topic: string;
 	/** Its times as the form takes them: one of the four. */
 	cron?: string;
@@ -785,7 +1162,7 @@ export interface ModelServer {
 	baseUrl: string;
 	key: string;
 	/** `limit`: how many runs that model takes at a time, where it has a number of its own. */
-	models: Array<{ id: string; contextWindow?: number; images: boolean; reasoning: boolean; limit?: number }>;
+	models: Array<{ id: string; contextWindow?: number; images: boolean; video?: boolean; reasoning: boolean; limit?: number }>;
 	/** What holds for a model that has no number of its own: pine's limit for all. */
 	runs?: number;
 }
@@ -993,7 +1370,7 @@ export interface BackgroundJob {
 
 export interface Status {
 	limiter: Record<string, unknown>;
-	running: Array<{ task: number; agent: string; session: string; kind: string; started?: number; parent?: number; label?: string; origin?: { agent: string; session: string } }>;
+	running: Array<{ task: number; agent: string; session: string; kind: string; started?: number; parent?: number; label?: string; model?: string; thinking?: string; origin?: { agent: string; session: string } }>;
 	queued?: QueuedTask[];
 	background?: BackgroundJob[];
 	sessions: Array<{ agent: string; session: string; busy: boolean; tainted?: string; trust: string; mode: string; context?: { percent?: number; window?: number; tokens?: number }; cost?: CostUse; quota?: Quota }>;
@@ -1007,7 +1384,23 @@ export interface Status {
 
 // ---- the calls -----------------------------------------------------------------------------------
 
-const a = (agent: string) => `/agents/${e(agent)}`;
+/** Peer alias from `<agent>@<peer>`, or `undefined` for a local agent. */
+export const peerOf = (agent?: string): string | undefined => {
+	if (!agent) return undefined;
+	const at = agent.indexOf("@");
+	return at > 0 && at < agent.length - 1 ? agent.slice(at + 1) : undefined;
+};
+
+/** Control API path prefix for an agent — routes `<agent>@<peer>` through the peer proxy. */
+export const agentBasePath = (agent: string) => {
+	const at = agent.indexOf("@");
+	if (at > 0 && at < agent.length - 1) {
+		return `/peers/proxy/${e(agent.slice(at + 1))}/agents/${e(agent.slice(0, at))}`;
+	}
+	return `/agents/${e(agent)}`;
+};
+const a = agentBasePath;
+const peerRoot = (peer?: string) => (peer ? `/peers/proxy/${e(peer)}` : "");
 const s = (session: string) => `?session=${e(session)}`;
 
 // ---- pine's manual (src/manual.ts: chapters, lookUp) --------------------------------------------------
@@ -1049,7 +1442,9 @@ export interface WorktreeNudge {
 }
 
 export interface OpenConversation {
-	folder: { folder?: string; repo?: boolean; workspace: string };
+	title?: string;
+	titled?: boolean;
+	folder: { folder?: string; repo?: boolean; needsBypass?: string; workspace: string };
 	model: { model?: string; override?: string; modelProblem?: string };
 	thinking?: { thinking: string; override?: string };
 	mode?: { mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; level: string };
@@ -1072,11 +1467,31 @@ export const api = {
 	post,
 	agents: () => get<AgentInfo[]>("/agents"),
 	status: () => get<Status>("/status"),
-	models: (opts?: { all?: boolean }) => get<string[]>(opts?.all ? "/models?all=1" : "/models"),
+	models: (opts?: { all?: boolean }, peer?: string) => get<string[]>(`${peerRoot(peer)}/models${opts?.all ? "?all=1" : ""}`),
 	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions?ephemeral=1`),
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
+	regenerateTitle: (agent: string, session: string) => post<{ title: string }>(`${a(agent)}/title/regenerate`, { session }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
+	// Cross-agent sidebar zones. A pine older than zones has none: an empty list.
+	zones: () =>
+		get<{ zones: Zone[]; pinnedAt: number; order?: string[]; archived?: Record<string, number> }>("/zones").catch(() => ({
+			zones: [] as Zone[],
+			pinnedAt: 0,
+			order: undefined as string[] | undefined,
+			archived: {} as Record<string, number>,
+		})),
+	addZone: (opts?: { name?: string; icon?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
+		post<{ zone: Zone; zones: Zone[]; order?: string[]; archived?: Record<string, number> }>("/zones", { action: "add", ...(opts ?? {}) }),
+	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
+	setZoneIcon: (id: string, icon: string | null) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "icon", id, icon }),
+	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
+	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "move", id, to }),
+	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "remove", id }),
+	setZone: (items: Array<{ agent: string; session: string }>, zone: string | null) =>
+		post<{ zones: Zone[]; archived?: Record<string, number> }>("/zones", { action: "set", items, zone }),
+	archiveSessions: (items: Array<{ agent: string; session: string }>, archived: boolean) =>
+		post<{ archived: Record<string, number>; zones: Zone[] }>("/zones", { action: "archive", items, archived }),
 	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {
 		try {
 			return await get<Bookmark[]>(`${a(agent)}/bookmarks${s(session)}`);
@@ -1087,80 +1502,93 @@ export const api = {
 	},
 	addBookmark: (agent: string, session: string, mark: NewBookmark) => post<Bookmark>(`${a(agent)}/bookmarks`, { session, action: "add", ...mark }),
 	removeBookmark: (agent: string, session: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/bookmarks`, { session, action: "remove", id }),
-	// Groups of an agent's conversations. A pine older than groups has none: an empty list.
-	groups: (agent: string) => get<GroupList>(`${a(agent)}/groups`).catch((): GroupList => ({ order: "recent", groups: [] })),
-	setGroup: (agent: string, session: string, group: string | null) => post<{ session: string; group?: string; moved: string[] }>(`${a(agent)}/group`, { session, group }),
-	addGroup: (agent: string, name: string) => post<{ group: string }>(`${a(agent)}/groups`, { action: "add", name }),
-	renameGroup: (agent: string, name: string, to: string) => post<{ group: string }>(`${a(agent)}/groups`, { action: "rename", name, to }),
-	removeGroup: (agent: string, name: string) => post<GroupRemoved>(`${a(agent)}/groups`, { action: "remove", name }),
 	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
 	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),
 	openConversation: (agent: string, session: string) => get<OpenConversation>(`${a(agent)}/open${s(session)}`),
-	folder: (agent: string, session: string) => get<{ folder?: string; repo?: boolean; workspace: string }>(`${a(agent)}/folder${s(session)}`),
+	folder: (agent: string, session: string) => get<{ folder?: string; repo?: boolean; needsBypass?: string; workspace: string }>(`${a(agent)}/folder${s(session)}`),
 	sessionModel: (agent: string, session: string) => get<{ model?: string; override?: string; modelProblem?: string }>(`${a(agent)}/model${s(session)}`),
 	sessionThinking: (agent: string, session: string) => get<{ thinking: string; override?: string }>(`${a(agent)}/thinking${s(session)}`),
 	sessionMode: (agent: string, session: string) => get<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; level: string }>(`${a(agent)}/mode${s(session)}`),
 	/** The conversations of an agent that have a folder; with `dir`, those that work in that folder (pine says which, whatever way the path is written). */
 	folders: (agent: string, dir?: string) => get<Array<{ session: string; folder: string }>>(`${a(agent)}/folders${dir ? `?in=${encodeURIComponent(dir)}` : ""}`),
-	setFolder: (agent: string, session: string, folder: string | null) => post<{ folder?: string; repo?: boolean }>(`${a(agent)}/folder`, { session, folder }),
+	setFolder: (agent: string, session: string, folder: string | null) => post<{ folder?: string; repo?: boolean; needsBypass?: string }>(`${a(agent)}/folder`, { session, folder }),
 	programs: (agent: string, session: string) => get<Program[]>(`${a(agent)}/programs${s(session)}`),
 	/** The browser of a conversation, for the panel beside it: where it is, what the owner does in it, an address the owner opens. */
 	browser: (agent: string, session: string) => get<BrowserState>(`${a(agent)}/browser${s(session)}`),
 	browserInput: (agent: string, session: string, ops: unknown[]) => post<BrowserState>(`${a(agent)}/browser/input`, { session, ops }),
 	browserOpen: (agent: string, session: string, url: string) => post<BrowserState>(`${a(agent)}/browser/open`, { session, url }),
 	browserInspect: (agent: string, session: string, x: number, y: number) => post<{ element: (Omit<DesignSelection, "file"> & { url: string }) | null }>(`${a(agent)}/browser/inspect`, { session, x, y }),
+	/** Live app-control preview state and owner-only window focus for a conversation. */
+	computer: (agent: string, session: string) => get<ComputerState>(`${a(agent)}/computer${s(session)}`),
+	computerFocus: (agent: string, session: string) => post<{ ok: boolean }>(`${a(agent)}/computer/focus`, { session }),
 	design: (agent: string, session: string) => get<DesignState>(`${a(agent)}/design${s(session)}`),
 	setDesign: (
 		agent: string,
 		session: string,
-		patch: Omit<Partial<DesignState>, "workspace" | "activeFile" | "preset" | "selection"> & {
+		patch: Omit<Partial<DesignState>, "workspace" | "scope" | "activeFile" | "preset" | "selection"> & {
 			workspace?: string | null;
+			scope?: DesignScope | null;
 			activeFile?: string | null;
 			preset?: DesignState["preset"] | null;
 			selection?: DesignState["selection"] | null;
 		},
 	) => post<DesignState>(`${a(agent)}/design`, { session, ...patch }),
-	designWorkspaces: (agent: string) => get<{ root: string; workspaces: DesignWorkspaceInfo[] }>(`${a(agent)}/design/workspaces`),
-	designWorkspace: (agent: string, workspace: string) => get<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace?name=${e(workspace)}`),
-	createDesignWorkspace: (agent: string, body: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }) =>
+	designWorkspaces: (agent: string, session?: string) =>
+		get<{ root: string; sessionRoot?: string; agentRoot?: string; workspaces: DesignWorkspaceInfo[] }>(
+			`${a(agent)}/design/workspaces${session ? `?session=${e(session)}` : ""}`,
+		),
+	designWorkspace: (agent: string, workspace: string, opts?: { session?: string; scope?: DesignScope }) =>
+		get<{ workspace: DesignWorkspaceInfo }>(
+			`${a(agent)}/design/workspace?name=${e(workspace)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
+		),
+	createDesignWorkspace: (agent: string, body: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean; session?: string; scope?: DesignScope }) =>
 		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace`, body),
-	renameDesignWorkspace: (agent: string, workspace: string, name: string) =>
-		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/rename`, { workspace, name }),
-	deleteDesignWorkspace: (agent: string, workspace: string) => post<{ ok: boolean }>(`${a(agent)}/design/workspace/delete`, { workspace }),
-	updateDesignLayout: (agent: string, workspace: string, frames: DesignFrameLayout[]) =>
-		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/layout`, { workspace, frames }),
-	createDesignFrame: (agent: string, body: { workspace: string; title?: string; preset?: DesignPreset; file?: string }) =>
+	renameDesignWorkspace: (agent: string, workspace: string, name: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/rename`, { workspace, name, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	deleteDesignWorkspace: (agent: string, workspace: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ ok: boolean }>(`${a(agent)}/design/workspace/delete`, { workspace, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	moveDesignWorkspaceScope: (agent: string, body: { session: string; workspace: string; scope: DesignScope; toScope: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/move-scope`, body),
+	updateDesignLayout: (agent: string, workspace: string, frames: DesignFrameLayout[], opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/layout`, { workspace, frames, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	createDesignFrame: (agent: string, body: { workspace: string; title?: string; preset?: DesignPreset; file?: string; session?: string; scope?: DesignScope }) =>
 		post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/frame/create`, body),
-	writeDesignFrame: (agent: string, workspace: string, file: string, text: string) =>
-		post<{ size: number }>(`${a(agent)}/design/frame/write`, { workspace, file, text }),
-	duplicateDesignFrame: (agent: string, workspace: string, file: string) =>
-		post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/frame/duplicate`, { workspace, file }),
-	renameDesignFrame: (agent: string, workspace: string, file: string, to: string) =>
-		post<{ workspace: DesignWorkspaceInfo; file: string }>(`${a(agent)}/design/frame/rename`, { workspace, file, to }),
-	deleteDesignFrame: (agent: string, workspace: string, file: string) =>
-		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/frame/delete`, { workspace, file }),
+	writeDesignFrame: (agent: string, workspace: string, file: string, text: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ size: number }>(`${a(agent)}/design/frame/write`, { workspace, file, text, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	duplicateDesignFrame: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/frame/duplicate`, { workspace, file, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	renameDesignFrame: (agent: string, workspace: string, file: string, to: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo; file: string }>(`${a(agent)}/design/frame/rename`, { workspace, file, to, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	deleteDesignFrame: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/frame/delete`, { workspace, file, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
 	importDesignFile: (
 		agent: string,
-		body: { workspace?: string; name: string; data: string; encoding: "utf8" | "base64"; width?: number; height?: number },
+		body: { workspace?: string; name: string; data: string; encoding: "utf8" | "base64"; width?: number; height?: number; session?: string; scope?: DesignScope },
 	) => post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/import-file`, body),
-	importDesignFolder: (agent: string, sourceDir: string, name?: string) =>
-		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/import-folder`, { sourceDir, ...(name ? { name } : {}) }),
-	designBundle: (agent: string, workspace: string, file: string) =>
+	importDesignFolder: (agent: string, sourceDir: string, name?: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/import-folder`, { sourceDir, ...(name ? { name } : {}), ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	designBundle: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
 		get<{ file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean; etag?: string }>(
-			`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}`,
+			`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
 		),
-	designBundleIfChanged: (agent: string, workspace: string, file: string, etag?: string) =>
+	designBundleIfChanged: (agent: string, workspace: string, file: string, etag?: string, opts?: { session?: string; scope?: DesignScope }) =>
 		get<
 			| { unchanged: true; etag: string }
 			| { unchanged?: false; file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean; etag?: string }
-		>(`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}${etag ? `&etag=${e(etag)}` : ""}`),
-	designExport: (agent: string, workspace: string, file: string) =>
-		get<{ name: string; html: string }>(`${a(agent)}/design/export?workspace=${e(workspace)}&file=${e(file)}`),
+		>(`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}${etag ? `&etag=${e(etag)}` : ""}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`),
+	designExport: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
+		get<{ name: string; html: string }>(
+			`${a(agent)}/design/export?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
+		),
 	designExportFile: (
 		agent: string,
-		body: { workspace: string; file: string; format: "pdf" | "png"; width?: number; height?: number; scale?: number },
+		body: { workspace: string; file: string; format: "pdf" | "png"; width?: number; height?: number; scale?: number; session?: string; scope?: DesignScope },
 	) => post<{ mime: string; base64: string }>(`${a(agent)}/design/export`, body),
+	designAssetFile: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
+		get<{ mime: string; base64: string }>(
+			`${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
+		),
 	/** This app shows the browser itself: said again and again, so that the agent's browser opens no window of its own. */
 	browserEmbedded: () => post<{ ok: boolean }>("/browser/embedded"),
 	/** A command of an answer that the owner ran in the app's terminal is still running, or has ended: the conversation is told. */
@@ -1170,6 +1598,9 @@ export const api = {
 	setSwarm: (agent: string, session: string, what: { objective: string } | { action: "pause" | "resume" | "clear" }) => post<{ swarm?: SwarmInfo; cleared?: boolean }>(`${a(agent)}/swarm`, { session, ...what }),
 	goal: (agent: string, session: string) => get<{ goal?: GoalInfo }>(`${a(agent)}/goal${s(session)}`),
 	setGoal: (agent: string, session: string, what: { objective: string } | { action: "pause" | "resume" | "clear" }) => post<{ goal?: GoalInfo; cleared?: boolean }>(`${a(agent)}/goal`, { session, ...what }),
+	/** Ask an ephemeral side question (`/btw`) without steering, pausing a goal, or mutating history. */
+	btw: (agent: string, session: string, question: string) => post<{ id: string }>(`${a(agent)}/btw`, { session, question, wait: false }),
+	cancelBtw: (agent: string, id: string) => post<{ cancelled: boolean }>(`${a(agent)}/btw/cancel`, { id }),
 	todos: (agent: string, session: string) => get<Todo[]>(`${a(agent)}/todos${s(session)}`),
 	live: (agent: string, session: string) => get<{ events: PineEvent[]; running: number[] }>(`${a(agent)}/live${s(session)}`),
 	/** The usage windows of the conversation's provider: {} for a provider without them. */
@@ -1190,16 +1621,19 @@ export const api = {
 	},
 	boardPost: (where: number | { agent: string; session: string }, text: string, kind: "task" | "note" = "task") =>
 		typeof where === "number" ? post<{ board: number; id: number }>(`/boards/${where}/post`, { text, kind }) : post<{ board: number; id: number }>(`${a(where.agent)}/boards/post`, { session: where.session, text, kind }),
-	boardAct: (item: number, action: "reopen" | "answer" | "done" | "remove", text?: string) => post<{ ok: boolean }>(`/boards/items/${item}`, { action, text }),
+	boardAct: (item: number, action: "reopen" | "answer" | "done" | "remove" | "progress", text?: string, progress?: Omit<BoardProgress, "updatedAt"> | null) => post<{ ok: boolean }>(`/boards/items/${item}`, { action, text, ...(progress !== undefined ? { progress } : {}) }),
 	boardRemove: (id: number) => post<{ removed: boolean }>(`/boards/${id}/remove`),
-	history: (agent: string, session: string, limit = 40) => get<Task[]>(`/tasks${qs({ agent, session, limit })}`),
+	history: (agent: string, session: string, opts: number | { limit?: number; after?: number; before?: number } = 40) => {
+		const q = typeof opts === "number" ? { limit: opts } : { limit: opts.limit ?? 40, after: opts.after, before: opts.before };
+		return get<Task[]>(`/tasks${qs({ agent, session, ...q })}`);
+	},
 	tasks: (agent?: string, limit = 50) => get<Task[]>(`/tasks${qs({ agent, limit })}`),
 	/** One task, as the daemon has it on record. */
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it
 	// in a terminal of this computer, so an agent of another machine's pine is not told (`runs`: false): it has no terminal here.
-	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(runs ? { via: "app" } : {}) }),
-	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
+	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[], designChips?: SentDesignChip[], target?: PromptTarget) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(designChips?.length ? { designChips } : {}), ...(runs ? { via: "app" } : {}), ...(target ? { target } : {}) }),
+	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[]; model?: string; thinking?: string }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
 	cancel: (task: number) => post<{ cancelled: boolean }>(`/tasks/${task}/cancel`),
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),
 	withdraw: (task: number) => post<WithdrawResult>(`/tasks/${task}/withdraw`),
@@ -1246,8 +1680,10 @@ export const api = {
 	questions: (status: "open" | "answered" | "cancelled" | "all" = "open") => get<KeptQuestion[]>(`/questions${qs({ status, limit: 200 })}`),
 	answerQuestion: (id: number, answer: string) => post<{ decided: boolean; task?: number }>(`/questions/${id}/answer`, { answer }),
 	cancelQuestion: (id: number) => post<{ decided: boolean }>(`/questions/${id}/cancel`, {}),
-	tabs: () => get<{ tabs: Array<{ agent: string; session: string }>; active: number; code?: boolean; notify?: boolean }>("/ui/tabs"),
+	tabs: () => get<{ tabs: Array<{ agent: string; session: string; title?: string }>; active: number; code?: boolean; notify?: boolean; titled?: boolean }>("/ui/tabs"),
 	saveTabs: (tabs: Array<{ agent: string; session: string }>, active: number, code: boolean) => post<{ ok: boolean }>("/ui/tabs", { tabs, active, code }),
+	sidebar: () => get<{ sidebar: UiSidebar | null }>("/ui/sidebar"),
+	saveSidebar: (sidebar: UiSidebar) => post<{ sidebar: UiSidebar }>("/ui/sidebar", sidebar),
 	events: (topic?: string, limit = 200) => get<PineEvent[]>(`/events${qs({ topic, limit })}`),
 	emit: (topic: string, payload: unknown) => post<{ id: number }>("/events", { topic, payload }),
 	state: (pattern = "#") => get<Array<{ key: string; value: unknown; ts?: number; source?: string }>>(`/state?key=${e(pattern)}`),
@@ -1327,10 +1763,10 @@ export const api = {
 	unsubscribe: (agent: string, source: string, session?: string) => post<{ unsubscribed: boolean; sessions: string[] }>(`${a(agent)}/unsubscribe`, { source, session }),
 	subscribeAll: (source: string, details: Record<string, unknown> = {}) => post<any>("/subscribe", { source, ...details }),
 	unsubscribeAll: (source: string) => post<{ unsubscribed: boolean }>("/unsubscribe", { source }),
-	schedules: () => get<Schedule[]>("/schedules"),
+	schedules: (peer?: string) => get<Schedule[]>(`${peerRoot(peer)}/schedules`),
 	addSchedule: (body: { name: string; task: string; cron?: string; every?: string; at?: string; start?: boolean; agent?: string; session?: string; replace?: string }) => post<Schedule>("/schedules", body),
 	removeSchedule: (name: string, agent?: string) => post<{ removed: boolean }>("/schedules/remove", { name, agent }),
-	routes: () => get<Route[]>("/routes"),
+	routes: (peer?: string) => get<Route[]>(`${peerRoot(peer)}/routes`),
 	addRoute: (body: Record<string, string | undefined>) => post<{ name: string; lines: string[]; wider?: string }>("/routes", body),
 	removeRoute: (name: string) => post<{ removed: boolean }>("/routes/remove", { name }),
 
@@ -1363,27 +1799,70 @@ export const api = {
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
+	importAgent: (body: { source: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
+	catalogs: () => get<{ catalogs: CatalogView[] }>("/catalogs"),
+	addCatalog: (body: { source: string; id?: string; name?: string; enabled?: boolean; refresh?: boolean }) =>
+		post<{ catalog: CatalogView }>("/catalogs", body),
+	setCatalogEnabled: (id: string, enabled: boolean) =>
+		post<{ catalog: CatalogView }>(`/catalogs/${e(id)}/enabled`, { enabled }),
+	removeCatalog: (id: string) =>
+		post<{ removed: true; id: string }>(`/catalogs/${e(id)}/remove`, {}),
+	refreshCatalog: (id: string) =>
+		post<{ catalog: CatalogView }>(`/catalogs/${e(id)}/refresh`, {}),
+	installCatalogPlugin: (
+		id: string,
+		body: { plugin: string; mode?: CatalogInstallMode; id?: string; agentId?: string; dryRun?: boolean; env?: Record<string, string> },
+	) => post<CatalogInstallResult>(`/catalogs/${e(id)}/install`, body),
+	p2pCatalogs: () => get<P2PCatalogSnapshot>("/catalogs/p2p"),
+	refreshP2PCatalogs: (body: { sourceKind?: P2PSourceKind; sourceId?: string } = {}) =>
+		post<P2PCatalogSnapshot>("/catalogs/p2p/refresh", body),
+	invokeP2PCatalogAgent: (body: {
+		sourceKind: P2PSourceKind;
+		sourceId: string;
+		agentId: string;
+		prompt?: string;
+		message?: A2AMessage;
+		configuration?: { returnImmediately?: boolean; historyLength?: number };
+	}) => post<A2ASendResponse>("/catalogs/p2p/invoke", body),
+	cloneP2PCatalogAgent: (body: {
+		sourceKind: P2PSourceKind;
+		sourceId: string;
+		agentId: string;
+		id?: string;
+		dryRun?: boolean;
+		env?: Record<string, string>;
+	}) => post<P2PCloneResult>("/catalogs/p2p/clone", body),
+	agentExportInfo: (agent: string) => get<AgentExportInventory>(`${a(agent)}/export`),
+	exportAgentPreview: (agent: string, body: AgentExportOptions = {}) =>
+		post<AgentExportPreview>(`${a(agent)}/export`, { dryRun: true, ...body }),
+	exportAgent: (agent: string, body: AgentExportOptions & { outDir: string }) =>
+		post<{ agentId: string; outDir: string; skills: string[]; mcpServers: string[]; automations: AgentImportAutomations; requiredEnv: string[] }>(`${a(agent)}/export`, { format: "dir", ...body }),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
-	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
+	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
 	renameAgent: (agent: string, to: string) => post<{ id: string; routes: string[]; addresses: string[]; problem?: string }>(`${a(agent)}/id`, { agent, to }),
 	eraseAgent: (agent: string, keepFiles: boolean) => post<{ kept?: string; problem?: string }>(`${a(agent)}/erase`, { agent, keepFiles }),
 	shared: () => get<Array<{ name: string; about: string; text: string }>>("/shared"),
 	setShared: (name: string, text: string) => post<{ ok: boolean }>("/shared", { name, text }),
-	extensions: () => get<Extension[]>("/extensions"),
+	extensions: (peer?: string) => get<Extension[]>(`${peerRoot(peer)}/extensions`),
 	piExtensions: () => get<PiExtension[]>("/extensions/pi"),
 	proposeExtension: (source: string) => post<ExtensionProposal>("/extensions/propose", { source }),
 	installExtension: (body: { source: string; agent?: string; scripts?: boolean }) => post<Extension>("/extensions", body),
 	removeExtension: (source: string, agent?: string) => post<{ removed: boolean }>("/extensions/remove", { source, agent }),
 	updateExtension: (source: string, agent?: string, check?: boolean) => post<{ from: string | null; to: string | null; source: string | null; updated: boolean }>("/extensions/update", { source, agent, check }),
-	skills: () => get<Skill[]>("/skills"),
+	skills: (peer?: string) => get<Skill[]>(`${peerRoot(peer)}/skills`),
+	skillsFor: (agent: string, session: string, folder?: string) => {
+		const q = new URLSearchParams({ agent, session });
+		if (folder) q.set("folder", folder);
+		return get<Skill[]>(`/skills?${q.toString()}`);
+	},
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),
 	removeSkill: (name: string, agent?: string, session?: string) => post<{ removed: boolean }>("/skills/remove", { name, agent, session }),
 	/** The skill folders agents keep themselves. An older pine has no such call. */
 	skillFolders: () => get<SkillFolder[]>("/skills/folders"),
 	addSkillFolder: (agent: string, folder: string) => post<{ agent: string; dir: string; skills: string[]; unread: number }>("/skills/folder", { agent, folder }),
 	removeSkillFolder: (agent: string, folder: string) => post<{ removed: boolean; skills: string[] }>("/skills/folder/remove", { agent, folder }),
-	mcp: () => get<McpServer[]>("/mcp"),
+	mcp: (peer?: string) => get<McpServer[]>(`${peerRoot(peer)}/mcp`),
 	mcpStates: () => get<Record<string, string>>("/mcp/states"),
 	addMcp: (name: string, server: Record<string, unknown>, agent?: string) => post<{ ok: boolean }>("/mcp", { name, server, agent }),
 	updateMcp: (name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean; allowTools?: string[] }, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, update: true, ...patch }),
@@ -1398,7 +1877,7 @@ export const api = {
 	/** How many runs a model takes at a time: a number, or `null` for pine's own limit. */
 	limitModel: (name: string, model: string, limit: number | null) => post<{ name: string; model: string; limit?: number; runs: number }>("/models/servers/limit", { name, model, limit }),
 	removeModelServer: (name: string) => post<{ removed: boolean }>("/models/servers/remove", { name }),
-	providers: () => get<Provider[]>("/models/providers"),
+	providers: (peer?: string) => get<Provider[]>(`${peerRoot(peer)}/models/providers`),
 	setProviderHidden: (provider: string, hidden: boolean) => post<{ provider: string; hidden: boolean; providers: string[] }>("/models/providers/hidden", { provider, hidden }),
 	/** The programs of the Agent Client Protocol that are installed. */
 	acp: () => get<AcpPrograms>("/acp"),
@@ -1422,7 +1901,262 @@ export const api = {
 	loginState: (id: string) => get<LoginState>(`/models/login/${e(id)}`),
 	loginAnswer: (id: string, body: { answer: string } | { cancel: true }) => post<{ ok: boolean }>(`/models/login/${e(id)}`, body),
 	logout: (provider: string) => post<{ ok: boolean }>("/models/logout", { provider }),
+	peers: () => get<PeersStatus>("/peers"),
+	peersSetSettings: (body: { enabled?: boolean; visible?: boolean; service?: string }) => post<PeersStatus>("/peers/settings", body),
+	peersAdd: (body: { name: string; sshHost: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/add", body),
+	peersInvite: (body: { name: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ invite: PeerInvite & { link: string } }>("/peers/invite", body),
+	peersRevokeInvite: (id: string) => post<{ revoked: boolean }>("/peers/invite/revoke", { id }),
+	peersJoin: (body: { link: string; name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/join", body),
+	peersUpdate: (body: { name: string; rename?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/update", body),
+	peersRemove: (name: string) => post<{ removed: boolean }>("/peers/remove", { name }),
+	peersRefresh: (name: string) => post<{ agents: PeerRemoteAgent[] }>("/peers/refresh", { name }),
+	peersNearby: () => get<{ peers: NearbyPeer[] }>("/peers/nearby"),
+	peersPairNearby: (body: { peerId: string; name?: string; trust?: PeerTrust; agents?: string[]; service?: string; nonce?: string }) => post<{ peer: PeerSummary; code: string }>("/peers/nearby/pair", body),
+	peersCancelNearby: (peerId: string) => post<{ cancelled: boolean }>("/peers/nearby/cancel", { peerId }),
+	peersAnswerNearby: (id: string, allow: boolean, opts?: { name?: string; trust?: PeerTrust; agents?: string[] }) => post<{ ok: boolean; peer?: PeerSummary; pausedUntil?: number }>("/peers/nearby/answer", { id, allow, ...opts }),
+	peersChats: () => get<{ chats: DirectPeerChatSummary[] }>("/peers/chats"),
+	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string; model?: string; thinking?: string; mode?: string }; messages: DirectPeerMessage[]; running?: boolean; startedAt?: number; liveEvents?: PineEvent[]; liveTask?: number }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
+	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }>; wait?: boolean; model?: string; thinking?: string; mode?: string }) => post<{ session?: string; user: DirectPeerMessage; status?: "running"; reply?: DirectPeerMessage; files?: Array<{ name: string; size: number }> }>("/peers/chat", body),
+	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
+	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
+	shares: () => get<SharesResponse>("/shares"),
+	shareInvite: (agent: string, session: string, role: ShareRole = "viewer") => post<CreatedShareInvite>("/shares/invite", { agent, session, role }),
+	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
+	shareRevokeGrant: (id: string) => post<{ ok: boolean }>("/shares/grant/revoke", { id }),
+	shareRemoveAgent: (agent: string, session: string, targetAgent: string, grantId?: string) =>
+		post<{ ok: boolean }>("/shares/agent/remove", { agent, session, targetAgent, ...(grantId ? { grantId } : {}) }),
+	shareTyping: (agent: string, session: string, active: boolean) =>
+		post<{ ok: boolean }>("/shares/typing", { agent, session, active }),
+	shareSeen: (agent: string, session: string, taskId: number) =>
+		post<{ ok: boolean }>("/shares/seen", { agent, session, taskId }),
+	shareStop: (agent: string, session: string) => post<{ ok: boolean; revokedGrants: number; revokedInvites: number }>("/shares/stop", { agent, session }),
+	remoteShare: (id: string) => get<RemoteShareSummary>(`/shares/remote/${e(id)}`),
+	remoteShareRedeem: (body: { link: string; displayName?: string }) => post<RemoteShareSummary>("/shares/remote/redeem", body),
+	remoteShareConnect: (id: string) => post<RemoteShareSummary>("/shares/remote/connect", { id }),
+	remoteShareSend: (id: string, text: string, media?: string[]) =>
+		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/send", { id, text, ...(media?.length ? { media } : {}) }),
+	remoteShareUpload: (id: string, data: string) =>
+		post<{ file: string; ref: string; urlToken: string; mime: string }>("/shares/remote/upload", { id, data }),
+	remoteShareAsk: (id: string, agent: string, text: string, grantId?: string) =>
+		post<{ ok: boolean; answer?: string; taskId?: number; agent?: string; hostName?: string }>("/shares/remote/ask", {
+			id,
+			agent,
+			text,
+			wait: false,
+			...(grantId ? { grantId } : {}),
+		}),
+	remoteShareRunLocal: (id: string, agent: string, text: string) =>
+		post<{ ok: boolean; answer?: string; taskId?: number }>("/shares/remote/run-local", { id, agent, text, wait: false }),
+	remoteShareTyping: (id: string, active: boolean) => post<{ ok: boolean }>("/shares/remote/typing", { id, active }),
+	remoteShareSeen: (id: string, taskId: number) => post<{ ok: boolean }>("/shares/remote/seen", { id, taskId }),
+	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
+	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
+	remoteShareA2ACards: (id: string, agent?: string) =>
+		get<A2ACardResponse>(`/shares/remote/${e(id)}/a2a/card${agent ? `?agent=${e(agent)}` : ""}`),
+	remoteShareA2ASend: (
+		id: string,
+		body: { agent?: string; message: A2AMessage; configuration?: { returnImmediately?: boolean; historyLength?: number } },
+	) => post<A2ASendResponse>(`/shares/remote/${e(id)}/a2a/send`, body),
+	remoteShareA2ACancel: (id: string, taskId: string) =>
+		post<A2ATask>(`/shares/remote/${e(id)}/a2a/cancel`, { id: taskId }),
 };
+
+export type PeerTrust = "owner" | "untrusted";
+export type PeerApproval = "ask" | "auto";
+
+export interface PeerRemoteAgent {
+	id: string;
+	description?: string;
+}
+
+export interface PeerSummary {
+	name: string;
+	peerId: string;
+	shortId: string;
+	trust: PeerTrust;
+	agents: string[];
+	approval: PeerApproval;
+	rateLimit: number;
+	usage: number;
+	files: boolean;
+	transport: "webrtc" | "ssh";
+	sshHost?: string;
+	service?: string;
+	online: boolean;
+	remoteAgents: PeerRemoteAgent[];
+	addedAt: number;
+}
+
+export interface RemoteTargetEntry {
+	target: string;
+	agent: string;
+	peer: string;
+	description?: string;
+	model?: string;
+	thinking?: string;
+	mode?: string;
+	online: boolean;
+	trust: PeerTrust;
+	files: boolean;
+}
+
+export interface PeerInvite {
+	id: string;
+	name: string;
+	trust: PeerTrust;
+	agents: string[];
+	approval: PeerApproval;
+	rateLimit: number;
+	files: boolean;
+	service: string;
+	expiresAt: number;
+	link?: string;
+}
+
+export interface PeerLanRequest {
+	id: string;
+	peerId: string;
+	shortId: string;
+	publicKey: string;
+	code: string;
+	receivedAt: number;
+}
+
+export interface PeerLanOutgoing {
+	peerId: string;
+	shortId: string;
+	name: string;
+	code?: string;
+	startedAt: number;
+}
+
+export interface NearbyPeer {
+	peerId: string;
+	shortId: string;
+	host?: string;
+	service: string;
+	nonce: string;
+	seenAt: number;
+}
+
+export interface PeersStatus {
+	peerId: string;
+	shortId: string;
+	publicKey: string;
+	enabled: boolean;
+	visible: boolean;
+	service: string;
+	webrtcAvailable: boolean;
+	webrtcReason?: string;
+	hostOnline: boolean;
+	peers: PeerSummary[];
+	invites: PeerInvite[];
+	nearby?: NearbyPeer[];
+	lanPending: PeerLanRequest[];
+	lanOutgoing?: PeerLanOutgoing[];
+	lanPausedUntil: number;
+	remoteAgents: RemoteTargetEntry[];
+}
+
+export interface DirectPeerMessage {
+	id: string;
+	role: "user" | "assistant" | "error";
+	text: string;
+	files?: string[];
+	ts: number;
+}
+
+export type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole };
+
+export interface ShareAgentMeta {
+	id: string;
+	color?: string;
+	initials?: string;
+	description?: string;
+}
+
+export interface ShareInviteSummary {
+	id: string;
+	agent: string;
+	session: string;
+	role: ShareRole;
+	createdAt: number;
+	expiresAt: number;
+}
+
+export interface ShareGrantSummary {
+	id: string;
+	agent: string;
+	session: string;
+	role: ShareRole;
+	guestId: string;
+	device: string;
+	createdAt: number;
+	lastSeenAt: number;
+	online: boolean;
+	broughtAgents?: GuestBroughtAgent[];
+}
+
+export interface ConversationShareSummary {
+	agent: string;
+	session: string;
+	invites: ShareInviteSummary[];
+	grants: ShareGrantSummary[];
+	onlineCount: number;
+	roomAgents?: RoomAgentInfo[];
+}
+
+export interface RemoteShareSummary {
+	id: string;
+	role: ShareRole;
+	grantId: string;
+	hostPeerId: string;
+	hostName: string;
+	remoteAgent: string;
+	remoteSession: string;
+	title: string;
+	agentMeta?: ShareAgentMeta;
+	broughtAgents?: string[];
+	addedAt: number;
+	lastSeenAt: number;
+	online: boolean;
+	revoked?: boolean;
+	snapshot?: GuestShareSnapshot;
+}
+
+export interface SharesResponse {
+	enabled: boolean;
+	webrtc: boolean;
+	shares: ConversationShareSummary[];
+	remote?: RemoteShareSummary[];
+	displayName?: string;
+}
+
+export interface CreatedShareInvite {
+	id: string;
+	agent: string;
+	session: string;
+	role: ShareRole;
+	link: string;
+	createdAt: number;
+	expiresAt: number;
+}
+
+export interface DirectPeerChatSummary {
+	id: string;
+	peer: string;
+	agent: string;
+	target: string;
+	session: string;
+	title: string;
+	updatedAt: number;
+	count: number;
+	running?: boolean;
+	startedAt?: number;
+	pinned?: boolean;
+	zone?: string;
+	archived?: number;
+}
 
 /** Addresses of pictures, videos and sounds the daemon serves. The main process adds the token. */
 /** Where a conversation's browser is. `open`: a page is open and there is a picture of it. */
@@ -1445,15 +2179,31 @@ export interface BrowserState {
 	visited?: string[];
 }
 
+export type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState };
+
 export const media = {
 	/** The page of a conversation's browser as a picture; `n` only makes each address a new one. */
 	browser: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/browser/frame?session=${e(session)}&n=${n}`,
-	tool: (id: string) => `${MEDIA_BASE}/media/tool/${e(id)}`,
-	task: (task: number, n: number) => `${MEDIA_BASE}/tasks/${task}/images/${n}`,
+	/** Latest live JPEG frame of the app currently steered by computer-use; `n` busts browser cache. */
+	computer: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/computer/frame?session=${e(session)}&n=${n}`,
+	tool: (id: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/tool/${e(id)}`,
+	/** An uploaded P2P shared-room media file (`<dataDir>/media/share/<file>`). */
+	share: (file: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/share/${e(file)}`,
+	task: (task: number, n: number, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/tasks/${task}/images/${n}`,
 	workspace: (agent: string, file: string, session?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}`,
 	/** A picture, a video or a sound in pine's home, for the Files tab. */
 	home: (file: string) => `${MEDIA_BASE}/home/media?path=${e(file)}`,
-	/** An image frame inside an agent's design workspace (`agents/<agent>/designs/<workspace>/<file>`). */
-	designAsset: (agent: string, workspace: string, file: string, v?: number) =>
-		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${v ? `&v=${v}` : ""}`,
+	/** An image frame inside a session's or agent's design workspace. */
+	designAsset: (agent: string, workspace: string, file: string, v?: number, opts?: { session?: string; scope?: DesignScope }) =>
+		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}${v ? `&v=${v}` : ""}`,
+	/** An allowlisted image fetched over P2P from a remote live share. */
+	remoteShare: (id: string, ref: string) => `${MEDIA_BASE}/shares/remote/${e(id)}/media?ref=${e(ref)}`,
 };
+
+export { MEDIA_THUMB_WIDTHS, type MediaThumbWidth };
+
+/** Append `?w=320|640|960|1280|1920` to a daemon raster image URL; leaves non-daemon, video, audio, and SVG URLs unchanged. */
+export const mediaVariant = (url: string, w: MediaThumbWidth): string => buildMediaVariant(url, w, MEDIA_BASE);
+
+/** Build a responsive `srcSet` (`320w, 640w, 960w, 1280w, 1920w`) for a daemon raster image URL, or undefined otherwise. */
+export const mediaSrcSet = (url: string): string | undefined => buildMediaSrcSet(url, MEDIA_BASE);

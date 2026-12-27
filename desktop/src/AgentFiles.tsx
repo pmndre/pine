@@ -2,17 +2,34 @@
 // over an editor: the same part on the agent's page in Settings and in the side panel's Agent tab. With it, the
 // tabs themselves (also for the files for all agents), their shape while they load, and the bar that keeps
 // unsaved changes in sight.
-import type { ReactNode } from "react";
-import { useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Pulse } from "@/components/pulse";
+import { ScrollContent } from "@/components/scroll-content";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useTabStrip } from "@/hooks/use-tab-strip";
 import type { AgentDetail } from "./api.ts";
 import { Editor } from "./Editor.tsx";
 
 export type AgentFileKey = keyof AgentDetail["files"];
+
+/** Keep edits over the old data until the saved version arrives. Neither a background reload nor
+ * the completion of an earlier save should discard what the owner typed in the meantime. */
+export function usePendingEdits<T>(data: unknown) {
+	const [edits, setEdits] = useState<Record<string, T>>({});
+	const [sent, setSent] = useState<typeof edits>();
+	useEffect(() => {
+		if (!data || !sent) return;
+		setSent(undefined);
+		setEdits((now) => Object.fromEntries(Object.entries(now).filter(([key, value]) => !Object.hasOwn(sent, key) || value !== sent[key])));
+		// Wait for the next read, not just the write. Until then a second save would repeat the same changes.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [data]);
+	return [edits, setEdits, () => setSent(edits), !!sent] as const;
+}
 
 /** The files of an agent, in the order of their tabs: which the owner changes here, and which only the agent or the owner's own hand does. */
 export const AGENT_FILES: Array<{ key: "instructions" | "soul" | "tooling" | "memory" | "rules"; label: string; name: string; about: string; edit: boolean }> = [
@@ -37,7 +54,7 @@ export function AgentFiles({ id, files, texts, onText, onSave }: { id: string; f
 		// The agent's four files always have their tab, MEMORY.md also before the agent wrote one; your rules only when there are some.
 		<FileTabs files={AGENT_FILES.filter((f) => f.key !== "rules" || files.rules !== undefined)} value={file} onChange={setFile}>
 			{(key) => (
-				<div className="flex h-72 overflow-hidden rounded-lg border">
+				<div className="flex h-72 min-w-0 overflow-hidden rounded-lg border">
 					<Editor key={`${id}:${key}`} file={`${key}.md`} text={texts[key] ?? files[key] ?? ""} readOnly={!AGENT_FILES.find((f) => f.key === key)!.edit} onChange={(v) => onText(key, v)} onSave={onSave} />
 				</div>
 			)}
@@ -45,19 +62,26 @@ export function AgentFiles({ id, files, texts, onText, onSave }: { id: string; f
 	);
 }
 
+export { useTabStrip as useFileTabStrip };
+
 /** Files to read and change, one tab each: what the file is for, and the file in an editor. */
 export function FileTabs<K extends string>({ files, value, onChange, children }: { files: Array<{ key: K; label: string; about?: string }>; value: K; onChange: (v: K) => void; children: (key: K) => ReactNode }) {
+	const strip = useTabStrip(value, true);
 	return (
-		<Tabs value={value} onValueChange={onChange}>
-			<TabsList activateOnFocus className="max-w-full justify-start gap-1 overflow-x-auto">
-				{files.map((f) => (
-					<TabsTrigger key={f.key} value={f.key}>
-						{f.label}
-					</TabsTrigger>
-				))}
-			</TabsList>
+		<Tabs value={value} onValueChange={onChange} className="min-w-0">
+			<ScrollArea className="flex w-fit max-w-full min-w-0 flex-col rounded-lg bg-muted *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+				<ScrollContent className="min-w-fit">
+					<TabsList ref={strip} activateOnFocus className="justify-start gap-1 rounded-none bg-transparent">
+						{files.map((f) => (
+							<TabsTrigger key={f.key} value={f.key}>
+								{f.label}
+							</TabsTrigger>
+						))}
+					</TabsList>
+				</ScrollContent>
+			</ScrollArea>
 			{files.map((f) => (
-				<TabsContent key={f.key} value={f.key} className="flex flex-col gap-2">
+				<TabsContent key={f.key} value={f.key} className="flex min-w-0 flex-col gap-2">
 					{f.about ? <p className="text-muted-foreground">{f.about}</p> : null}
 					{children(f.key)}
 				</TabsContent>
@@ -67,15 +91,18 @@ export function FileTabs<K extends string>({ files, value, onChange, children }:
 }
 
 /** A set of file tabs over an editor, on its first load. */
-export function FilesSkeleton() {
+export function FilesSkeleton({ shared = false }: { shared?: boolean }) {
 	return (
-		<div data-slot="files-skeleton" className="flex flex-col gap-2">
-			<div className="flex gap-2">
-				<Skeleton className="h-8 w-28" />
-				<Skeleton className="h-8 w-24" />
-				<Skeleton className="h-8 w-24" />
+		<div data-slot="files-skeleton" className="@container flex min-w-0 flex-col gap-2" aria-hidden>
+			<div className="flex gap-1 overflow-hidden">
+				{Array.from({ length: shared ? 3 : 4 }, (_, i) => <Skeleton key={i} className="h-8 w-22 shrink-0" />)}
 			</div>
-			<Skeleton className="h-72 w-full" />
+			<div className="flex flex-col gap-1 py-0.5">
+				<Skeleton className="h-4 w-11/12" />
+				<Skeleton className={shared ? "h-4 w-4/5 @md:hidden" : "h-4 w-5/6 @2xl:hidden"} />
+				{shared ? null : <Skeleton className="h-4 w-1/3 @sm:hidden" />}
+			</div>
+			<Skeleton className={shared ? "h-96 w-full" : "h-72 w-full"} />
 		</div>
 	);
 }
@@ -88,10 +115,10 @@ export function FilesSkeleton() {
 export function UnsavedBar({ busy, invalid, discard, save, children }: { busy: boolean; invalid?: boolean; discard: () => void; save: () => void; children: ReactNode }) {
 	return (
 		<Item variant="outline" size="sm" data-unsaved="" className="sticky bottom-4 z-20 bg-popover shadow-lg">
-			<ItemContent>
-				<ItemTitle>{children}</ItemTitle>
+			<ItemContent className="min-w-0 basis-40">
+				<ItemTitle className="line-clamp-none max-w-full wrap-anywhere">{children}</ItemTitle>
 			</ItemContent>
-			<ItemActions>
+			<ItemActions className="ms-auto max-w-full flex-wrap justify-end">
 				<Button variant="ghost" disabled={busy} onClick={discard}>Discard</Button>
 				<Button disabled={busy || invalid} onClick={save}>{busy ? <><Pulse label="Saving" data-icon="inline-start" />Saving…</> : "Save changes"}</Button>
 			</ItemActions>

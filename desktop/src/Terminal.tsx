@@ -15,14 +15,13 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { bridge } from "./bridge.ts";
-import { SUB } from "./CodePanel.tsx";
+import { PanelValue, SUB } from "./CodePanel.tsx";
 import { store, type Tab, useModel } from "./model.ts";
 import { errText, macKeys, tilde } from "./text.ts";
 import { cn } from "@/lib/utils";
 
 /** A color of the page's tokens, as xterm.js takes it: the browser says what any CSS color is in sRGB. */
-function resolved(css: string, fallback: string): string {
-	const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+function resolved(ctx: CanvasRenderingContext2D | null, css: string, fallback: string): string {
 	if (!ctx || !css.trim()) return fallback;
 	ctx.fillStyle = fallback;
 	ctx.fillStyle = css.trim();
@@ -36,7 +35,11 @@ const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "whi
 /** The terminal's colors: the theme's (`--term-*`, set with the rest of the theme in theme.ts). */
 function theme(): ITheme {
 	const style = getComputedStyle(document.documentElement);
-	const token = (name: string, fallback: string) => resolved(style.getPropertyValue(name), fallback);
+	const swatch = document.createElement("canvas");
+	swatch.width = swatch.height = 1;
+	const ctx = swatch.getContext("2d", { willReadFrequently: true });
+	if (ctx) ctx.globalCompositeOperation = "copy";
+	const token = (name: string, fallback: string) => resolved(ctx, style.getPropertyValue(name), fallback);
 	const colors: Record<string, string> = {};
 	ANSI.forEach((name, i) => {
 		colors[name] = token(`--term-${i}`, "#808080");
@@ -76,7 +79,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 	useEffect(() => {
 		const container = host.current;
 		if (!container) return;
-		const xterm = new Xterm({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono") || "monospace", fontSize: 14, lineHeight: 1.2, cursorBlink: true, allowTransparency: true, allowProposedApi: false, scrollback: 5000, theme: theme(), macOptionIsMeta: true });
+		const xterm = new Xterm({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono") || "monospace", fontSize: 14, lineHeight: 1.35, cursorBlink: true, allowTransparency: true, allowProposedApi: false, scrollback: 5000, theme: theme(), macOptionIsMeta: true });
 		const fit = new FitAddon();
 		xterm.loadAddon(fit);
 		xterm.open(container);
@@ -125,7 +128,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 		const recolor = () => (xterm.options.theme = theme());
 		// A new theme (Settings > General) sets the root element's variables (its style attribute).
 		const restyled = new MutationObserver(recolor);
-		restyled.observe(document.documentElement, { attributes: true });
+		restyled.observe(document.documentElement, { attributeFilter: ["class", "style"] });
 		bridge
 			.termOpen(id, tab.folder ?? tab.workspace, xterm.cols, xterm.rows)
 			.then((r) => {
@@ -134,7 +137,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 					replaying = false;
 					if (gone) return;
 					open = true;
-					setState({ cwd: r.cwd });
+					setState((s) => ({ ...s, cwd: r.cwd }));
 					drain();
 					xterm.focus();
 				};
@@ -170,19 +173,24 @@ export function TerminalView({ tab }: { tab: Tab }) {
 	}, [id, round]);
 
 	const restart = async () => {
-		setState({});
-		await bridge.termClose(id);
-		setRound((n) => n + 1);
+		try {
+			await bridge.termClose(id);
+			setRound((n) => n + 1);
+		} catch (e) {
+			store.flash(errText(e), "bad");
+		}
 	};
 
 	return (
 		<>
 			<div className={SUB}>
 				<SquareTerminalIcon className="size-3.5 flex-none" aria-hidden />
-				<span data-slot="terminal-cwd" data-state={state.ended !== undefined ? "ended" : state.cwd ? "ready" : "starting"} className="min-w-0 flex-1 truncate font-mono">
-					{state.cwd ? tilde(state.cwd) : "Starting…"}
-					{state.ended !== undefined ? ` · ended${state.ended ? ` (${state.ended})` : ""}` : ""}
-				</span>
+				<div data-slot="terminal-cwd" data-state={state.error ? "failed" : state.ended !== undefined ? "ended" : state.cwd ? "ready" : "starting"} className="flex min-w-0 flex-1 items-center gap-1.5">
+					{state.error ? "Failed to start" : state.cwd ? (
+						<PanelValue value={state.cwd}><span className="truncate font-mono">{tilde(state.cwd)}</span></PanelValue>
+					) : state.ended === undefined ? "Starting…" : null}
+					{state.ended !== undefined ? <span className="shrink-0 tabular-nums">{state.cwd ? "· " : ""}ended ({state.ended})</span> : null}
+				</div>
 				<HoverTooltip>
 					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Restart the shell" onClick={() => void restart()}><RotateCwIcon /></Button>} />
 					<TooltipContent>Restart the shell</TooltipContent>
@@ -191,8 +199,8 @@ export function TerminalView({ tab }: { tab: Tab }) {
 			<div className="relative flex min-h-0 flex-1 flex-col p-1.5" onClick={() => !state.error && term.current?.focus()}>
 				<div ref={host} data-slot="terminal" className={cn("min-h-0 flex-1", (!state.cwd || state.error) && "opacity-0")} />
 				{state.error ? (
-					<div className="absolute inset-0 flex items-center justify-center bg-background">
-						<Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not start the terminal</EmptyTitle><EmptyDescription>{state.error}</EmptyDescription></EmptyHeader></Empty>
+					<div className="absolute inset-0 flex overflow-auto bg-background">
+						<Empty className="my-auto"><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not start the terminal</EmptyTitle><EmptyDescription>{state.error}</EmptyDescription></EmptyHeader></Empty>
 					</div>
 				) : (
 					<>

@@ -19,14 +19,6 @@ export interface Conversation {
 	model?: string;
 	/** The worktree it works in, if it has one: a checkout of its own on a branch pine/<name>. */
 	worktree?: { branch: string; base: string; path: string; repo: string };
-	/** The group of the agent's conversations it is in, if any. */
-	group?: string;
-}
-
-/** An agent's groups of conversations and how its list is sorted. */
-export interface GroupList {
-	order: "recent" | "name";
-	groups: Array<{ name: string; conversations: number }>;
 }
 
 /** A conversation's worktree and where it stands against what it was made from (src/worktrees.ts). */
@@ -65,6 +57,16 @@ export interface BoardBrief {
 	name: string;
 	counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 }
+/** In-place numeric progress on a board task. */
+export interface BoardProgress {
+	current: number;
+	total?: number;
+	unit?: string;
+	label?: string;
+	etaSec?: number;
+	updatedAt: number;
+}
+
 /** A task or a note of a board. Its text is an agent's or the owner's: shown as plain text, never taken for anything else. */
 export interface BoardItem {
 	id: number;
@@ -77,6 +79,7 @@ export interface BoardItem {
 	/** A sub-agent has it. */
 	sub: boolean;
 	result?: string;
+	progress?: BoardProgress;
 	after: number[];
 	/** The tasks an open task still waits for. */
 	waits: number[];
@@ -119,22 +122,68 @@ export interface AgentInfo {
 	modelProblem?: string;
 }
 
+/** The daemon sends one JSON data line per event. A read can split even a single UTF-8 character. */
+export async function* readEvents(res: Response): AsyncGenerator<PineEvent> {
+	if (!res.ok || !res.body) {
+		await res.body?.cancel().catch(() => {});
+		throw new Error(`HTTP ${res.status}`);
+	}
+	const decoder = new TextDecoder();
+	let pending = "";
+	for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+		const text = decoder.decode(chunk, { stream: true });
+		let start = 0;
+		for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n", start)) {
+			const line = pending + text.slice(start, end);
+			pending = "";
+			start = end + 1;
+			if (!line.startsWith("data: ")) continue;
+			let event: PineEvent;
+			try {
+				event = JSON.parse(line.slice(6));
+			} catch {
+				continue;
+			}
+			yield event;
+		}
+		pending += text.slice(start);
+	}
+}
+
+/** Control API calls have a fixed deadline so a half-open SSH tunnel fails cleanly instead of hanging. */
+export const CALL_TIMEOUT_MS = 30_000;
+/** Event stream silence limit: the daemon sends `: ping` every 20 s, so 45 s of silence means a dead socket. */
+export const STREAM_IDLE_MS = 45_000;
+
 /** Talks to a pine daemon over its control API. */
 export class Client {
 	base: string;
 	private token: string;
+	private wakeSubscribe?: () => void;
 
 	constructor(base: string, token: string) {
 		this.base = base.replace(/\/$/, "");
 		this.token = token;
 	}
 
-	private async call<T>(method: string, url: string, body?: unknown): Promise<T> {
-		const res = await fetch(this.base + url, {
+	/** Point this client at a freshly reconnected local forward and wake the event stream at once. */
+	retarget(base: string, token: string): void {
+		this.base = base.replace(/\/$/, "");
+		this.token = token;
+		this.wakeSubscribe?.();
+	}
+
+	private request(method: string, url: string, body?: unknown): Promise<Response> {
+		return fetch(this.base + url, {
 			method,
 			headers: { authorization: `Bearer ${this.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
 			body: body !== undefined ? JSON.stringify(body) : undefined,
+			signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
 		});
+	}
+
+	private async call<T>(method: string, url: string, body?: unknown): Promise<T> {
+		const res = await this.request(method, url, body);
 		const json: any = await res.json().catch(() => ({}));
 		if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
 		return json as T;
@@ -142,12 +191,11 @@ export class Client {
 
 	/** A picture from the daemon, or undefined when there is none (or it is not an image). */
 	private async picture(method: string, url: string, body?: unknown): Promise<{ mime: string; bytes: Buffer } | undefined> {
-		const res = await fetch(this.base + url, {
-			method,
-			headers: { authorization: `Bearer ${this.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
-			body: body !== undefined ? JSON.stringify(body) : undefined,
-		});
-		if (res.status === 404) return undefined;
+		const res = await this.request(method, url, body);
+		if (res.status === 404) {
+			await res.body?.cancel().catch(() => {});
+			return undefined;
+		}
 		if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as any).error ?? `HTTP ${res.status}`);
 		return { mime: res.headers.get("content-type") ?? "", bytes: Buffer.from(await res.arrayBuffer()) };
 	}
@@ -177,9 +225,6 @@ export class Client {
 	removeSession = (agent: string, session: string) => this.post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`/agents/${agent}/remove`, { session });
 	renameSession = (agent: string, session: string, to: string) => this.post<{ session: string; name?: string }>(`/agents/${agent}/rename`, { session, to });
 	pinSession = (agent: string, session: string, pinned: boolean) => this.post<{ pinned: boolean }>(`/agents/${agent}/pin`, { session, pinned });
-	groups = (agent: string) => this.get<GroupList>(`/agents/${agent}/groups`);
-	/** Put a conversation into a group (made if new), or with null take it out. */
-	setGroup = (agent: string, session: string, group: string | null) => this.post<{ session: string; group?: string; moved: string[] }>(`/agents/${agent}/group`, { session, group });
 	folder = (agent: string, session: string) => this.get<{ folder?: string; workspace: string }>(`/agents/${agent}/folder?session=${encodeURIComponent(session)}`);
 	sessionModel = (agent: string, session: string) => this.get<{ model?: string; override?: string; modelProblem?: string }>(`/agents/${agent}/model?session=${encodeURIComponent(session)}`);
 	sessionThinking = (agent: string, session: string) => this.get<{ thinking: string; override?: string }>(`/agents/${agent}/thinking?session=${encodeURIComponent(session)}`);
@@ -194,6 +239,9 @@ export class Client {
 	setSwarm = (agent: string, session: string, what: { objective: string } | { action: "pause" | "resume" | "clear" }) => this.post<{ swarm?: SwarmInfo; cleared?: boolean }>(`/agents/${agent}/swarm`, { session, ...what });
 	/** Set a goal (`objective`), or pause, resume or clear the one there is (`action`). */
 	setGoal = (agent: string, session: string, what: { objective: string } | { action: "pause" | "resume" | "clear" }) => this.post<{ goal?: GoalInfo; cleared?: boolean }>(`/agents/${agent}/goal`, { session, ...what });
+	/** Ask an ephemeral side question without steering, pausing a goal, or mutating history. */
+	btw = (agent: string, session: string, question: string) => this.post<{ id: string }>(`/agents/${agent}/btw`, { session, question, wait: false });
+	cancelBtw = (agent: string, id: string) => this.post<{ cancelled: boolean }>(`/agents/${agent}/btw/cancel`, { id });
 	stopProgram = (agent: string, session: string, id: number) => this.post<{ stopped: boolean }>(`/agents/${agent}/programs/stop`, { session, id });
 	folders = (agent: string) => this.get<Array<{ session: string; folder: string }>>(`/agents/${agent}/folders`);
 	setFolder = (agent: string, session: string, folder: string | null) => this.post<{ folder?: string }>(`/agents/${agent}/folder`, { session, folder });
@@ -215,7 +263,7 @@ export class Client {
 	/** What the last message changed in the conversation's folder, and one file's difference over it. */
 	turn = (agent: string, session: string) => this.get<TurnView>(`/agents/${agent}/view/turn?session=${encodeURIComponent(session)}`);
 	turnDiff = (agent: string, session: string, file: string) => this.get<{ diff: string; truncated: boolean }>(`/agents/${agent}/view/turndiff?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
-	output = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript?full=1`);
+	output = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[]; model?: string; thinking?: string }>(`/tasks/${task}/transcript?full=1`);
 	/** What pine has to tell or ask at a start (src/notices.ts). An older pine has no such call. */
 	notices = () => this.get<{ notices: Array<{ id: string; kind: "needed" | "offer" | "news"; title: string; text: string; action?: { do: string }; terminal?: string; here?: boolean }> }>("/notices");
 	answerNotice = (id: string, answer: "later" | "seen") => this.post<{ notices: unknown[] }>(`/notices/${encodeURIComponent(id)}`, { answer });
@@ -226,7 +274,7 @@ export class Client {
 	/** Files of a conversation's folder whose path fits what was typed. */
 	find = (agent: string, session: string, q: string) => this.get<{ files: string[] }>(`/agents/${agent}/view/find?session=${encodeURIComponent(session)}&q=${encodeURIComponent(q)}`);
 	ask = (agent: string, prompt: string, session: string) => this.post<TaskResult>(`/agents/${agent}/prompt`, { prompt, session });
-	transcript = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript`);
+	transcript = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[]; model?: string; thinking?: string }>(`/tasks/${task}/transcript`);
 	cancel = (task: number) => this.post<{ cancelled: boolean }>(`/tasks/${task}/cancel`);
 	reset = (agent: string, session: string) => this.post<{ reset: boolean }>(`/agents/${agent}/reset`, { session });
 	untaint = (agent: string, session: string) => this.post<{ untainted: boolean }>(`/agents/${agent}/untaint`, { session });
@@ -236,44 +284,98 @@ export class Client {
 	setMode = (agent: string, mode: string | null, session?: string, anyway = false) => this.post<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"] }>(`/agents/${agent}/mode`, { mode, ...(session ? { session } : {}), ...(anyway ? { anyway: true } : {}) });
 	setModel = (agent: string, model: string | null, session?: string) => this.post<{ model?: string; override?: string }>(`/agents/${agent}/model`, session ? { session, model } : { model });
 	approvals = () => this.get<any[]>("/approvals");
-	skills = () => this.get<SkillEntry[]>("/skills");
+	skills = (agent?: string, session?: string) => {
+		const q = agent ? `?agent=${encodeURIComponent(agent)}&session=${encodeURIComponent(session ?? "main")}` : "";
+		return this.get<SkillEntry[]>(`/skills${q}`);
+	};
 	decide = (id: string, allow: boolean, always = false, values?: Record<string, string>, persist = false) => this.post<{ decided: boolean }>(`/approvals/${id}`, { allow, always, values, ...(persist ? { persist: true } : {}) });
 	emit = (topic: string, payload: unknown) => this.post<{ id: number }>("/events", { topic, payload });
 	state = (pattern = "#") => this.get<Array<{ key: string; value: unknown }>>(`/state?key=${encodeURIComponent(pattern)}`);
 
 	/** Live events. Reconnects until the returned function is called. */
-	subscribe(onEvent: (e: PineEvent) => void, onState: (connected: boolean) => void = () => {}): () => void {
+	subscribe(onEvent: (e: PineEvent) => void, onState: (connected: boolean) => void = () => {}, onLost?: (times: number) => void): () => void {
 		const abort = new AbortController();
+		let nudge: (() => void) | undefined;
+		let activeAttempt: AbortController | undefined;
+		this.wakeSubscribe = () => {
+			activeAttempt?.abort();
+			nudge?.();
+		};
 		const loop = async () => {
+			let down = 0;
 			while (!abort.signal.aborted) {
+				const attempt = new AbortController();
+				activeAttempt = attempt;
+				const onOuter = () => attempt.abort();
+				abort.signal.addEventListener("abort", onOuter, { once: true });
+				let idle: NodeJS.Timeout | undefined;
+				const armIdle = () => {
+					if (idle) clearTimeout(idle);
+					idle = setTimeout(() => attempt.abort(), STREAM_IDLE_MS);
+				};
 				try {
-					const res = await fetch(`${this.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${this.token}` }, signal: abort.signal });
-					if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-					onState(true);
-					let buf = "";
-					const decoder = new TextDecoder();
-					for await (const chunk of res.body as any) {
-						buf += decoder.decode(chunk, { stream: true });
-						for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
-							const block = buf.slice(0, i);
-							buf = buf.slice(i + 2);
-							if (!block.startsWith("data: ")) continue;
-							try {
-								onEvent(JSON.parse(block.slice(6)));
-							} catch {
-								// A malformed frame is skipped; the stream goes on.
+					armIdle();
+					const res = await fetch(`${this.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${this.token}` }, signal: attempt.signal });
+					if (res.ok && res.body && !abort.signal.aborted) {
+						down = 0;
+						onState(true);
+						armIdle();
+						const reader = res.body.getReader();
+						const decoder = new TextDecoder();
+						let pending = "";
+						try {
+							while (true) {
+								const { done, value } = await reader.read();
+								if (done || abort.signal.aborted) break;
+								armIdle();
+								const text = decoder.decode(value, { stream: true });
+								let start = 0;
+								for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", start)) {
+									const line = (pending + text.slice(start, i)).replace(/\r$/, "");
+									pending = "";
+									start = i + 1;
+									if (!line.startsWith("data:")) continue;
+									try {
+										onEvent(JSON.parse(line.slice(5).trim()) as PineEvent);
+									} catch {
+										// An event the UI can't display must not drop the rest of the stream.
+									}
+								}
+								pending += text.slice(start);
 							}
+						} finally {
+							reader.releaseLock();
 						}
 					}
 				} catch {
 					// fall through to the retry
+				} finally {
+					if (idle) clearTimeout(idle);
+					abort.signal.removeEventListener("abort", onOuter);
+					if (activeAttempt === attempt) activeAttempt = undefined;
 				}
 				if (abort.signal.aborted) return;
 				onState(false);
-				await new Promise((r) => setTimeout(r, 1000));
+				down++;
+				onLost?.(down);
+				await new Promise<void>((resolve) => {
+					const timer = setTimeout(done, 1000);
+					const onAbort = () => done();
+					function done() {
+						clearTimeout(timer);
+						abort.signal.removeEventListener("abort", onAbort);
+						if (nudge === done) nudge = undefined;
+						resolve();
+					}
+					nudge = done;
+					abort.signal.addEventListener("abort", onAbort, { once: true });
+				});
 			}
 		};
 		void loop();
-		return () => abort.abort();
+		return () => {
+			this.wakeSubscribe = undefined;
+			abort.abort();
+		};
 	}
 }

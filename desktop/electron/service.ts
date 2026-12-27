@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { withoutFds } from "./fds.ts";
-import { LOCAL, type LocalDaemon, localHomeLabel, localHomeOf } from "../src/machines.ts";
+import { isPeerHost, LOCAL, type LocalDaemon, localHomeLabel, localHomeOf, PEER } from "../src/machines.ts";
 import { connectRemote, connectWsl, RemoteError, sshHost, wslDistro } from "../../src/remote.ts";
 
 export interface Service {
@@ -27,14 +27,19 @@ export interface Service {
 	label?: string;
 	/** Stops a daemon this app started (and ends the connection to another machine). `kept`: one that was to go on past the app is stopped too, as an update needs. */
 	stop(kept?: boolean): Promise<void>;
+	/** Resolves once when an underlying remote connection (SSH or WSL) ends by itself. */
+	ended?: Promise<void>;
 }
 
 export class ServiceError extends Error {
 	/** "no-home": there is no pine home yet. "no-node", "no-pine": something to install. "ssh": another machine is not reached. "failed": the daemon said why. */
 	kind: "no-home" | "no-node" | "no-pine" | "ssh" | "failed";
-	constructor(kind: ServiceError["kind"], message: string) {
+	/** Whether the failure may pass on its own (network drop, host asleep) so the bridge retries automatically. */
+	passing: boolean;
+	constructor(kind: ServiceError["kind"], message: string, passing = false) {
 		super(message);
 		this.kind = kind;
+		this.passing = passing;
 	}
 }
 
@@ -218,8 +223,8 @@ export function onPath(name: string, env: NodeJS.ProcessEnv, platform: string = 
 		for (const ext of exts) {
 			const file = path.join(dir, name + ext.toLowerCase());
 			try {
-				fs.accessSync(file, fs.constants.X_OK);
-				if (platform !== "win32" || fs.statSync(file).isFile()) return file;
+				if (platform !== "win32") fs.accessSync(file, fs.constants.X_OK);
+				if (fs.statSync(file).isFile()) return file;
 			} catch {
 				// not here
 			}
@@ -301,19 +306,21 @@ export function runPine(launch: Launch, args: string[], onLine: (line: string) =
 		const [file, ...rest] = withoutFds([...launch.argv, ...args]);
 		const how = started(file, rest);
 		const child = spawn(how.file, how.args, { env: { ...launch.env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], shell: how.shell, windowsHide: true });
-		let buf = "";
-		const take = (d: Buffer) => {
-			buf += d.toString("utf8").replace(/\r/g, "\n");
-			for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
-				const line = buf.slice(0, i);
-				buf = buf.slice(i + 1);
-				if (line.trim()) onLine(line);
-			}
-		};
-		child.stdout!.on("data", take);
-		child.stderr!.on("data", take);
+		// A partial line (or UTF-8 character) on stdout must not consume a line from stderr.
+		for (const stream of [child.stdout!, child.stderr!]) {
+			let buf = "";
+			stream.setEncoding("utf8").on("data", (d: string) => {
+				buf += d.replace(/\r/g, "\n");
+				for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+					const line = buf.slice(0, i);
+					buf = buf.slice(i + 1);
+					if (line.trim()) onLine(line);
+				}
+			});
+			stream.once("end", () => { if (buf.trim()) onLine(buf); });
+		}
 		child.on("error", (e) => (onLine(e.message), resolve(1)));
-		child.on("close", (code) => (buf.trim() && onLine(buf), resolve(code ?? 1)));
+		child.on("close", (code) => resolve(code ?? 1));
 	});
 }
 
@@ -331,31 +338,47 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean; h
 		let out = "";
 		let err = "";
 		let settled = false;
+		child.stdin?.on("error", () => {});
 		const fail = (e: ServiceError) => {
 			if (settled) return;
 			settled = true;
+			clearTimeout(timer);
+			// A broken service line leaves no Service whose stop() the app could call.
+			if (child.pid && child.exitCode === null && child.signalCode === null) {
+				child.stdin?.end();
+				child.kill("SIGTERM");
+				const hard = setTimeout(() => child.kill("SIGKILL"), 11_000).unref();
+				child.once("close", () => clearTimeout(hard));
+			}
 			reject(e);
 		};
 		const timer = setTimeout(() => {
-			child.kill("SIGTERM");
 			fail(new ServiceError("failed", `pine did not start within a minute.${err.trim() ? ` It said: ${err.trim().slice(-400)}` : ""}`));
 		}, 60_000);
-		child.stderr?.on("data", (d: Buffer) => (err = (err + d.toString("utf8")).slice(-4000)));
-		child.stdout!.on("data", (d: Buffer) => {
+		const invalid = () => fail(new ServiceError("failed", "Pine didn't return a valid service address and token."));
+		child.stderr?.setEncoding("utf8").on("data", (d: string) => {
+			if (!settled) err = (err + d).slice(-4000);
+		});
+		child.stdout!.setEncoding("utf8").on("data", (d: string) => {
 			if (settled) return;
-			out += d.toString("utf8");
-			const end = out.indexOf("\n");
+			const end = d.indexOf("\n");
+			out += end < 0 ? d : d.slice(0, end);
+			if (out.length > MAX_RUN_BYTES) return invalid();
 			if (end < 0) return;
-			clearTimeout(timer);
-			let said: any;
+			let said: Record<string, unknown>;
 			try {
-				said = JSON.parse(out.slice(0, end));
+				said = JSON.parse(out);
 			} catch {
-				return fail(new ServiceError("failed", `pine answered with something other than the expected service line: ${out.slice(0, 200)}`));
+				return invalid();
 			}
-			if (said.error) return fail(new ServiceError(/pine init|no pine home/i.test(said.error) ? "no-home" : "failed", String(said.error)));
+			if (typeof said?.error === "string") return fail(new ServiceError(/pine init|no pine home/i.test(said.error) ? "no-home" : "failed", said.error));
+			if (typeof said?.base !== "string" || typeof said.token !== "string" || !said.token.trim()) return invalid();
+			const base = URL.parse(said.base);
+			if (!base || base.protocol !== "http:" || base.username || base.password || base.pathname !== "/" || base.search || base.hash) return invalid();
 			settled = true;
-			let gone = !said.started;
+			clearTimeout(timer);
+			out = err = "";
+			let gone = said.started !== true;
 			const ended = new Promise<void>((done) => child.once("close", () => ((gone = true), done())));
 			if (opts.keep) {
 				// It goes on by itself from here: nothing of it is held any more.
@@ -363,8 +386,8 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean; h
 				child.unref();
 			}
 			resolve({
-				base: String(said.base),
-				token: String(said.token),
+				base: said.base,
+				token: said.token,
 				mode: String(said.mode ?? "attached"),
 				started: said.started === true,
 				home: String(said.home ?? opts.home ?? ""),
@@ -391,9 +414,8 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean; h
 				},
 			});
 		});
-		child.on("error", (e) => (clearTimeout(timer), fail(new ServiceError("failed", `pine could not be started: ${e.message}`))));
+		child.on("error", (e) => fail(new ServiceError("failed", `pine could not be started: ${e.message}`)));
 		child.on("close", (code) => {
-			clearTimeout(timer);
 			if (!settled) fail(new ServiceError(/pine init|no pine home/i.test(err) ? "no-home" : "failed", err.trim().slice(-600) || `pine exited right away (exit ${code}) without giving a reason. An older pine has no "service" command, so update it with "pine update".`));
 		});
 	});
@@ -411,12 +433,12 @@ export async function connectSsh(host: string, env: NodeJS.ProcessEnv): Promise<
 		// "wsl:<distribution>": the pine of a Linux distribution on this Windows computer (src/remote.ts).
 		if (host.startsWith("wsl:")) {
 			const w = await connectWsl(host.slice(4), { env, wsl: process.env.PINE_DESKTOP_WSL });
-			return { base: w.base, token: w.token, mode: `in WSL (${w.label})`, started: w.started, home: `${w.label}:${w.home}`, version: w.version, host: w.host, label: w.label, stop: w.stop };
+			return { base: w.base, token: w.token, mode: `in WSL (${w.label})`, started: w.started, home: `${w.label}:${w.home}`, version: w.version, host: w.host, label: w.label, stop: w.stop, ended: w.ended };
 		}
 		const r = await connectRemote(host, { env, ssh: process.env.PINE_DESKTOP_SSH });
-		return { base: r.base, token: r.token, mode: `on ${r.label}`, started: r.started, home: `${r.label}:${r.home}`, version: r.version, host: r.host, label: r.label, stop: r.stop };
+		return { base: r.base, token: r.token, mode: `on ${r.label}`, started: r.started, home: `${r.label}:${r.home}`, version: r.version, host: r.host, label: r.label, stop: r.stop, ended: r.ended };
 	} catch (e) {
-		if (e instanceof RemoteError) throw new ServiceError(e.kind, e.message);
+		if (e instanceof RemoteError) throw new ServiceError(e.kind, e.message, e.passing);
 		throw e;
 	}
 }
@@ -510,12 +532,16 @@ export function readHosts(raw: unknown): string[] {
 	return out.slice(0, 20);
 }
 
-/** An environment as the app keeps it: a host for ssh, "wsl:<distribution>" for WSL, or "local:<path>" for another local pine home. */
+/** An environment as the app keeps it: a host for ssh, "wsl:<distribution>" for WSL, "peer:<name>" for a paired peer, or "local:<path>" for another local pine home. */
 export function hostOf(value: string): string | undefined {
 	const v = value.trim();
 	if (v.toLowerCase().startsWith("wsl:")) {
 		const d = wslDistro(v.slice(4))?.distro;
 		return d ? `wsl:${d}` : undefined;
+	}
+	if (v.toLowerCase().startsWith(PEER)) {
+		const norm = `${PEER}${v.slice(PEER.length).toLowerCase()}`;
+		return isPeerHost(norm) ? norm : undefined;
 	}
 	if (v.toLowerCase().startsWith(LOCAL)) {
 		return localHomeHost(v.slice(LOCAL.length));

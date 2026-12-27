@@ -26,12 +26,12 @@ test("families: a group of tools is one declared tool, and a call is carried out
 	// What the model is shown: the family, not its members.
 	assert.ok(named(first).includes("pine_schedules") && named(first).includes("pine_sources") && named(first).includes("feed"));
 	for (const hidden of ["add_schedule", "schedules", "add_source", "subscribe", "mcp__feed__echo", "create_agent", "set_setting"]) assert.ok(!named(first).includes(hidden), `${hidden} is declared`);
-	assert.ok(named(first).length <= 25, `declares ${named(first).length} tools`);
+	assert.ok(named(first).length <= 28, `declares ${named(first).length} tools`);
 	const fam = tool(first, "pine_schedules");
 	assert.deepEqual(fam.parameters.properties.action.enum, ["add_schedule", "remove_schedule"]);
 	// The lists are a tool of their own, which takes several at once.
 	const lists = tool(first, "pine_list");
-	assert.deepEqual([...lists.parameters.properties.what.items.enum].sort(), ["agents", "boards", "conversations", "extensions", "mcp_servers", "models", "routes", "schedules", "settings", "skills", "sources", "storage"]);
+	assert.deepEqual([...lists.parameters.properties.what.items.enum].sort(), ["agents", "boards", "conversations", "extensions", "mcp_servers", "models", "peers", "routes", "schedules", "settings", "skills", "sources", "storage"]);
 	assert.ok(lists.description.includes("schedules"));
 	assert.deepEqual(fam.parameters.properties.scope.enum, ["local", "agent", "global"]);
 	assert.deepEqual(tool(first, "pine_sources").parameters.properties.type.enum, SOURCE_TYPES);

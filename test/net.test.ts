@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
+import tls from "node:tls";
 import { fetch as undiciFetch } from "undici";
 import { vet } from "../mcp/browser.ts";
 import { fetchToFile, isLocalHost, isPrivateAddress, localTarget, publicOnlyAgent } from "../src/net.ts";
@@ -102,6 +107,14 @@ test("isPrivateAddress: recognizes non-canonical, translated, zone-scoped and sp
 	}
 });
 
+test("localTarget recognizes link-local addresses in browser URL spellings and IPv6 translations", () => {
+	for (const url of ["https:/169.254.1.1/", "http://[::ffff:a9fe:101]/", "http://[::ffff:0:a9fe:101]/", "https://[64:ff9b::169.254.1.1]/", "http://[2002:a9fe:101::1]/"]) {
+		assert.equal(localTarget(url)?.metadata, true, url);
+	}
+	assert.equal(localTarget("https://[64:ff9b::192.168.1.1]/")?.metadata, false);
+	assert.equal(localTarget("http:localhost:8080")?.key, "localhost:8080");
+});
+
 test("isLocalHost, localTarget and browser vet treat IPv4-mapped and expanded IPv6 private hosts as local", async () => {
 	assert.equal(isLocalHost("[::ffff:7f00:1]"), true);
 	assert.equal(isLocalHost("0:0:0:0:0:0:0:1"), true);
@@ -142,4 +155,55 @@ test("fetchToFile rejects non-http(s) URL schemes such as data: and file:", asyn
 			url,
 		);
 	}
+});
+
+test("publicOnlyAgent honors allowH2: false in TLS ALPN for HTTP/1.1 fallbacks such as WebSocket upgrades", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-net-tls-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	let key: Buffer;
+	let cert: Buffer;
+	try {
+		execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "cert.pem")], { stdio: "ignore" });
+		key = fs.readFileSync(path.join(dir, "key.pem"));
+		cert = fs.readFileSync(path.join(dir, "cert.pem"));
+	} catch {
+		return t.skip("openssl not available");
+	}
+
+	const offered: string[][] = [];
+	const server = tls.createServer({
+		key,
+		cert,
+		ALPNCallback: ({ protocols }) => {
+			offered.push([...protocols]);
+			return protocols.includes("h2") ? "h2" : protocols[0];
+		},
+	}, (socket) => socket.destroy());
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	t.after(() => server.close());
+	const port = (server.address() as { port: number }).port;
+
+	const agent = publicOnlyAgent(5_000, true);
+	t.after(() => agent.close());
+
+	const probe = (allowH2?: boolean) =>
+		new Promise<void>((resolve) => {
+			agent.dispatch(
+				{ origin: `https://127.0.0.1:${port}`, path: "/", method: "GET", ...(allowH2 !== undefined ? { allowH2 } : {}) } as any,
+				{
+					onRequestStart() {},
+					onResponseStart() { resolve(); },
+					onResponseData() {},
+					onResponseEnd() { resolve(); },
+					onResponseError() { resolve(); },
+				} as any,
+			);
+		});
+
+	await probe(false);
+	await probe();
+
+	assert.equal(offered.length, 2, "both TLS handshakes should reach ALPN negotiation");
+	assert.deepEqual(offered[0], ["http/1.1"], "allowH2: false must advertise only http/1.1 so WebSocket HTTP/1.1 fallback succeeds against H2-capable servers like Discord");
+	assert.ok(offered[1].includes("h2"), "default requests without allowH2: false should still offer h2");
 });

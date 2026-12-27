@@ -25,6 +25,25 @@ function read<T>(make: () => T, otherwise: T): T {
 	}
 }
 
+const modelsFile = (home: string) => path.join(home, "models.json");
+
+// A missing or broken models.json is reported where pi loads it.
+function readProviders(home: string): Record<string, any> {
+	return read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+}
+
+/** Read .env once per lookup batch, and only if a key or header actually references it. */
+function modelEnv(home: string) {
+	const file = path.join(home, ".env");
+	let env: Record<string, string> | undefined;
+	const local = (name: string) => {
+		env ??= read(() => parseEnv(fs.readFileSync(file, "utf8")) as Record<string, string>, {});
+		return env[name];
+	};
+	const known = (name: string) => local(name) || process.env[name] || undefined;
+	return { file, local, known };
+}
+
 /**
  * The API keys that models.json takes from pine's .env file, by provider, and what is wrong:
  * a name that is nowhere, or a header that names an .env entry (pi reads headers itself, so
@@ -33,15 +52,12 @@ function read<T>(make: () => T, otherwise: T): T {
 export function modelKeys(home: string): { keys: Record<string, string>; problems: string[] } {
 	const keys: Record<string, string> = {};
 	const problems: string[] = [];
-	// A missing or broken models.json is reported where pi loads it.
-	const providers = read(() => JSON.parse(fs.readFileSync(path.join(home, "models.json"), "utf8")).providers, undefined) ?? {};
-	const envFile = path.join(home, ".env");
-	const fileEnv = read(() => parseEnv(fs.readFileSync(envFile, "utf8")) as Record<string, string>, {});
-	const known = (name: string) => fileEnv[name] || process.env[name] || undefined;
+	const providers = readProviders(home);
+	const { file: envFile, local, known } = modelEnv(home);
 
 	for (const [id, provider] of Object.entries<any>(providers)) {
 		for (const [header, value] of Object.entries<unknown>(provider?.headers ?? {})) {
-			const named = typeof value === "string" && !value.startsWith("!") ? namesIn(value).filter((name) => fileEnv[name] && !process.env[name]) : [];
+			const named = typeof value === "string" && !value.startsWith("!") ? namesIn(value).filter((name) => local(name) && !process.env[name]) : [];
 			if (named.length) problems.push(`models.json: provider "${id}", header "${header}" names ${named.join(", ")} from .env. Only "apiKey" is filled in from .env`);
 		}
 		const raw = provider?.apiKey;
@@ -55,7 +71,7 @@ export function modelKeys(home: string): { keys: Record<string, string>; problem
 			continue;
 		}
 		// pi fills in what the environment alone answers.
-		if (!names.some((name) => fileEnv[name])) continue;
+		if (!names.some(local)) continue;
 		keys[id] = raw.replace(REF, (_all, escaped, braced, bare) => escaped ?? known(braced ?? bare)!);
 	}
 	return { keys, problems };
@@ -63,8 +79,7 @@ export function modelKeys(home: string): { keys: Record<string, string>; problem
 
 /** Each provider's own settings in models.json, without its `models` list, so a provider-level change (baseUrl, headers, apiKey) is told apart from adding another model. */
 export function providerConfigs(home: string): Record<string, unknown> {
-	const providers = read(() => JSON.parse(fs.readFileSync(path.join(home, "models.json"), "utf8")).providers, undefined);
-	if (!providers || typeof providers !== "object") return {};
+	const providers = readProviders(home);
 	const out: Record<string, unknown> = {};
 	for (const [id, p] of Object.entries<any>(providers)) {
 		if (!p || typeof p !== "object") continue;
@@ -103,8 +118,7 @@ export function authEntries(home: string): Record<string, unknown> {
 export const modelOrigins = new Set<string>();
 
 function noteOrigins(home: string): void {
-	const providers = read(() => JSON.parse(fs.readFileSync(path.join(home, "models.json"), "utf8")).providers, undefined) ?? {};
-	for (const p of Object.values<any>(providers)) {
+	for (const p of Object.values(readProviders(home))) {
 		const origin = typeof p?.baseUrl === "string" ? read(() => new URL(p.baseUrl).origin, undefined) : undefined;
 		if (origin) modelOrigins.add(origin);
 	}
@@ -115,7 +129,7 @@ export async function modelRuntime(home: string, warn: (problem: string) => void
 	noteOrigins(home);
 	// Loaded here so that commands which only look at the keys (pine check) do not load pi.
 	const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
-	const modelsPath = path.join(home, "models.json");
+	const modelsPath = modelsFile(home);
 	const runtime = await ModelRuntime.create({ authPath: path.join(home, "auth.json"), modelsPath });
 	const { keys, problems } = modelKeys(home);
 	for (const [provider, key] of Object.entries(keys)) await runtime.setRuntimeApiKey(provider, key);
@@ -142,21 +156,52 @@ export async function modelRuntime(home: string, warn: (problem: string) => void
 // models.json. What can be asked of the server is asked of it: which models it has, how much
 // context each gets, whether it reads pictures.
 
+export type ThinkingTemplateVar = "effort" | "enabled" | "budget";
+
+export interface ServerThinking {
+	/** Levels the model tells apart (e.g. `["none", "low", "medium", "xhigh"]`), or omitted when thinking cannot be tuned. */
+	levels?: string[];
+	/** How a request names the level: `"reasoning_effort"` (OpenAI field) or chat-template kwargs mapping arg name -> `"effort" | "enabled" | "budget"`. */
+	via?: "reasoning_effort" | Record<string, ThinkingTemplateVar>;
+}
+
 export interface ServerModel {
 	id: string;
 	/** Tokens of context one request gets, where the server says. */
 	contextWindow?: number;
+	/** Most tokens one answer should have, where the server says (`meta.max_output`). */
+	maxTokens?: number;
 	images: boolean;
+	/** Whether the model accepts native video input (stored as `compat.supportsVideo` until upstream pi adds `"video"` to `input`). */
+	video?: boolean;
 	reasoning: boolean;
 	/**
 	 * For a model that thinks, on a server that says so (llama.cpp): the levels of effort its chat
 	 * template tells apart, lowest first. Its own default is not among them.
 	 */
 	efforts?: string[];
+	/** Richer thinking config where the server declares it (`meta.thinking` on Pinecone). */
+	thinking?: ServerThinking;
 	/** What the server calls it besides its id, where it says (a router's `meta.title`, `name`): plain words only, never written into a file. */
 	title?: string;
 	/** Whether it is loaded, where a router says (`meta.state`, `status`): one plain word. */
 	state?: string;
+}
+
+/**
+ * Tracks whether `lookAt` actually received vision, video, or thinking metadata from the server for a
+ * `ServerModel`, so `refreshModelServer` updates reported capabilities from the server while
+ * preserving owner-configured settings on servers that do not report them.
+ */
+const reportedByServer = new WeakMap<ServerModel, { images: boolean; video: boolean; reasoning: boolean }>();
+
+/**
+ * Whether a model supports native video input: either upstream pi declares `"video"` in `input`,
+ * or pine recorded `compat.supportsVideo: true` for its built-in native-video patch.
+ */
+export function supportsNativeVideo(model: { input?: readonly string[]; compat?: Record<string, unknown> } | undefined): boolean {
+	if (!model) return false;
+	return (Array.isArray(model.input) && model.input.includes("video")) || (model.compat as Record<string, unknown> | undefined)?.supportsVideo === true;
 }
 
 /**
@@ -192,6 +237,10 @@ export function checkServerName(name: string, taken: readonly string[]): void {
 
 /** The levels of effort a request can name, lowest first. */
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const ALL_THINKING_LEVELS = new Set(["none", "off", ...EFFORTS]);
+const KWARG_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const KWARG_FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);
+const TEMPLATE_VARS = new Set<ThinkingTemplateVar>(["effort", "enabled", "budget"]);
 
 /**
  * What is sent for each of pi's thinking levels, for a model whose template knows `efforts`.
@@ -213,55 +262,166 @@ export function effortMap(efforts: string[]): Record<string, string> {
 	return map;
 }
 
+/**
+ * Like `effortMap`, for a server that declares its full thinking spec (`meta.thinking` on
+ * Pinecone): preserves `"none"` / `"off"` explicitly, omits `off` when a separate enabled flag
+ * turns thinking off (so pi still offers `off` and omits the effort kwarg while sending
+ * `enabled: false`), or sets `off: null` when the model cannot turn thinking off at all.
+ */
+export function thinkingMap(levels: string[], offByFlag = false): Record<string, string | null> {
+	const known = EFFORTS.filter((level) => levels.includes(level));
+	const map: Record<string, string | null> = {};
+	if (levels.includes("none")) map.off = "none";
+	else if (levels.includes("off")) map.off = "off";
+	else if (!offByFlag) map.off = null;
+	for (const level of EFFORTS) {
+		const next = known.find((k) => EFFORTS.indexOf(k) >= EFFORTS.indexOf(level));
+		if (next) map[level] = next;
+	}
+	return map;
+}
+
+/** Validate a server's `meta.thinking` declaration against fixed allowlists before anything reaches models.json. */
+function parseMetaThinking(raw: unknown): { known: false } | { known: true; reasoning: boolean; thinking?: ServerThinking } {
+	if (raw === false) return { known: true, reasoning: false };
+	if (raw === true) return { known: true, reasoning: true, thinking: {} };
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { known: false };
+	const obj = raw as Record<string, unknown>;
+	if (!Array.isArray(obj.levels)) return { known: false };
+	const levels = [...new Set(obj.levels.filter((x): x is string => typeof x === "string" && ALL_THINKING_LEVELS.has(x)))];
+	if (!levels.some((l) => EFFORTS.includes(l))) return { known: false };
+	if (obj.via === "reasoning_effort") return { known: true, reasoning: true, thinking: { levels, via: "reasoning_effort" } };
+	if (obj.via && typeof obj.via === "object" && !Array.isArray(obj.via)) {
+		const entries = Object.entries(obj.via as Record<string, unknown>);
+		if (!entries.length || entries.length > 16) return { known: false };
+		const via: Record<string, ThinkingTemplateVar> = {};
+		let hasEffort = false;
+		for (const [k, v] of entries) {
+			if (!KWARG_KEY.test(k) || KWARG_FORBIDDEN.has(k)) return { known: false };
+			if (typeof v !== "string" || !TEMPLATE_VARS.has(v as ThinkingTemplateVar)) return { known: false };
+			via[k] = v as ThinkingTemplateVar;
+			if (v === "effort") hasEffort = true;
+		}
+		if (!hasEffort) return { known: false };
+		return { known: true, reasoning: true, thinking: { levels, via } };
+	}
+	return { known: false };
+}
+
 const positive = (n: unknown): number | undefined => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : undefined);
 
 /**
  * Ask a server what it serves. Nothing follows a redirect: the address the owner agreed to is
  * the only one that gets a request, and the only one that sees the key.
  */
-export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000): Promise<Look> {
+export async function lookAt(server: string | Pick<ServerInfo, "baseUrl" | "api">, key?: string, timeoutMs = 10_000): Promise<Look> {
+	const { baseUrl, api } = typeof server === "string" ? { baseUrl: server } : server;
+	const anthropic = api === "anthropic-messages";
+	const headers: Record<string, string> = {};
+	if (anthropic) {
+		headers["anthropic-version"] = "2023-06-01";
+		if (key) headers["x-api-key"] = key;
+	} else if (key) headers.authorization = `Bearer ${key}`;
 	modelOrigins.add(new URL(baseUrl).origin);
-	const get = async (url: string) => {
+	const get = async (url: string, signal = AbortSignal.timeout(timeoutMs), after?: string) => {
 		try {
-			return await fetch(url, { headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+			const res = await fetch(after ? `${url}?after_id=${encodeURIComponent(after)}` : url, { headers, redirect: "error", signal });
+			if (!res.ok) await res.body?.cancel().catch(() => {});
+			return res;
 		} catch (e) {
 			throw new Error(`no model server answers at ${url} (${errText((e as any)?.cause ?? e)})`);
 		}
 	};
-	const res = await get(`${baseUrl}/models`);
-	if (res.status === 401 || res.status === 403) return { locked: true };
-	const body: any = res.ok ? await res.json().catch(() => undefined) : undefined;
-	const list: any[] | undefined = Array.isArray(body?.data) ? body.data : undefined;
-	if (!list) throw new Error(`${baseUrl}/models did not answer with a list of models${res.ok ? "" : ` (HTTP ${res.status})`}. A server that speaks OpenAI's API has one there; check the address and the path`);
+	const root = anthropic ? baseUrl.replace(/\/+$/, "") : baseUrl;
+	const url = anthropic && !root.endsWith("/v1") ? `${root}/v1/models` : `${root}/models`;
+	const signal = AbortSignal.timeout(timeoutMs);
+	const limit = 100;
+	let list: any[] = [];
+	const cursors = new Set<string>();
+	let after: string | undefined;
+	for (;;) {
+		const res = await get(url, signal, after);
+		if (res.status === 401 || res.status === 403) return { locked: true };
+		const body: any = res.ok ? await res.json().catch(() => undefined) : undefined;
+		if (!Array.isArray(body?.data)) throw new Error(`${url} did not answer with a list of models${res.ok ? "" : ` (HTTP ${res.status})`}. Check the address and the path`);
+		if (!anthropic) {
+			list = body.data;
+			break;
+		}
+		// Refresh removes models absent from the list. Never give it a partial Anthropic catalog.
+		const size = list.length + body.data.length;
+		if (size > limit || (size === limit && body.has_more)) throw new Error(`${url} lists more than ${limit} models`);
+		list.push(...body.data);
+		if (!body.has_more) break;
+		after = body.last_id;
+		if (!body.data.length || typeof after !== "string" || !after || cursors.has(after)) throw new Error(`${url} did not provide the next page of models`);
+		cursors.add(after);
+	}
 
 	// llama.cpp (single-model) and Ping report slot context, vision, and reasoning capabilities on /props.
-	const isPing = list.some((m) => m?.owned_by === "pmndre-ping");
+	const isPing = !anthropic && list.some((m) => m?.owned_by === "pmndre-ping");
 	let props: any;
-	if (baseUrl.endsWith("/v1") && (list.length === 1 || isPing)) {
+	if (!anthropic && baseUrl.endsWith("/v1") && (list.length === 1 || isPing)) {
 		const r = await get(`${baseUrl.slice(0, -3)}/props`).catch(() => undefined);
 		props = r?.ok ? await r.json().catch(() => undefined) : undefined;
 	}
 	const models: ServerModel[] = [];
-	for (const m of list.slice(0, 100)) {
+	const caps = props?.chat_template_caps;
+	const propsReasoning = caps?.supports_reasoning_effort === true;
+	const propsReasoningKnown = typeof caps?.supports_reasoning_effort === "boolean";
+	const propsVisionKnown = typeof props?.modalities?.vision === "boolean";
+	const propsVideoKnown = typeof props?.modalities?.video === "boolean";
+	const propCtx = positive(props?.default_generation_settings?.n_ctx);
+	let skippedNonChat = 0;
+	for (const m of list.slice(0, limit)) {
 		// A name is shown to agents and written into the file, so it is a name and nothing else.
 		if (typeof m?.id !== "string" || !MODEL_ID.test(m.id)) continue;
-		const caps = props?.chat_template_caps;
-		const reasoning = caps?.supports_reasoning_effort === true;
-		const modelCtx = positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window);
-		const propCtx = positive(props?.default_generation_settings?.n_ctx);
-		models.push({
+		// Multi-role schedulers (Pinecone's `meta.use`) list embedding and decision models alongside chat models.
+		if (typeof m.meta?.use === "string" && m.meta.use !== "chat") {
+			skippedNonChat++;
+			continue;
+		}
+		const modelCtx = (anthropic ? positive(m.max_input_tokens) : undefined) ?? positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window) ?? positive(m.meta?.context);
+		const maxTokens = (anthropic ? positive(m.max_tokens) : undefined) ?? positive(m.meta?.max_output);
+		const title = plainTitle((anthropic ? m.display_name : undefined) ?? m.meta?.title ?? m.name);
+		const state = plainState(m.meta?.state ?? m.status?.value ?? m.status);
+
+		const inputList = Array.isArray(m.meta?.input) ? m.meta.input : Array.isArray(m.architecture?.input_modalities) ? m.architecture.input_modalities : Array.isArray(m.input_modalities) ? m.input_modalities : undefined;
+		const imagesKnown = propsVisionKnown || inputList !== undefined || typeof m.capabilities?.vision === "boolean";
+		const images = Array.isArray(m.meta?.input)
+			? m.meta.input.includes("image")
+			: props?.modalities?.vision === true || (inputList !== undefined && inputList.includes("image")) || m.capabilities?.vision === true;
+		const videoKnown = propsVideoKnown || inputList !== undefined || typeof m.capabilities?.video === "boolean";
+		const video = Array.isArray(m.meta?.input)
+			? m.meta.input.includes("video")
+			: props?.modalities?.video === true || (inputList !== undefined && inputList.includes("video")) || m.capabilities?.video === true;
+
+		const metaThinking = parseMetaThinking(m.meta?.thinking);
+		const reasoningKnown = metaThinking.known || propsReasoningKnown;
+		const reasoning = metaThinking.known ? metaThinking.reasoning : propsReasoning;
+		const efforts = !metaThinking.known && propsReasoning ? EFFORTS.filter((level) => Array.isArray(caps.reasoning_effort_levels) && caps.reasoning_effort_levels.includes(level)) : undefined;
+
+		const item: ServerModel = {
 			id: m.id,
 			// Single-model llama.cpp overrides trained ctx with slot n_ctx; multi-model servers report each model's own ctx.
 			contextWindow: list.length === 1 ? (propCtx ?? modelCtx) : (modelCtx ?? propCtx),
-			images: props?.modalities?.vision === true || (Array.isArray(m.architecture?.input_modalities) && m.architecture.input_modalities.includes("image")),
+			...(maxTokens !== undefined ? { maxTokens } : {}),
+			images,
+			...(video ? { video: true } : {}),
 			reasoning,
 			// Only the names pine knows are kept: what a server says goes into a file.
-			...(reasoning ? { efforts: EFFORTS.filter((level) => Array.isArray(caps.reasoning_effort_levels) && caps.reasoning_effort_levels.includes(level)) } : {}),
-			...(plainTitle(m.meta?.title ?? m.name) && plainTitle(m.meta?.title ?? m.name) !== m.id ? { title: plainTitle(m.meta?.title ?? m.name) } : {}),
-			...(plainState(m.meta?.state ?? m.status?.value ?? m.status) ? { state: plainState(m.meta?.state ?? m.status?.value ?? m.status) } : {}),
-		});
+			...(efforts !== undefined ? { efforts } : {}),
+			...(metaThinking.known && metaThinking.thinking ? { thinking: metaThinking.thinking } : {}),
+			...(title && title !== m.id ? { title } : {}),
+			...(state ? { state } : {}),
+		};
+		reportedByServer.set(item, { images: imagesKnown, video: videoKnown, reasoning: reasoningKnown });
+		models.push(item);
 	}
-	if (!models.length) throw new Error(`${baseUrl} lists no model with a usable name${list.length ? ` (it has ${list.length}, named with spaces or other characters; llama-server takes a plain name with --alias)` : ""}`);
+	if (!models.length) {
+		if (skippedNonChat > 0) throw new Error(`${baseUrl} lists no chat models (only embedding or decision models)`);
+		throw new Error(`${baseUrl} lists no model with a usable name${list.length ? ` (it has ${list.length}, named with spaces or other characters; llama-server takes a plain name with --alias)` : ""}`);
+	}
 	return { locked: false, models, ...(isPing ? { ping: true } : {}) };
 }
 
@@ -421,10 +581,10 @@ export function pingDiskModels(baseUrl: string): { home: string; models: ServerM
 	const movedPorts = Boolean(process.env.PINE_LOCAL_PORTS);
 	const checkDisk = !movedPorts || Boolean(process.env.PINE_PING_HOME?.trim());
 	if (!checkDisk) return undefined;
-	const disk = detectPingOnDisk(pingHomeDir());
-	if (!disk) return undefined;
 	const parsed = read(() => new URL(baseUrl), undefined);
 	if (!parsed || parsed.protocol !== "http:" || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname)) return undefined;
+	const disk = detectPingOnDisk(pingHomeDir());
+	if (!disk) return undefined;
 	const port = Number(parsed.port || "80");
 	const defaultPort = localPort(PING_DEFAULT_PORT) ?? PING_DEFAULT_PORT;
 	const matchesPing = port === defaultPort || port === PING_DEFAULT_PORT || (disk.state !== undefined && port === disk.state.port);
@@ -463,10 +623,9 @@ async function answersMcp(url: string, timeoutMs: number): Promise<boolean> {
 			redirect: "error",
 			signal: AbortSignal.timeout(timeoutMs),
 		});
-		if (!res.ok) return false;
-		if ((res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+		if (!res.ok || (res.headers.get("content-type") ?? "").includes("text/event-stream")) {
 			await res.body?.cancel();
-			return true;
+			return res.ok;
 		}
 		const body: any = await res.json().catch(() => undefined);
 		return body?.jsonrpc === "2.0";
@@ -542,8 +701,6 @@ export interface NewServer {
 	reasoning?: boolean;
 }
 
-const modelsFile = (home: string) => path.join(home, "models.json");
-
 function editModels(home: string, change: (providers: Record<string, any>) => void): void {
 	const file = modelsFile(home);
 	const json = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
@@ -560,21 +717,60 @@ export function checkContext(context: number | undefined): void {
 }
 
 /** A model's entry in models.json, as pine writes it for a model server of the owner's own. */
-function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean, imagesOverride?: boolean) {
+function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean, imagesOverride?: boolean, api?: string) {
 	const reasoning = reasoningOverride ?? m.reasoning;
 	const images = imagesOverride ?? m.images;
-	// Where the server said which levels the model knows, the level chosen in pine is the one it gets.
-	const mapped = reasoning && m.efforts !== undefined;
-	return {
+	const maxTokens = m.maxTokens !== undefined && m.maxTokens < context ? m.maxTokens : Math.min(8192, Math.floor(context / 2));
+	const base = {
 		id: m.id,
 		contextWindow: context,
-		maxTokens: Math.min(8192, Math.floor(context / 2)),
+		maxTokens,
 		input: images ? ["text", "image"] : ["text"],
-		...(reasoning ? { reasoning: true } : {}),
-		...(mapped ? { thinkingLevelMap: effortMap(m.efforts!) } : {}),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		// What a plain server may reject is not sent.
-		compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: reasoning, ...(mapped ? { thinkingFormat: "openai" } : {}), maxTokensField: "max_tokens" },
+	};
+	if (api === "anthropic-messages") {
+		return {
+			...base,
+			...(reasoning ? { reasoning: true } : {}),
+			...(m.video ? { compat: { supportsVideo: true } } : {}),
+		};
+	}
+	// What a plain server may reject is not sent.
+	// Video support is kept in `compat.supportsVideo` because upstream pi currently validates `input` as `("text" | "image")[]`.
+	const baseCompat = { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens", ...(m.video ? { supportsVideo: true } : {}) };
+	if (!reasoning) {
+		return { ...base, compat: { ...baseCompat, supportsReasoningEffort: false } };
+	}
+	if (m.thinking) {
+		const { levels, via } = m.thinking;
+		if (levels && via) {
+			if (via === "reasoning_effort") {
+				return {
+					...base,
+					reasoning: true,
+					thinkingLevelMap: thinkingMap(levels, false),
+					compat: { ...baseCompat, supportsReasoningEffort: true, thinkingFormat: "openai" },
+				};
+			}
+			const offByFlag = Object.values(via).includes("enabled");
+			const chatTemplateKwargs = Object.fromEntries(Object.entries(via).map(([k, v]) => [k, { $var: `thinking.${v}` }]));
+			return {
+				...base,
+				reasoning: true,
+				thinkingLevelMap: thinkingMap(levels, offByFlag),
+				compat: { ...baseCompat, supportsReasoningEffort: false, thinkingFormat: "chat-template", chatTemplateKwargs },
+			};
+		}
+		// Thinks, and how much cannot be chosen (`meta.thinking: true`).
+		return { ...base, reasoning: true, compat: { ...baseCompat, supportsReasoningEffort: false } };
+	}
+	// Where the server said which levels the model knows, the level chosen in pine is the one it gets.
+	const mapped = m.efforts !== undefined;
+	return {
+		...base,
+		reasoning: true,
+		...(mapped ? { thinkingLevelMap: effortMap(m.efforts!) } : {}),
+		compat: { ...baseCompat, supportsReasoningEffort: true, ...(mapped ? { thinkingFormat: "openai" } : {}) },
 	};
 }
 
@@ -591,7 +787,7 @@ export function addModelServer(home: string, server: NewServer): string[] {
 		models: server.models.map((m) => modelEntry(m, server.context ?? m.contextWindow!, server.reasoning, server.images)),
 	};
 	// Checked before anything is written: the key of a server that is there must not be touched.
-	const there = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+	const there = readProviders(home);
 	if (there[server.name]) throw new Error(`a model provider called "${server.name}" exists already; pick another name`);
 	if (server.key) setEnv(home, { [modelKeyName(server.name)]: server.key });
 	try {
@@ -624,8 +820,7 @@ export const modelServerUsers = (cfg: PineConfig, name: string): string[] => mod
 export const modelRefUsers = (cfg: PineConfig, ref: string): string[] => modelUsers(cfg, (r) => r === ref);
 
 /** The entry of a model server of the owner's own in models.json, or an error that says what there is. */
-function serverEntry(home: string, name: string): any {
-	const providers = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+function serverEntry(providers: Record<string, any>, name: string): any {
 	const entry = providers[name];
 	if (!entry || typeof entry.baseUrl !== "string") {
 		const own = Object.entries<any>(providers).filter(([, p]) => typeof p?.baseUrl === "string").map(([n]) => n);
@@ -642,17 +837,16 @@ const PROVIDER_MODELS = `The models of a provider pine signs in to (anthropic, o
  * no address of its own (that would make it a model server), and the ids listed there.
  */
 export function addedModels(home: string, provider: string): string[] {
-	const entry = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers?.[provider], undefined);
+	const entry = readProviders(home)[provider];
 	if (!entry || typeof entry.baseUrl === "string" || !Array.isArray(entry.models)) return [];
 	return entry.models.filter((m: any) => typeof m?.id === "string").map((m: any) => m.id);
 }
 
 /** The entry whose models pine may change: a server of the owner's own, or a provider's with models added to it. */
-function changeable(home: string, name: string): { entry: any; server: boolean } {
-	const providers = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+function changeable(providers: Record<string, any>, name: string): { entry: any; server: boolean } {
 	const entry = providers[name];
 	if (entry && typeof entry.baseUrl !== "string" && Array.isArray(entry.models)) return { entry, server: false };
-	return { entry: serverEntry(home, name), server: true };
+	return { entry: serverEntry(providers, name), server: true };
 }
 
 export const isModelId = (id: string): boolean => MODEL_ID.test(id);
@@ -686,33 +880,35 @@ export function addProviderModel(home: string, provider: string, model: Provider
 }
 
 /** Whether `name` is a model server of the owner's own, in models.json. */
-export const isModelServer = (home: string, name: string): boolean => read(() => (serverEntry(home, name), true), false);
+export const isModelServer = (home: string, name: string): boolean => typeof readProviders(home)[name]?.baseUrl === "string";
 
 /**
  * The key to ask a server of the owner's own with, as pi would send it: from .env, or written in
  * models.json. A key that a command prints is not run here: pine asks nothing of that server.
  */
 export function serverKey(home: string, name: string): string | undefined {
-	const raw = serverEntry(home, name).apiKey;
+	return resolveServerKey(name, serverEntry(readProviders(home), name).apiKey, modelEnv(home).known);
+}
+
+function resolveServerKey(name: string, raw: unknown, known: (name: string) => string | undefined): string | undefined {
 	if (typeof raw !== "string" || raw === "" || raw === "none") return undefined;
 	if (raw.startsWith("!")) throw new Error(`the key of "${name}" comes from a command, which pine does not run to ask the server. Your owner adds the model to models.json by hand, or removes the server and adds it again`);
 	const names = namesIn(raw);
 	if (!names.length) return raw;
-	const fileEnv = read(() => parseEnv(fs.readFileSync(path.join(home, ".env"), "utf8")) as Record<string, string>, {});
-	const known = (v: string) => fileEnv[v] || process.env[v] || undefined;
 	if (names.some((v) => !known(v))) throw new Error(`the key of "${name}" is not in pine's .env file: pine check says which line is missing`);
 	return raw.replace(REF, (_all, escaped, braced, bare) => escaped ?? known(braced ?? bare)!);
 }
 
 /** Add one model that a server of the owner's own serves to its entry. Returns it as "server/id". */
 export function addServerModel(home: string, name: string, model: ServerModel, context?: number): string {
-	const entry = serverEntry(home, name);
+	const entry = serverEntry(readProviders(home), name);
 	if ((entry.models ?? []).some((m: any) => m?.id === model.id)) throw new Error(`"${name}/${model.id}" is there already. To change how it is set up: configure_model`);
 	checkContext(context);
 	const size = context ?? model.contextWindow;
 	if (!size) throw new Error(`the server does not say how much context ${model.id} gets. Give it: the number of tokens one request may use (what the server was started with)`);
 	editModels(home, (providers) => {
-		providers[name].models = [...(Array.isArray(providers[name].models) ? providers[name].models : []), modelEntry(model, size)];
+		const api = typeof providers[name].api === "string" ? providers[name].api : undefined;
+		providers[name].models = [...(Array.isArray(providers[name].models) ? providers[name].models : []), modelEntry(model, size, undefined, undefined, api)];
 	});
 	return `${name}/${model.id}`;
 }
@@ -725,17 +921,33 @@ export interface ModelChange {
 	maxTokens?: number;
 	/** Whether the model is sent pictures. */
 	images?: boolean;
+	/** Whether the model is sent native video. */
+	video?: boolean;
 	/** Whether the model thinks before it answers, and is sent a level of effort. */
 	reasoning?: boolean;
 }
 
 /** How a model of a server of the owner's own is set up now, as configure_model names it. */
-export function serverModel(home: string, name: string, id: string): { context?: number; maxTokens?: number; images: boolean; reasoning: boolean } {
-	const { entry, server } = changeable(home, name);
+export function serverModel(home: string, name: string, id: string): { context?: number; maxTokens?: number; images: boolean; video: boolean; reasoning: boolean } {
+	return modelSettings(findModel(readProviders(home), name, id));
+}
+
+function findModel(providers: Record<string, any>, name: string, id: string) {
+	const { entry, server } = changeable(providers, name);
 	const m = (entry.models ?? []).find((x: any) => x?.id === id);
 	if (!m && !server) throw new Error(`"${name}/${id}" is not a model added to "${name}" (those are: ${(entry.models ?? []).map((x: any) => x?.id).join(", ") || "none"}). ${PROVIDER_MODELS}`);
 	if (!m) throw new Error(`"${name}" has no model "${id}" in pine. Its models: ${(entry.models ?? []).map((x: any) => x?.id).join(", ") || "none"}. One that the server serves and pine does not have yet: add_model`);
-	return { context: positive(m.contextWindow), maxTokens: positive(m.maxTokens), images: Array.isArray(m.input) && m.input.includes("image"), reasoning: m.reasoning === true };
+	return m;
+}
+
+function modelSettings(m: any) {
+	return { context: positive(m.contextWindow), maxTokens: positive(m.maxTokens), images: Array.isArray(m.input) && m.input.includes("image"), video: supportsNativeVideo(m), reasoning: m.reasoning === true };
+}
+
+function validateChange(now: ReturnType<typeof serverModel>, change: ModelChange): void {
+	checkContext(change.context);
+	const context = change.context ?? now.context ?? 0;
+	if (change.maxTokens !== undefined && (!positive(change.maxTokens) || change.maxTokens >= context)) throw new Error(`the longest answer is a whole number of tokens below the context (${context})`);
 }
 
 /**
@@ -744,14 +956,13 @@ export function serverModel(home: string, name: string, id: string): { context?:
  */
 export function checkModelChange(home: string, name: string, id: string, change: ModelChange): string[] {
 	const now = serverModel(home, name, id);
-	checkContext(change.context);
-	const context = change.context ?? now.context ?? 0;
-	if (change.maxTokens !== undefined && (!positive(change.maxTokens) || change.maxTokens >= context)) throw new Error(`the longest answer is a whole number of tokens below the context (${context})`);
+	validateChange(now, change);
 	const lines: string[] = [];
 	if (change.context !== undefined && change.context !== now.context) lines.push(`context: ${now.context ?? "not set"} -> ${change.context} tokens`);
 	const max = outputFor(now, change);
 	if (max !== now.maxTokens) lines.push(`longest answer: ${now.maxTokens ?? "not set"} -> ${max} tokens`);
 	if (change.images !== undefined && change.images !== now.images) lines.push(`pictures: ${now.images ? "sent" : "not sent"} -> ${change.images ? "sent" : "not sent"}`);
+	if (change.video !== undefined && change.video !== now.video) lines.push(`video: ${now.video ? "sent" : "not sent"} -> ${change.video ? "sent" : "not sent"}`);
 	if (change.reasoning !== undefined && change.reasoning !== now.reasoning) lines.push(`reasoning: ${now.reasoning ? "on" : "off"} -> ${change.reasoning ? "on" : "off"}`);
 	return lines;
 }
@@ -765,14 +976,19 @@ function outputFor(now: { context?: number; maxTokens?: number }, change: ModelC
 
 /** Write a change that checkModelChange let through. */
 export function changeServerModel(home: string, name: string, id: string, change: ModelChange): void {
-	checkModelChange(home, name, id, change);
-	const now = serverModel(home, name, id);
 	editModels(home, (providers) => {
-		const m = providers[name].models.find((x: any) => x?.id === id);
+		const m = findModel(providers, name, id);
+		const now = modelSettings(m);
+		validateChange(now, change);
 		if (change.context !== undefined) m.contextWindow = change.context;
 		const max = outputFor(now, change);
 		if (max !== undefined) m.maxTokens = max;
 		if (change.images !== undefined) m.input = change.images ? ["text", "image"] : ["text"];
+		if (change.video !== undefined) {
+			m.compat = typeof m.compat === "object" && m.compat ? m.compat : {};
+			if (change.video) m.compat.supportsVideo = true;
+			else delete m.compat.supportsVideo;
+		}
 		if (change.reasoning !== undefined) {
 			m.compat = typeof m.compat === "object" && m.compat ? m.compat : {};
 			if (change.reasoning) {
@@ -783,6 +999,7 @@ export function changeServerModel(home: string, name: string, id: string, change
 				delete m.reasoning;
 				delete m.thinkingLevelMap;
 				delete m.compat.thinkingFormat;
+				delete m.compat.chatTemplateKwargs;
 				m.compat.supportsReasoningEffort = false;
 			}
 		}
@@ -791,7 +1008,7 @@ export function changeServerModel(home: string, name: string, id: string, change
 
 /** Whether one model can be taken out of a server's entry, or out of what was added to a provider: it is there, nothing uses it, and it is not a server's last. */
 export function checkServerModelRemoval(cfg: PineConfig, name: string, id: string): void {
-	const { entry, server } = changeable(cfg.home, name);
+	const { entry, server } = changeable(readProviders(cfg.home), name);
 	const models: any[] = Array.isArray(entry.models) ? entry.models : [];
 	if (!models.some((m) => m?.id === id)) throw new Error(server ? `"${name}" has no model "${id}" in pine. Its models: ${models.map((m) => m?.id).join(", ") || "none"}` : `"${name}/${id}" is not a model added to "${name}" (those are: ${models.map((m) => m?.id).join(", ") || "none"}). ${PROVIDER_MODELS}`);
 	const ref = `${name}/${id}`;
@@ -845,18 +1062,56 @@ export function setDefaultLimits(cfg: PineConfig, refs: string[], limit: number)
 	for (const ref of missing) cfg.limits.models[ref] = limit;
 }
 
+/** Merge a refreshed model entry with its previous saved entry when the server omits capabilities. */
+function refreshedModelEntry(m: ServerModel, context: number, prev: any, api?: string) {
+	const fresh: Record<string, any> = modelEntry(m, context, undefined, undefined, api);
+	if (!prev || typeof prev !== "object") return fresh;
+	const seen = reportedByServer.get(m);
+	if (typeof prev.name === "string" && prev.name) fresh.name = prev.name;
+	if (m.maxTokens === undefined) {
+		const prevMax = positive(prev.maxTokens);
+		if (prevMax !== undefined) fresh.maxTokens = prevMax < context ? prevMax : Math.floor(context / 2);
+	}
+	if (seen && !seen.images && Array.isArray(prev.input)) {
+		fresh.input = prev.input;
+	}
+	const prevCompat = prev.compat && typeof prev.compat === "object" && !Array.isArray(prev.compat) ? prev.compat : undefined;
+	if (seen && !seen.reasoning) {
+		if (prev.reasoning === true) fresh.reasoning = true;
+		else delete fresh.reasoning;
+		if (prev.thinkingLevelMap && typeof prev.thinkingLevelMap === "object" && !Array.isArray(prev.thinkingLevelMap)) {
+			fresh.thinkingLevelMap = prev.thinkingLevelMap;
+		} else {
+			delete fresh.thinkingLevelMap;
+		}
+		if (prevCompat) {
+			fresh.compat = { ...prevCompat };
+		}
+	}
+	if (seen && !seen.video) {
+		if (prevCompat?.supportsVideo === true) {
+			fresh.compat = { ...(fresh.compat ?? {}), supportsVideo: true };
+		}
+	} else if (fresh.compat && typeof fresh.compat === "object") {
+		if (m.video) fresh.compat.supportsVideo = true;
+		else delete fresh.compat.supportsVideo;
+	}
+	return fresh;
+}
+
 /** Update a connected model server's models in models.json to match what it now serves, keeping limits for models that stay and dropping limits for models that left. */
 export function refreshModelServer(cfg: PineConfig, name: string, models: ServerModel[], opts?: { defaultLimit?: number }): { models: string[]; added: string[]; removed: string[] } {
-	const entry = serverEntry(cfg.home, name);
+	const entry = serverEntry(readProviders(cfg.home), name);
 	const prevList: any[] = Array.isArray(entry.models) ? entry.models : [];
 	const prevById = new Map<string, any>(prevList.filter((m) => typeof m?.id === "string").map((m) => [m.id, m]));
 	const fallbackCtx = prevList.map((m) => positive(m?.contextWindow)).find((n) => n !== undefined);
 	const unsized = models.filter((m) => !m.contextWindow && !positive(prevById.get(m.id)?.contextWindow) && !fallbackCtx).map((m) => m.id);
 	if (unsized.length) throw new Error(`the server does not say how much context ${unsized.length === 1 ? `the model ${unsized[0]} gets` : "the models get"}`);
+	const api = typeof entry.api === "string" ? entry.api : undefined;
 	const nextEntries = models.map((m) => {
 		const prev = prevById.get(m.id);
 		const context = m.contextWindow ?? positive(prev?.contextWindow) ?? fallbackCtx!;
-		return modelEntry(m, context);
+		return refreshedModelEntry(m, context, prev, api);
 	});
 	const nextIds = new Set(models.map((m) => m.id));
 	const added = models.filter((m) => !prevById.has(m.id)).map((m) => m.id);
@@ -871,7 +1126,7 @@ export function refreshModelServer(cfg: PineConfig, name: string, models: Server
 
 /** Take a server out of models.json again, with the key pine keeps for it. False when there is none of that name. */
 export function removeModelServer(cfg: PineConfig, name: string): boolean {
-	const providers = read(() => JSON.parse(fs.readFileSync(modelsFile(cfg.home), "utf8")).providers, undefined) ?? {};
+	const providers = readProviders(cfg.home);
 	if (!providers[name]) return false;
 	const users = modelServerUsers(cfg, name);
 	if (users.length) throw new Error(`"${name}" is in use by ${users.join(", ")}. Give ${users.length === 1 ? "it" : "them"} another model first (/model in the terminal UI)`);
@@ -890,23 +1145,28 @@ export function removeModelServer(cfg: PineConfig, name: string): boolean {
 export interface ServerInfo {
 	name: string;
 	baseUrl: string;
+	api?: string;
 	/** Where its key comes from, in words. */
 	key: string;
 	/** `limit`: how many runs that model takes at a time, where the owner gave it a number of its own (`limits.models`). */
-	models: Array<{ id: string; contextWindow?: number; images: boolean; reasoning: boolean; limit?: number }>;
+	models: Array<{ id: string; contextWindow?: number; images: boolean; video: boolean; reasoning: boolean; limit?: number }>;
 }
 
 /** The model servers in models.json. */
 export function listModelServers(home: string): ServerInfo[] {
-	const providers = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+	return describeServers(readProviders(home));
+}
+
+function describeServers(providers: Record<string, any>): ServerInfo[] {
 	return Object.entries<any>(providers).filter(([, p]) => typeof p?.baseUrl === "string").map(([name, p]) => {
 		const raw = typeof p.apiKey === "string" ? p.apiKey : "";
 		const names = raw.startsWith("!") ? [] : namesIn(raw);
 		return {
 			name,
 			baseUrl: p.baseUrl,
+			...(typeof p.api === "string" ? { api: p.api } : {}),
 			key: raw.startsWith("!") ? "from a command" : names.length ? `${names.join(", ")} in .env` : !raw || raw === "none" ? "none" : "written in models.json",
-			models: (Array.isArray(p.models) ? p.models : []).filter((m: any) => typeof m?.id === "string").map((m: any) => ({ id: m.id, contextWindow: positive(m.contextWindow), images: Array.isArray(m.input) && m.input.includes("image"), reasoning: m.reasoning === true })),
+			models: (Array.isArray(p.models) ? p.models : []).filter((m: any) => typeof m?.id === "string").map((m: any) => ({ id: m.id, contextWindow: positive(m.contextWindow), images: Array.isArray(m.input) && m.input.includes("image"), video: supportsNativeVideo(m), reasoning: m.reasoning === true })),
 		};
 	});
 }
@@ -920,10 +1180,13 @@ export type Served = { name: string; missing: ServerModel[]; gone: string[] } | 
  * served and not in pine; `gone`: in pine and no longer served.
  */
 export async function servedBy(home: string, timeoutMs = 3000): Promise<Served[]> {
+	// Resolve each address and its key from the same snapshot.
+	const providers = readProviders(home);
+	const { known } = modelEnv(home);
 	return Promise.all(
-		listModelServers(home).map(async (s): Promise<Served> => {
+		describeServers(providers).map(async (s): Promise<Served> => {
 			try {
-				const look = await lookAt(s.baseUrl, serverKey(home, s.name), timeoutMs);
+				const look = await lookAt(s, resolveServerKey(s.name, providers[s.name].apiKey, known), timeoutMs);
 				if (look.locked) return { name: s.name, error: "it did not accept the key pine has for it" };
 				const have = new Set(s.models.map((m) => m.id));
 				const served = new Set(look.models.map((m) => m.id));

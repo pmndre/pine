@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { build } from "vite";
-import { pageCsp } from "../../desktop/electron/daemon.ts";
+import { DESIGN_CSP, pageCsp } from "../../desktop/electron/daemon.ts";
 
 const mobile = path.resolve(import.meta.dirname, "..");
 const desktop = path.resolve(mobile, "../desktop");
@@ -53,7 +53,7 @@ test("the mobile page carries the desktop's content security policy, with the or
 	const html = mobileBuild.get("index.html")!;
 	const metas = [...html.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/g)];
 	assert.equal(metas.length, 1);
-	assert.equal(metas[0][1], pageCsp({ media: ["https://localhost"] }));
+	assert.equal(metas[0][1], pageCsp({ media: ["https://localhost"], frame: ["https://localhost/design.html"] }));
 	// Before any script of the page, so that it holds for all of them.
 	assert.ok(html.indexOf("Content-Security-Policy") < html.indexOf("<script"));
 });
@@ -68,8 +68,25 @@ function policy(files: Map<string, string>) {
 }
 
 test("the iOS page carries the same policy, with its media from the media scheme and nothing from the app's origin", () => {
-	assert.equal(policy(iosBuild), "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: pine-media:; media-src 'self' blob: pine-media:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'");
+	assert.equal(policy(iosBuild), "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: pine-media:; media-src 'self' blob: pine-media:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src capacitor://localhost/design.html; object-src 'none'");
 	assert.doesNotMatch(policy(iosBuild), /https:\/\/localhost/);
+});
+
+test("every build ships the sandboxed design.html frame with DESIGN_CSP and a classic script, while view.html stays desktop-only", () => {
+	for (const [name, files] of [["android", mobileBuild], ["ios", iosBuild], ["desktop", desktopBuild]] as const) {
+		const design = files.get("design.html");
+		assert.ok(design, `${name} build ships design.html`);
+		const metas = [...design.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/g)];
+		assert.equal(metas.length, 1, `${name} design.html carries one CSP meta`);
+		assert.equal(metas[0][1], DESIGN_CSP, `${name} design.html carries DESIGN_CSP`);
+		assert.ok(design.indexOf("Content-Security-Policy") < design.indexOf("<script"), `${name} design.html CSP precedes script`);
+		const script = design.match(/<script src="\.\/(assets\/design-frame-[0-9a-f]+\.js)"><\/script>/);
+		assert.ok(script, `${name} design.html loads a classic non-module bundle (no CORS fetch under opaque origin)`);
+		assert.ok(files.has(script[1]), `${name} build emits ${script[1]}`);
+	}
+	assert.equal(mobileBuild.has("view.html"), false, "Android build ships no view.html");
+	assert.equal(iosBuild.has("view.html"), false, "iOS build ships no view.html");
+	assert.equal(desktopBuild.has("view.html"), true, "desktop build ships view.html");
 });
 
 test("the iOS page is not zoomed into a field it focuses and covers the screen, and Android's viewport is unchanged", () => {
@@ -82,13 +99,16 @@ test("the Android page's policy lets nothing come from the iOS media scheme", ()
 	assert.doesNotMatch(policy(mobileBuild), /pine-media:/);
 });
 
+/** Preview stand-in routes live under `/__pine/` (distinct from P2P live-share embeds under `__pine_share__/`). */
+const PREVIEW_ROUTE = /__pine\\?\//;
+
 test("the iOS page has every style the Android page has, and its bridge", () => {
 	const css = (files: Map<string, string>) => [...files].filter(([f]) => f.endsWith(".css")).map(([, t]) => t).join("\n");
 	const missing = [...classes(css(mobileBuild))].filter((c) => !classes(css(iosBuild)).has(c));
 	assert.deepEqual(missing, []);
 	const all = [...iosBuild.values()].join("\n");
 	assert.match(all, /pine-media:\/\/daemon/);
-	for (const [f, text] of iosBuild) assert.doesNotMatch(text, /__pine/, f);
+	for (const [f, text] of iosBuild) assert.doesNotMatch(text, PREVIEW_ROUTE, f);
 });
 
 test("the iOS page keeps itself inside the safe area, and the Android and desktop pages have no such rule", () => {
@@ -126,12 +146,13 @@ test("built style sheets hide the message scrollbar while autoscrolling without 
 test("the mobile page installs its bridge and has nothing of the preview's stand-in", () => {
 	const all = [...mobileBuild.values()].join("\n");
 	assert.match(all, /_pine_media/, "the mobile bridge is in");
-	for (const [f, text] of mobileBuild) assert.doesNotMatch(text, /__pine/, f);
+	for (const [f, text] of mobileBuild) assert.doesNotMatch(text, PREVIEW_ROUTE, f);
 });
 
-test("the desktop page has nothing of the mobile bridge", () => {
+test("the desktop page has nothing of the mobile bridge or preview stand-in", () => {
 	for (const [f, text] of desktopBuild) {
 		assert.doesNotMatch(text, /_pine_media/, f);
 		assert.doesNotMatch(text, /registerPlugin|Capacitor/, f);
+		assert.doesNotMatch(text, PREVIEW_ROUTE, f);
 	}
 });

@@ -4,9 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { loadConfig, purposeOf } from "../src/config.ts";
+import { loadConfig, type PineConfig, purposeOf } from "../src/config.ts";
 import os from "node:os";
-import { addServer, listServers, piMcp, removeServer, seedBundledMcp, serverStates, splitCommand } from "../src/mcp-config.ts";
+import { addServer, findServer, listServers, piMcp, removeServer, seedBundledMcp, serverStates, splitCommand, validateServer } from "../src/mcp-config.ts";
 import { Kv, openDb } from "../src/store.ts";
 import { sandboxAvailable } from "../src/security.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
@@ -17,6 +17,15 @@ const CLI = path.resolve(import.meta.dirname, "../src/cli.ts");
 const owner = { trust: "owner" as const };
 const call = (name: string, args: any) => ({ name, args });
 const mcpTools = (h: any, req: any) => h.toolsOffered(req).filter((t: string) => t.startsWith("mcp__"));
+
+test("MCP setup never treats inherited properties as servers", () => {
+	const cfg = { mcp: {}, agents: { main: { mcp: {} } } } as unknown as PineConfig;
+	for (const name of ["__proto__", "constructor", "toString"]) {
+		assert.equal(findServer(cfg, name), undefined);
+		assert.equal(findServer(cfg, name, "main"), undefined);
+		assert.throws(() => validateServer(cfg, name, { command: "example" }));
+	}
+});
 
 test("mcp servers can be added and removed in the files without losing what else is there", async () => {
 	const h = await harness({
@@ -158,7 +167,7 @@ test("a server's timeout sets how long one of its calls may take", async (t) => 
 test("a server that only one conversation has: the agent is told where it is, and makes it its own with the owner's yes", async (t) => {
 	const stub = await httpMcp();
 	t.after(() => stub.close());
-	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" } }, agents: { main: {} } });
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
@@ -215,7 +224,7 @@ test("setup by tool call: for the conversation by default, for the agent when as
 	t.after(() => stub.close());
 	const project = fs.mkdtempSync(path.join(fs.realpathSync(os.homedir()), ".pine-test-setup-"));
 	t.after(() => fs.rmSync(project, { recursive: true, force: true }));
-	const h = await harness({ pine: { main: "main" }, agents: { main: {}, gonzo: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" } }, agents: { main: {}, gonzo: {} } });
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
@@ -284,7 +293,7 @@ test("setup by tool call: for the conversation by default, for the agent when as
 });
 
 test("the main agent creates an agent by tool call: the owner confirms, it exists at once, and its file holds only what was asked", async () => {
-	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { mode: "safe" } }, agents: { main: {} } });
 	const asked: any[] = [];
 	let allow = false;
 	h.pine.bus.subscribe("approval/requested", (e) => {

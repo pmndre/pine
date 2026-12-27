@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { loadConfig, type PineConfig, type RouteConfig, type ScheduleConfig } from "./config.ts";
+import { loadConfig, type PineConfig, type RouteConfig, type ScheduleConfig, scheduleCountFor, subscriptionCountFor } from "./config.ts";
 import { editJson } from "./mcp-config.ts";
 import { automationsChanged, type Router } from "./router.ts";
 import type { Bus, Kv } from "./store.ts";
-import { errText, type Logger } from "./util.ts";
+import { errText, type Logger, runAt } from "./util.ts";
 
 type Field = Set<number> | null; // null: any value
 
@@ -66,7 +66,6 @@ export function parseCron(expr: string): (d: Date) => boolean {
 function nextCronTime(expr: string, fromMs: number): number | undefined {
 	const { minute, hour, dom, month, dow } = parseCronFields(expr);
 	const d = new Date((minuteOf(fromMs) + 1) * 60_000);
-	d.setSeconds(0, 0);
 	const limitYear = d.getFullYear() + 8;
 	const dayMatches = (dt: Date) => {
 		const domOk = !dom || dom.has(dt.getDate());
@@ -89,7 +88,7 @@ function nextCronTime(expr: string, fromMs: number): number | undefined {
 			continue;
 		}
 		if (minute && !minute.has(d.getMinutes())) {
-			d.setMinutes(d.getMinutes() + 1, 0, 0);
+			d.setTime(d.getTime() + 60_000);
 			continue;
 		}
 		return d.getTime();
@@ -98,6 +97,7 @@ function nextCronTime(expr: string, fromMs: number): number | undefined {
 }
 
 const minuteOf = (ms: number) => Math.floor(ms / 60_000);
+const scheduleKey = (name: string, agent?: string) => agent ? `${name}@${agent}` : name;
 /** A moment as it is written into a file and shown to people: local time, to the minute or second. */
 export const localTime = (ms: number) => {
 	const d = new Date(ms);
@@ -118,6 +118,8 @@ export interface ScheduleInfo {
 	task?: string;
 	/** The next time it fires, if that can be said. */
 	next?: number;
+	/** True while the owning agent's subscriptions and schedules are paused. */
+	paused?: boolean;
 	topic: string;
 	/** Its times as a form takes them again: exactly one of the four. */
 	cron?: string;
@@ -148,7 +150,8 @@ export class Scheduler {
 	private kv: Kv;
 	private router?: Router;
 	private log: Logger;
-	private handles: NodeJS.Timeout[] = [];
+	private handles = new Set<() => void>();
+	private intervals = new Map<string, number>();
 	private routes: string[] = [];
 	private crons = new Map<string, (d: Date) => boolean>();
 	/** What pine does itself every so many days (`chore`), and the clock that looks whether one is due. */
@@ -165,7 +168,58 @@ export class Scheduler {
 
 	/** Every schedule with its key: those for all agents by name, an agent's own as name@agent. */
 	private all(): Entry[] {
-		return [...this.cfg.schedules.map((s) => ({ key: s.name, name: s.name, scope: "global", s })), ...Object.values(this.cfg.agents).flatMap((a) => a.schedules.map((s) => ({ key: `${s.name}@${a.id}`, name: s.name, scope: a.id, s })))];
+		return [...this.cfg.schedules.map((s) => ({ key: s.name, name: s.name, scope: "global", s })), ...Object.values(this.cfg.agents).flatMap((a) => a.schedules.map((s) => ({ key: scheduleKey(s.name, a.id), name: s.name, scope: a.id, s })))];
+	}
+
+	/** An agent's own schedule is paused while that agent is paused. Global schedules still fire for unpaused agents and routes, while paused agents are omitted in `wire()`. */
+	private isPaused(e: Entry): boolean {
+		return e.scope !== "global" && Boolean(this.cfg.agents[e.scope]?.subscriptionsPaused);
+	}
+
+	/** How many schedules apply to an agent (its own plus global task schedules). */
+	countFor(agentId: string): number {
+		return scheduleCountFor(this.cfg, agentId);
+	}
+
+	/** Clear `subscriptionsPaused` once an agent has no remaining subscriptions or schedules, so future ones start live. */
+	private clearPausedIfEmpty(agentId: string): void {
+		const agent = this.cfg.agents[agentId];
+		if (!agent?.subscriptionsPaused || subscriptionCountFor(this.cfg, agentId) > 0 || scheduleCountFor(this.cfg, agentId) > 0) return;
+		agent.subscriptionsPaused = false;
+		editJson(path.join(agent.dir, "agent.json"), (json) => {
+			delete json.subscriptionsPaused;
+		});
+	}
+
+	/** Re-wire and re-arm schedules after an agent's pause state changed. */
+	setPaused(agentId: string, paused: boolean): void {
+		if (!paused) {
+			const agent = this.cfg.agents[agentId];
+			const nowMin = minuteOf(Date.now());
+			// Advance last-fired minute for previously run crons so a later restart does not catch up runs skipped while paused.
+			for (const s of agent?.schedules ?? []) {
+				if (!s.cron) continue;
+				const k = `timer:${scheduleKey(s.name, agentId)}`;
+				if (this.kv.get<number | null>(k) != null) this.kv.set(k, nowMin);
+			}
+		}
+		this.wire();
+		this.arm();
+	}
+
+	/** Pause or resume directly when no SourceHost is mounted. */
+	setPausedStandalone(agentId: string, paused: boolean): boolean {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		if (agent.subscriptionsPaused === paused) return agent.subscriptionsPaused;
+		editJson(path.join(agent.dir, "agent.json"), (json) => {
+			if (paused) json.subscriptionsPaused = true;
+			else delete json.subscriptionsPaused;
+		});
+		agent.subscriptionsPaused = paused;
+		this.setPaused(agentId, paused);
+		automationsChanged(this.bus);
+		return agent.subscriptionsPaused;
 	}
 
 	private match(expr: string): (d: Date) => boolean {
@@ -181,10 +235,12 @@ export class Scheduler {
 		this.wire();
 		const now = minuteOf(Date.now());
 		for (const e of this.all()) {
-			const last = this.kv.get<number>(`timer:${e.key}`);
-			if (!e.s.cron || !e.s.catchUp || last === undefined) continue;
+			if (!e.s.cron || !e.s.catchUp || this.isPaused(e)) continue;
+			const last = this.kv.get<number | null>(`timer:${e.key}`);
+			if (last == null) continue;
+			const matches = this.match(e.s.cron);
 			for (let m = Math.max(last + 1, now - 7 * 24 * 60); m < now; m++) {
-				if (!this.match(e.s.cron)(new Date(m * 60_000))) continue;
+				if (!matches(new Date(m * 60_000))) continue;
 				this.log.info(`schedule ${e.key}: catching up a run missed at ${new Date(m * 60_000).toISOString()}`);
 				this.fire(e, m * 60_000, true);
 				break;
@@ -198,7 +254,7 @@ export class Scheduler {
 	 * once by what starts pine, and by nothing else: a schedule added while pine runs waits for the next start.
 	 */
 	started(): void {
-		for (const e of this.all()) if (e.s.start) this.fire(e, Date.now(), false);
+		for (const e of this.all()) if (e.s.start && !this.isPaused(e)) this.fire(e, Date.now(), false);
 		// And what pine does itself every so many days: looked at now, and every hour from here on.
 		this.choresDue();
 		this.choreClock = setInterval(() => this.choresDue(), 3_600_000);
@@ -231,10 +287,16 @@ export class Scheduler {
 		}
 	}
 
+	private disarm(): void {
+		for (const cancel of this.handles) cancel();
+		this.handles.clear();
+		this.crons.clear();
+	}
+
 	stop(): void {
 		clearInterval(this.choreClock);
-		for (const h of this.handles) clearTimeout(h);
-		this.handles = [];
+		this.disarm();
+		this.intervals.clear();
 		for (const name of this.routes) this.router?.remove(name);
 		this.routes = [];
 	}
@@ -247,6 +309,7 @@ export class Scheduler {
 		for (const e of this.all()) {
 			if (!e.s.task) continue;
 			for (const agent of e.scope === "global" ? Object.keys(this.cfg.agents) : [e.scope]) {
+				if (this.cfg.agents[agent]?.subscriptionsPaused) continue;
 				const route: RouteConfig = {
 					name: `schedule:${agent}:${e.key}`,
 					on: [e.s.topic],
@@ -267,58 +330,44 @@ export class Scheduler {
 
 	/** Set the clocks: one look every quarter minute for the cron times, an interval for each "every", a timeout for each "at". */
 	private arm(): void {
-		for (const h of this.handles) clearTimeout(h);
-		this.handles = [];
-		const entries = this.all();
+		this.disarm();
+		const entries = this.all().filter((e) => !this.isPaused(e));
 		const tick = () => {
 			const now = Date.now();
+			const date = new Date(now);
 			for (const e of this.all()) {
-				if (!e.s.cron || this.kv.get<number>(`timer:${e.key}`) === minuteOf(now) || !this.match(e.s.cron)(new Date(now))) continue;
+				if (this.isPaused(e) || !e.s.cron || !this.match(e.s.cron)(date) || this.kv.get<number>(`timer:${e.key}`) === minuteOf(now)) continue;
 				this.fire(e, now, false);
 			}
 		};
 		if (entries.some((e) => e.s.cron)) {
 			tick();
-			this.handles.push(setInterval(tick, 15_000));
+			const clock = setInterval(tick, 15_000).unref();
+			this.handles.add(() => clearInterval(clock));
 		}
-		for (const e of entries.filter((x) => x.s.every)) {
-			const period = e.s.every!;
-			// One handle for this clock, and each wait writes over the one before: an interval of a minute is re-armed from
-			// inside itself, and a handle kept for every run would be a handle for every minute pine runs.
-			const slot = this.handles.length;
+		// Editing another schedule must not restart an interval.
+		const previous = this.intervals;
+		this.intervals = new Map();
+		for (const e of entries) {
+			const period = e.s.every;
+			if (!period && e.s.at === undefined) continue;
 			const due = (at: number) => {
-				const wait = at - Date.now();
-				// A timeout cannot be longer than about 24 days, and a delay longer than that is 1 ms to Node, which is how an
-				// interval of a month came to fire a thousand times a second: one further away is looked at again then.
-				if (wait > 2 ** 31 - 1) return void (this.handles[slot] = setTimeout(() => due(at), 2 ** 31 - 1).unref());
-				this.handles[slot] = setTimeout(() => {
-					// The schedule may be gone by now: taking one away re-arms every clock, and this wait is not among them then.
-					if (!this.all().some((x) => x.key === e.key && x.s === e.s)) return;
-					this.fire(e, at, false);
-					// One that came late fires once and is not made up for: the next is counted on the same cadence, ahead of now
-					// (in one step: after a night asleep, a short interval counted up one period at a time would hold up pine).
-					due(at + period * (Math.floor(Math.max(0, Date.now() - at) / period) + 1));
-				}, Math.max(0, wait)).unref();
+				if (period) this.intervals.set(e.key, at);
+				const cancel = runAt(at, () => {
+					this.handles.delete(cancel);
+					// Updating an agent reloads its schedules as new objects, even if their times didn't change.
+					const current = this.all().find((x) => x.key === e.key);
+					if (!current || current.s.every !== period || current.s.at !== e.s.at) return;
+					const now = Date.now();
+					this.fire(current, at, !period && now - at > 60_000);
+					if (!period) return void this.drop(e.scope === "global" ? undefined : e.scope, e.name);
+					// A late interval fires once. Skip missed periods without walking through them one by one.
+					due(at + period * (Math.floor((now - at) / period) + 1));
+				}, true);
+				this.handles.add(cancel);
 			};
-			due(Date.now() + period);
+			due(period ? previous.get(e.key) ?? Date.now() + period : e.s.at!);
 		}
-		for (const e of entries.filter((x) => x.s.at !== undefined)) {
-			const due = () => {
-				const wait = e.s.at! - Date.now();
-				// A timeout cannot be longer than about 24 days; one further away is looked at again then.
-				if (wait > 2 ** 31 - 1) return void this.handles.push(setTimeout(due, 2 ** 31 - 1).unref());
-				this.handles.push(
-					setTimeout(() => {
-						if (!this.all().some((x) => x.key === e.key && x.s === e.s)) return;
-						// More than a minute after its time: pine was not running then.
-						this.fire(e, e.s.at!, Date.now() - e.s.at! > 60_000);
-						this.drop(e.scope === "global" ? undefined : e.scope, e.name);
-					}, Math.max(0, wait)).unref(),
-				);
-			};
-			due();
-		}
-		for (const h of this.handles) h.unref?.();
 	}
 
 	private fire(e: Entry, at: number, late: boolean): void {
@@ -329,16 +378,17 @@ export class Scheduler {
 		this.bus.publish(s.topic, { name: s.name, scheduled: new Date(at).toISOString(), late: late || undefined, ...(s.task ? { task: s.task, note } : {}), ...extra }, { source: "timer", trust: "owner" });
 	}
 
-	/** The next time a schedule fires. For an interval, counted from now. */
-	private next(e: Entry): number | undefined {
+	/** The next time a schedule fires. */
+	private next(e: Entry, paused = this.isPaused(e)): number | undefined {
+		if (paused) return undefined;
 		if (e.s.start) return undefined;
 		if (e.s.at !== undefined) return e.s.at;
-		if (e.s.every) return Date.now() + e.s.every;
+		if (e.s.every) return this.intervals.get(e.key) ?? Date.now() + e.s.every;
 		return nextCronTime(e.s.cron!, Date.now());
 	}
 
-	private info(e: Entry): ScheduleInfo {
-		return { name: e.name, scope: e.scope, session: e.scope === "global" ? undefined : (e.s.session ?? "main"), when: whenText(e.s), task: e.s.task, next: this.next(e), topic: e.s.topic, ...(e.s.start ? { start: true } : e.s.cron ? { cron: e.s.cron } : e.s.every ? { every: span(e.s.every) } : e.s.at !== undefined ? { at: localTime(e.s.at).replace("T", " ").slice(0, 16) } : {}) };
+	private info(e: Entry, paused = this.isPaused(e)): ScheduleInfo {
+		return { name: e.name, scope: e.scope, session: e.scope === "global" ? undefined : (e.s.session ?? "main"), when: whenText(e.s), task: e.s.task, next: this.next(e, paused), ...(paused ? { paused: true } : {}), topic: e.s.topic, ...(e.s.start ? { start: true } : e.s.cron ? { cron: e.s.cron } : e.s.every ? { every: span(e.s.every) } : e.s.at !== undefined ? { at: localTime(e.s.at).replace("T", " ").slice(0, 16) } : {}) };
 	}
 
 	list(): ScheduleInfo[] {
@@ -347,14 +397,15 @@ export class Scheduler {
 
 	/** What one agent has: its own schedules, in whichever conversation, and those for all agents that carry a task. */
 	available(agentId: string): ScheduleInfo[] {
-		return this.all().filter((e) => e.scope === agentId || (e.scope === "global" && e.s.task)).map((e) => this.info(e));
+		const agentPaused = Boolean(this.cfg.agents[agentId]?.subscriptionsPaused);
+		return this.all().filter((e) => e.scope === agentId || (e.scope === "global" && e.s.task)).map((e) => this.info(e, agentPaused || this.isPaused(e)));
 	}
 
 	/** Check a schedule that is to be added, before anybody is asked: its name, and that its times can be read. Returns it as it goes into the file. */
-	check(raw: { name: string; task: string; cron?: string; every?: string; at?: string | number; start?: boolean; session?: string }): Record<string, unknown> {
+	check(raw: { name: string; task: string; cron?: string; every?: string; at?: string | number; start?: boolean; session?: string }, replacing?: ScheduleConfig): Record<string, unknown> {
 		const name = String(raw.name ?? "").trim();
 		if (!/^[a-z][a-z0-9_-]{0,39}$/.test(name)) throw new Error(`"${name}" is not a usable name: lowercase letters, digits, - and _, starting with a letter (for example morning, dentist)`);
-		if (this.all().some((e) => e.name === name)) throw new Error(`a schedule named "${name}" exists already; pick another name, or remove that one first`);
+		if (this.all().some((e) => e.name === name && e.s !== replacing)) throw new Error(`a schedule named "${name}" exists already; pick another name, or remove that one first`);
 		const task = String(raw.task ?? "").trim();
 		if (!task) throw new Error(`a schedule needs a "task": what you are to do when it is time, written so that it is self-contained`);
 		if (task.length > 4000) throw new Error("that task is too long for a schedule (4000 characters at most). Write the procedure down as a skill and name it in the task");
@@ -370,12 +421,17 @@ export class Scheduler {
 	 * was there at the start; if it does not pass, the file is put back as it was.
 	 */
 	add(agentId: string | undefined, entry: Record<string, unknown>): ScheduleInfo {
+		return this.save(agentId, entry);
+	}
+
+	private save(agentId: string | undefined, entry: Record<string, unknown>, replacing?: ScheduleConfig): ScheduleInfo {
 		const agent = agentId ? this.cfg.agents[agentId] : undefined;
 		if (agentId && !agent) throw new Error(`unknown agent "${agentId}"`);
 		const file = this.file(agentId);
 		const before = fs.readFileSync(file, "utf8");
 		editJson(file, (json) => {
-			json.schedules = [...(Array.isArray(json.schedules) ? json.schedules : []), entry];
+			const schedules = Array.isArray(json.schedules) ? json.schedules : [];
+			json.schedules = [...(replacing ? schedules.filter((s: any) => s?.name !== replacing.name) : schedules), entry];
 		});
 		let fresh: PineConfig;
 		try {
@@ -386,13 +442,19 @@ export class Scheduler {
 		}
 		const list = agent ? fresh.agents[agent.id].schedules : fresh.schedules;
 		const made = list.find((s) => s.name === entry.name)!;
-		if (agent) agent.schedules.push(made);
-		else this.cfg.schedules.push(made);
+		const live = agent ? agent.schedules : this.cfg.schedules;
+		if (replacing) {
+			live.splice(live.indexOf(replacing), 1);
+			const oldKey = scheduleKey(replacing.name, agentId);
+			if (made.name !== replacing.name || made.cron !== replacing.cron) this.kv.delete(`timer:${oldKey}`);
+			if (made.every !== replacing.every) this.intervals.delete(oldKey);
+		}
+		live.push(made);
 		this.wire();
 		this.arm();
 		automationsChanged(this.bus);
 		this.log.info(`schedule ${made.name} added ${agent ? `for ${agent.id}${made.session ? `/${made.session}` : ""}` : "for all agents"} (${whenText(made)})`);
-		return this.info({ key: agent ? `${made.name}@${agent.id}` : made.name, name: made.name, scope: agent?.id ?? "global", s: made });
+		return this.info({ key: scheduleKey(made.name, agentId), name: made.name, scope: agent?.id ?? "global", s: made });
 	}
 
 	/** Take a schedule out of the configuration, leaving the file as it was before it was added. */
@@ -401,12 +463,14 @@ export class Scheduler {
 		const list = agent ? agent.schedules : this.cfg.schedules;
 		const at = list.findIndex((s) => s.name === name);
 		if (at < 0) return false;
-		list.splice(at, 1);
 		editJson(this.file(agentId), (json) => {
 			json.schedules = (Array.isArray(json.schedules) ? json.schedules : []).filter((s: any) => s?.name !== name);
 			if (!json.schedules.length) delete json.schedules;
 		});
-		this.kv.set(`timer:${agent ? `${name}@${agent.id}` : name}`, null);
+		list.splice(at, 1);
+		this.kv.delete(`timer:${scheduleKey(name, agentId)}`);
+		if (agentId) this.clearPausedIfEmpty(agentId);
+		else for (const a of Object.values(this.cfg.agents)) this.clearPausedIfEmpty(a.id);
 		this.wire();
 		return true;
 	}
@@ -421,10 +485,7 @@ export class Scheduler {
 		return done;
 	}
 
-	/**
-	 * A changed schedule in the place of one by its name: the old one is taken out, the new one checked
-	 * and added, and if that fails the file and the list are as they were.
-	 */
+	/** Keep the old schedule and its last firing until the replacement passes validation. */
 	replace(agentId: string | undefined, name: string, raw: Parameters<Scheduler["check"]>[0]): ScheduleInfo {
 		const agent = agentId ? this.cfg.agents[agentId] : undefined;
 		if (agentId && !agent) throw new Error(`unknown agent "${agentId}"`);
@@ -432,21 +493,7 @@ export class Scheduler {
 		const at = list.findIndex((s) => s.name === name);
 		if (at < 0) throw new Error(`there is no schedule "${name}" ${agent ? `of ${agent.id}` : "for all agents"}`);
 		const old = list[at];
-		const file = this.file(agentId);
-		const before = fs.readFileSync(file, "utf8");
-		const timerKey = `timer:${agentId ?? "global"}:${name}`;
-		const prevFired = this.kv.get<number>(timerKey);
-		this.drop(agentId, name);
-		try {
-			return this.add(agentId, this.check(raw));
-		} catch (e) {
-			fs.writeFileSync(file, before);
-			list.splice(at, 0, old);
-			if (prevFired !== undefined) this.kv.set(timerKey, prevFired);
-			this.wire();
-			this.arm();
-			throw e;
-		}
+		return this.save(agentId, this.check(raw, old), old);
 	}
 
 	/** A conversation was removed: what was scheduled for it alone goes with it. */
@@ -471,11 +518,11 @@ export class Scheduler {
 	/** Agents were added or removed: whom a schedule for all agents wakes has changed. */
 	agentsChanged(): void {
 		this.wire();
+		this.arm();
 	}
 
 	/** An agent got another id: its schedules are keyed, published and routed under the new one, from now on. */
 	agentRenamed(): void {
-		this.wire();
-		this.arm();
+		this.agentsChanged();
 	}
 }

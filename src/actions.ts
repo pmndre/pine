@@ -20,11 +20,11 @@ import { isGitRunPath, isInside, ownFileOf, realish, type Roots, tilde } from ".
 export type ActionClass = "look" | "local" | "reach" | "send" | "tell" | "own" | "critical" | "setup";
 
 /** Tools that only look. */
-export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
+export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "peers", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
 /** The tools that write on a board (src/boards.ts). */
-const BOARD_WRITES = ["board_post", "board_claim", "board_done", "board_answer"];
+const BOARD_WRITES = ["board_post", "board_claim", "board_progress", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */
-export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "rename_group", "remove_group", "clean_workspace", "cleanup", "set_notifications"];
+export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "export_agent", "import_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "clean_workspace", "cleanup", "set_notifications", "catalog_sync"];
 
 /**
  * Files and folders in the owner's home that make other programs run, or that are the keys to
@@ -38,26 +38,15 @@ const PROTECTED_HOME = [
 	"Documents/PowerShell", "Documents/WindowsPowerShell", "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup",
 ];
 /** Parts of a path that mean the same anywhere: a repository's hooks and configuration run programs for whoever uses git there. */
-const PROTECTED_ANYWHERE = /(^|\/)\.git\/(modules\/.+\/)?(hooks(\/|$)|config$)|(^|\/)\.husky(\/|$)/;
-const PROTECTED_ANYWHERE_ICASE = /(^|\/)\.git\/(modules\/.+\/)?(hooks(\/|$)|config$)|(^|\/)\.husky(\/|$)/i;
-
-/** Whether `p` is inside `root`, matching case-insensitively on macOS and Windows. */
-function isInsidePath(root: string, p: string): boolean {
-	if (process.platform === "darwin" || process.platform === "win32") {
-		const r = path.resolve(root).toLowerCase();
-		const q = path.resolve(p).toLowerCase();
-		return q === r || q.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
-	}
-	return isInside(root, p);
-}
+const PROTECTED_ANYWHERE = new RegExp(String.raw`(^|/)\.git/(modules/.+/)?(hooks(/|$)|config$)|(^|/)\.husky(/|$)`, process.platform === "darwin" || process.platform === "win32" ? "i" : "");
 
 /** Whether a file is one of the protected ones. */
 export function isProtectedPath(p: string): boolean {
-	const home = realish(os.homedir());
-	// (A path of Windows says the same with its own separator; macOS and Windows ignore case by default.)
-	const normalized = p.replace(/\\/g, "/");
-	if ((process.platform === "darwin" || process.platform === "win32" ? PROTECTED_ANYWHERE_ICASE : PROTECTED_ANYWHERE).test(normalized)) return true;
-	return PROTECTED_HOME.some((rel) => isInsidePath(path.join(home, rel), p));
+	return protectedAt(p, realish(os.homedir()));
+}
+
+function protectedAt(p: string, home: string): boolean {
+	return PROTECTED_ANYWHERE.test(p.replace(/\\/g, "/")) || (isInside(home, p) && PROTECTED_HOME.some((rel) => isInside(path.join(home, rel), p)));
 }
 
 /** Split one shell pipeline/list segment into unquoted words, or return undefined on tricky quoting. */
@@ -261,15 +250,14 @@ function writesProtectedPath(command: string, cwd: string): boolean {
 	const home = realish(os.homedir());
 	const where = { cwd, shellHome: home, ownerHome: home };
 	const hits = reaches(command, where, { relative: true, unlimited: true });
-	const protectedHits = hits.filter((r) => isProtectedPath(realish(r.path)));
+	const protectedHits = hits.filter((r) => protectedAt(realish(r.path), home));
 	if (protectedHits.some((r) => r.write)) return true;
-	// In-place editors / mutators that don't use ">" or WRITES_ALL (sed -i, perl -i, dd of=, ssh-keygen -f).
+	// In-place editors / mutators that don't use ">" or WRITES_ALL (sed -i, perl -i, ssh-keygen -f).
 	if (protectedHits.length) {
 		const vs = verbs(command, { unlimited: true });
 		if (
 			(vs.includes("sed") && /(^|\s)-i\b|--in-place\b/.test(command)) ||
 			(vs.includes("perl") && /(^|\s)-[a-zA-Z]*i/.test(command)) ||
-			(vs.includes("dd") && /\bof=/.test(command)) ||
 			vs.includes("ssh-keygen")
 		) {
 			return true;
@@ -284,13 +272,16 @@ function writesProtectedPath(command: string, cwd: string): boolean {
 
 /** Why a command line is critical (Hard Red Lines only), or undefined. Patterns are a net, not a wall: what they catch is put to the owner. */
 export function criticalCommand(command: string, cwd = process.cwd()): string | undefined {
-	const c = command;
+	return criticalShell(command, cwd, readOnlyCommand(command));
+}
+
+function criticalShell(c: string, cwd: string, readOnly: boolean): string | undefined {
 	if (/\b(curl|wget|fetch)\b[^|;&\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b|\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?(python\d?|node|perl|ruby)\b/.test(c)) return "downloads a program and runs it in one step";
 	if (/\brm\s+((-[a-zA-Z]*|--[a-z-]+)\s+)*(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+((-[a-zA-Z]*|--[a-z-]*)\s+)*["']?(\/|~|\$HOME|\$\{HOME\}|\/Users\/[^/\s"']+|\/home\/[^/\s"']+|[A-Za-z]:[\\/]?|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+|\/[a-z]\/Users\/[^/\s"']+|\/[a-z])[\\/]?(\*)?["']?(\s|$|[;&|)])/i.test(c)) return "deletes a home folder or the whole disk";
 	const gitPrefix = String.raw`\bgit(?:\s+(?:-[Cc]\s+\S+|-[cC]\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager|--bare))*`;
 	if (new RegExp(`${gitPrefix}\\s+push\\b[^\\n;&|]*(\\s--force\\b(?!-with-lease)|\\s-f\\b|\\s\\+\\S)`).test(c)) return "rewrites what was pushed (force push)";
 	if (verbs(c, { unlimited: true, wrappers: true }).some((v) => v.toLowerCase() === "sudo")) return "runs with administrator rights";
-	if (!readOnlyCommand(c) && writesProtectedPath(c, cwd)) return "touches a file that makes other programs run or holds the keys to the account";
+	if (!readOnly && writesProtectedPath(c, cwd)) return "touches a file that makes other programs run or holds the keys to the account";
 	if (/\b(chmod|chown)\s+-[a-zA-Z]*R[a-zA-Z]*\s+\S+\s+(\/|~|\$HOME|\$\{HOME\})\/?(\*)?(\s|$|[;&|)])/.test(c)) return "changes the permissions of a whole home folder or disk";
 	if (/\blaunchctl\s+(load|bootstrap|submit)\b|\bsystemctl\s+(--user\s+)?enable\b|\bcrontab\b(?!\s+-l\b)/.test(c)) return "installs something that keeps running or starts by itself";
 	return undefined;
@@ -303,7 +294,7 @@ export function criticalCommand(command: string, cwd = process.cwd()): string | 
  * of the command line, so it is a net and not a wall: what a script or a variable holds is not
  * seen, and a command that walks a whole folder is not followed into it.
  */
-export function pineOwn(command: string, o: { home: string; own?: string[]; ownRead?: string[]; ownWrite?: string[]; code: string; cwd: string; ownerHome: string; port?: number; received?: string[]; acpRead?: string[] }): string | undefined {
+export function pineOwn(command: string, o: { home: string; own?: string[]; ownRead?: string[]; ownWrite?: string[]; code: string; cwd: string; ownerHome: string; port?: number; received?: string[]; acpRead?: string[]; downloads?: string }): string | undefined {
 	const where = { cwd: o.cwd, shellHome: o.ownerHome, ownerHome: o.ownerHome };
 	const ownWrite = o.ownWrite ?? o.own ?? [];
 	const ownRead = o.ownRead ?? o.own ?? [];
@@ -313,27 +304,30 @@ export function pineOwn(command: string, o: { home: string; own?: string[]; ownR
 	const fromSource = (p: string) => Boolean(o.received?.some((r) => isInside(r, p)));
 	// Spilled tool outputs of the conversation's ACP session lie in pine's home and are read-only.
 	const fromAcp = (p: string) => Boolean(o.acpRead?.some((r) => isInside(r, p)));
+	// Files downloaded by this agent's browser lie in pine's data folder and are read-only.
+	const fromDownload = (p: string) => Boolean(o.downloads && isInside(o.downloads, p));
 	// A relative path (including "./../../../.env" or ".pine/.env") is read from where the shell starts.
 	// After a "cd" that is no longer where the command is, so only what stands up to the first one is read that way.
 	const moved = /(^|[;&|(\n])\s*(cd|pushd)\s+("[^"]*"|'[^']*'|[^\s;&|)]+)/.exec(command);
 	const start = moved ? command.slice(0, moved.index + moved[0].length) : command;
-	const hasDots = (t: string) => /(^|\/)\.\.(\/|$)/.test(t);
-	const named = [
-		...reaches(command, where, { unlimited: true }).filter((r) => !hasDots(r.text)),
-		...reaches(start, where, { relative: true, unlimited: true }),
-	];
-	const changed = named.find((r) => r.write && closedWrite(realish(r.path)) && fromSource(realish(r.path)));
+	const paths = reaches(start, where, { relative: true, unlimited: true });
+	if (moved) {
+		for (const r of reaches(command, where, { unlimited: true })) {
+			if (path.isAbsolute(r.text) || !/(^|\/)\.\.(\/|$)/.test(r.text)) paths.push(r);
+		}
+	}
+	// Resolve each path just once so every check sees the same destination.
+	const named = paths.map((r) => ({ ...r, path: realish(r.path) }));
+	const changed = named.find((r) => r.write && closedWrite(r.path) && fromSource(r.path));
 	if (changed) return `${changed.text} is a file an event source received, which you can read and not change: copy it into your workspace and work on the copy`;
-	const changedAcp = named.find((r) => r.write && closedWrite(realish(r.path)) && fromAcp(realish(r.path)));
+	const changedAcp = named.find((r) => r.write && closedWrite(r.path) && fromAcp(r.path));
 	if (changedAcp) return `${changedAcp.text} is an ACP session output folder, which you can read and not change: copy it into your workspace and work on the copy`;
-	const hit = named.find((r) => {
-		const rp = realish(r.path);
-		if (r.write && closedWrite(rp) && !fromSource(rp) && !fromAcp(rp)) return true;
-		return closedRead(rp) && !fromSource(rp) && !fromAcp(rp);
-	});
+	const changedDownload = named.find((r) => r.write && closedWrite(r.path) && fromDownload(r.path));
+	if (changedDownload) return `${changedDownload.text} is a file the browser downloaded, which you can read and not change: copy it into your workspace and work on the copy`;
+	const hit = named.find((r) => (r.write ? closedWrite(r.path) : closedRead(r.path)) && !fromSource(r.path) && !fromAcp(r.path) && !fromDownload(r.path));
 	if (hit) return `${hit.text} is part of pine itself, which is closed to every agent in every mode`;
 	// pine's program files can be read. What a command plainly writes there (a redirect, touch, rm, cp to it) is not run.
-	const written = named.find((r) => r.write && isInside(o.code, realish(r.path)));
+	const written = named.find((r) => r.write && isInside(o.code, r.path));
 	if (written) return `${written.text} is part of pine's own code, which agents cannot change`;
 	if (verbs(command, { unlimited: true }).some((v) => v.toLowerCase() === "pine" || v.toLowerCase() === "pine.js") || /(^|[\s"'/\\])bin[/\\]pine\.js(\s|$)/i.test(command)) return "the pine program is your owner's way to run and change pine, and not for agents";
 	if (o.port && new RegExp(`(localhost\\.?|127\\.\\d+(?:\\.\\d+){0,3}|0(?:\\.0\\.0\\.0)?|2130706433|\\[?::\\]?|\\[?(?:0*:)+0*(?:1|ffff:(?:127\\.\\d+\\.\\d+\\.\\d+|7f[0-9a-f]{2}:[0-9a-f]{1,4}))\\]?)(:|\\s+)${o.port}\\b`, "i").test(command)) return `port ${o.port} on this computer is pine's own control port, which is closed to every agent`;
@@ -359,8 +353,12 @@ export interface ActionContext {
 	sends: boolean;
 	/** For the send tool: whether the source it names reaches the owner and nobody else (`toOwner` of its type). */
 	toOwner?: boolean;
+	/** For the delegate tool targeting `<agent>@<peer>`: the peer's configured trust ("owner" or "untrusted"). */
+	peerTrust?: "owner" | "untrusted";
 	/** Whether this conversation has handled outside content. */
 	tainted?: boolean;
+	/** Resolved local file paths being uploaded to a web page (browser_file_upload / browser_drop). */
+	uploadPaths?: string[];
 	/** Whether an address is one the agent can read anyway. */
 	reachable(url: unknown): boolean;
 	/** For a shell without a sandbox: why a command is critical because of what it names (pine's own program files), or undefined. */
@@ -389,17 +387,21 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const mutates =
 			input &&
 			typeof input === "object" &&
-			["conversationDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
+			["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
 				(k) => input[k] !== undefined && input[k] !== "",
 			);
 		return { cls: mutates ? "setup" : "look" };
 	}
 	// Reading one's own background notification setting only looks; changing it is setup.
 	if (tool === "set_notifications") return { cls: input?.enabled !== undefined ? "setup" : "look" };
+	// Inspecting catalog sync status only looks; advancing origin-base or staging an upstream bundle writes.
+	if (tool === "catalog_sync") return { cls: input?.op === "advance_base" || input?.op === "stage_upstream" ? "setup" : "look" };
 	// Asking another agent and its conversations to classify files starts delegated runs and updates verdicts.
 	if (tool === "workspace_files" && input?.ask === true) return { cls: "setup" };
-	// Rendering and writing an exported PDF/PNG into the design workspace is a local write, not a read-only look.
+	// Rendering/exporting, moving between scopes, or handing off a design workspace writes files on disk.
 	if (tool === "design" && input?.action === "export") return { cls: "local", note: "renders and writes an exported PDF or PNG inside the design workspace" };
+	if (tool === "design" && input?.action === "move") return { cls: "local", note: "moves a design workspace between session and agent scope" };
+	if (tool === "design" && input?.action === "handoff") return { cls: "local", note: "copies a design workspace to another session or agent" };
 	// Subscribing changes what wakes the agent. The gate asks about it where the conversation has read outside content.
 	if (SETUP_TOOLS.includes(tool) || tool === "subscribe" || tool === "unsubscribe") return { cls: "setup" };
 	if (LOOK_TOOLS.includes(tool)) return { cls: "look" };
@@ -413,13 +415,18 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	// app, for the conversation: it is not asked about click by click. An owner who wants each
 	// action looked at sets "approve" on the server.
 	if (ctx.app) return ctx.app.look ? { cls: "look" } : ctx.mcp?.watched ? { cls: "send", note: "a tool of a server that acts on your behalf" } : { cls: "local", note: "acts in an app the owner allowed for this conversation" };
+	if (ctx.uploadPaths?.length) {
+		if (ctx.uploadPaths.some((p) => isProtectedPath(p))) return { cls: "critical", note: "uploads a file that holds credentials or makes other programs run" };
+		return { cls: "send", note: "uploads local files to a web page" };
+	}
 	if (ctx.mcp) return ctx.mcp.readOnly ? { cls: "look" } : ctx.mcp.watched ? { cls: "send", note: "a tool of a server that acts on your behalf" } : { cls: "local" };
 	if (tool === "bash") {
 		const command = String(input?.command ?? "");
-		const critical = criticalCommand(command, ctx.cwd) ?? (readOnlyCommand(command) ? undefined : ctx.names?.(command));
+		const readOnly = readOnlyCommand(command);
+		const critical = criticalShell(command, ctx.cwd, readOnly) ?? (readOnly ? undefined : ctx.names?.(command));
 		if (critical) return { cls: "critical", note: critical };
 		if (ctx.ownWrites?.(command)) return { cls: "own", note: "the agent's own memory, instructions or skills" };
-		if (readOnlyCommand(command)) return { cls: "look" };
+		if (readOnly) return { cls: "look" };
 		return { cls: ctx.shellReaches ? "reach" : "local" };
 	}
 	if (tool === "write" || tool === "edit" || tool === "download") {
@@ -434,8 +441,13 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const mine = [ctx.roots.workspace, ctx.roots.sandboxHome, ...(ctx.roots.folder ? [ctx.roots.folder] : [])];
 		return { cls: mine.some((r) => isInside(r, p)) ? "local" : "reach" };
 	}
-	// Delegating to another agent or messaging/starting another conversation stays inside pine's own trust boundary.
-	if (tool === "delegate") return { cls: "local", note: "hands a task to another agent" };
+	// Delegating to a local agent stays inside pine's trust boundary; delegating to a remote peer
+	// is classified by that peer's trust ("owner" -> tell, "untrusted" -> send).
+	if (tool === "delegate") {
+		if (ctx.peerTrust === "untrusted") return { cls: "send", note: "hands a task to an agent on a sandboxed peer" };
+		if (ctx.peerTrust === "owner") return { cls: "tell", note: "hands a task to an agent on an owner-trusted peer" };
+		return { cls: "local", note: "hands a task to another agent" };
+	}
 	if (tool === "ask_conversation") return { cls: "local", note: "messages another conversation" };
 	if (tool === "start_conversation") return { cls: "local", note: "starts a new conversation and sends it a message" };
 	if (tool === "send") return ctx.toOwner ? { cls: "tell", note: "a message to the owner, through a source that reaches nobody else" } : { cls: "send", note: "sends a message through an event source" };

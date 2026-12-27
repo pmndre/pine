@@ -17,11 +17,14 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 |---|---|
 | `npm test` | All daemon tests against the scripted model server (~10–30 s). Run after every change. |
 | `npm run test:rules` | Tier 1 security & ground-rule tests (< 10 s). |
-| `npm run check` | Type check (`tsc --noEmit`). |
+| `npm run check` | Type check (`tsc --noEmit`) + icon/logo drift check (`npm run icons:check`). |
+| `npm run icons` | Regenerate all Desktop, Android, iOS, and extension icons/splashes from `scripts/icons.mjs` (single source of truth). |
 | `npm run build` | Build the npm package into `build/` (compiled JS + docs + examples). |
 | `npm run test:live` | End-to-end via `claude -p`, real browser, and macOS app-control/`system` helpers. Run after changing prompts, tool descriptions, `src/dev/claude-model.ts`, `mcp/browser.ts`, `mcp/computer.ts`, `mcp/computer.swift`, `extension/`, or `mcp/chrome.ts`. |
 | `npm run baseline` | 59 pi SDK checks in `baseline/`. Run after upgrading pi. |
 | `node src/cli.ts <cmd>` | Run the CLI without installing. |
+| `node src/dev/driver.ts` | Dev-only stdio MCP server (`pine-driver`) to drive an isolated target Pine (daemon + `preview` / headless `electron` UI). See `.agents/skills/pine-driver/SKILL.md`. |
+| `.agents/skills/pine-try/bin/pine-try [ref\|#PR]` | Prepare and launch Electron + daemon for any git ref or PR against a CoW clone of `~/.pine`. See `.agents/skills/pine-try/SKILL.md`. |
 | `npm run desktop` / `npm run desktop:test` | Build & open the Electron app / run `desktop/` pure-Node unit tests. See [desktop/AGENTS.md](desktop/AGENTS.md) for `dev`, `test:unit`, `dev:preview`, `storybook`, `desktop:pack`, and headless `smoke.mjs`. |
 | `mobile/` | Bridge, Kotlin/Swift core, APK/AAB/IPA, emulator/simulator smoke, Play & TestFlight. See [mobile/AGENTS.md](mobile/AGENTS.md). |
 | `web/` & `web/relay/` | Browser client, Cloudflare Worker relay/meeting service, and `wrangler` smoke/previews. See [web/AGENTS.md](web/AGENTS.md). |
@@ -92,6 +95,10 @@ src/
   owner.ts            owner control-API mutations (reuses tool check/apply logic without prompts)
   service.ts          ensureDaemon / pine service
   remote.ts           SSH and WSL (connectWsl) remote daemon tunnel (Node built-ins only)
+  peers.ts            Pine-to-Pine PeerManager: identity, invites, rosters, remote delegate, direct chats
+  peer-protocol.ts    Ed25519 mutual auth, length-prefixed framing, RPC multiplexer, SAS derivation
+  peer-pairing.ts     single-use pine://peer# invites, LAN SAS/refusal throttle, rate limits, matching
+  peer-transport.ts   WebRTC P2P (/meet/), Bonjour LAN (_pine-peer._tcp), and direct SSH stdio transports
   workspace-view.ts   code pane: sandboxed git, listings, putInto/inFolder owner edits, homeWrite
   snapshots.ts        git-tree folder snapshots under data/snapshots for undo
   worktrees.ts        conversation/task git worktrees (.pine/worktrees/<name>)
@@ -117,6 +124,7 @@ src/
   tui/                terminal UI client (app, client, run, code-pane, undo, theme, highlight, picture, levels, welcome, voice)
   types.ts, util.ts   shared types, topics, templates, filters, durations, foldsIn, logger
   dev/claude-model.ts dev-only OpenAI-compatible server backed by claude -p
+  dev/driver.ts       dev-only stdio MCP server (pine-driver) driving an isolated Pine daemon + preview/Electron UI
 mcp/                  bundled MCP servers (web, browser, commands, computer, lib) + acp-bridge, chrome host, render, computer helpers
 extension/            Manifest V3 browser extension for Chrome/Brave/Edge (plain JS, no build)
 sandbox-bin/          sandboxed open/xdg-open shims forwarding http(s) links to pine
@@ -184,12 +192,12 @@ boundaries.**
    Recipient/topic checks live in the source type itself (never prompts/routes/`send`). Watchers
    (`mail`, `slack`, `matrix`, `discord`, `zulip`) are never `talks`/`toOwner`; `read_source` checks
    listening scope; `add_source_type` and `extensions` (`test/extensions.test.ts`) are
-   main-agent-only, confirmed in every mode, and run daemon-owned copies.
+   main-agent-only, confirmed outside `bypass`, and run daemon-owned copies.
 8. **Web access never reaches the local network** ([Rule 8](docs/dev/invariants.md#rule-8-web-access-never-reaches-the-local-network)).
-   `publicOnlyAgent`, browser guard proxy + `ALWAYS_BLOCKED` + `NO_WAY_AROUND`; cloud metadata IPs
-   (`isMetadataHost`) and pine's control port are hard-blocked in every mode (even `bypass`);
+   `publicOnlyAgent`, browser guard proxy + `ALWAYS_BLOCKED` + `NO_WAY_AROUND`; outside `bypass`,
+   cloud metadata IPs (`isMetadataHost`) and pine's control port are hard-blocked;
    loopback auto-allows in `auto`/`bypass` and LAN targets require owner approval or a
-   `browser:local` rule. Embedded desktop browser tabs, view door, `http` `render`, and Chrome
+   `browser:local` rule (skipped in `bypass`). Embedded desktop browser tabs, view door, `http` `render`, and Chrome
    extension (`test/chrome.test.ts`) preserve isolation and owner-hand guards.
 9. **The terminal UI shows where a link goes** ([Rule 9](docs/dev/invariants.md#rule-9-the-terminal-ui-shows-where-a-link-goes)).
    Keep markdown hyperlinks off so link URLs print visibly; `Linked` only linkifies printed `http(s)`.
@@ -231,6 +239,11 @@ boundaries.**
     Installed only via owner hand (`pine acp` / control API) into `<home>/acp/<id>/`, always
     sandboxed (`harnessRoots`), no FS/terminal offered, loopback bridge rejects `Origin`
     (`test/acp.test.ts`).
+19. **Pine-to-Pine peers are mutually authenticated by Ed25519 and never elevate trust** ([Rule 19](docs/dev/invariants.md#rule-19-pine-to-pine-peers-are-mutually-authenticated-by-ed25519-and-never-elevate-trust)).
+    Mutual Ed25519 challenge-response (`data/peers/identity.json`, zero bearer tokens on wire);
+    owner-only pairing/revocation; single-use `#`-fragment invites + ADR 0005 LAN SAS; incoming
+    `untrusted` runs stay `~u` with rate limits/approvals/sandboxed `handover.ts`; local
+    `delegates: ["*"]` never leaks remotely (`test/peers-security.test.ts`).
 
 ## pi behaviours pine depends on
 
@@ -264,7 +277,9 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 
 - `feat!:` or `BREAKING CHANGE` bumps major (minor below 1.0.0); `feat:` bumps minor; anything else bumps patch.
 - Write commit subjects as clear owner-facing sentences (`pine update` prints them from `changes.json`).
-- UI PRs include clean captures under `## Screenshots` for review, or run `/skill:pr-reel` for a short 2D or 3D demo reel (`<!-- pr-reel -->`, via pinned `device-reel`). `scripts/release.mjs` and `npm run changelog` only include `pr-reel`-marked demos in GitHub Release notes and `CHANGELOG.md` (add `<!-- changelog-ignore -->` on a reel line to opt it out).
+- PR bodies follow [.github/pull_request_template.md](.github/pull_request_template.md) (`Summary`, `Evidence`, `Merge Danger`, `Model`), which overrides any generic PR skill. Always fill `## Model` with the exact model, version, and reasoning effort used (or `none` if hand-written), and when working from Pine include the clickable conversation link(s) from `<pine-note>` (plus any referenced conversations that contributed) so the owner can jump back to them.
+- UI PRs include clean captures under `## Evidence` (e.g. `### Visual evidence` via `pr-evidence`) for review, or run `/skill:pr-reel` for a short 2D or 3D demo reel (`<!-- pr-reel -->`, via pinned `device-reel`). `scripts/release.mjs` and `npm run changelog` only include `pr-reel`-marked demos in GitHub Release notes and `CHANGELOG.md` (add `<!-- changelog-ignore -->` on a reel line to opt it out).
+- Branch size breakdowns are posted and updated automatically on every PR by [.github/workflows/branchstat.yml](.github/workflows/branchstat.yml) (using `branchstat` pinned in `skills-lock.json`); if a PR introduces a new generated, config, or test directory that shows up misclassified under `Per module`, refresh `branchstat.json` with `/branchstat init`.
 - Include `[skip release]` on commits touching `.github/workflows/` (workflow token cannot tag them).
 - For macOS/Linux/Windows/Android/Play/iOS/TestFlight signing, secrets, rebuilds, and npm trusted publishing, see [docs/dev/releasing.md](docs/dev/releasing.md).
 
@@ -275,7 +290,7 @@ repo and overrides any global or personal testing/TDD skills. See [docs/dev/test
 for existing harness stand-ins and test-only env vars.
 
 - **Do not write new tests unless explicitly asked by the owner, or required for a new security invariant (Tier 1).** Default to zero new tests and verify changes by running the existing suite (`npm run check`, `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Bugfixes without blind fixes or committed bloat:** if you need to reproduce a bug locally, run a throwaway scratch script (under `.scratch/` or temp dir), verify red -> green, and delete it before committing.
+- **Throwaway E2E verification in `.scratch/` (encouraged, never run unprompted, never committed):** instead of committing unsolicited tests, offer `/skill:verify-e2e` (`.agents/skills/verify-e2e/SKILL.md`) before marking a PR ready for review (never before intermediate commits or draft PRs, never behind the owner's back). On unverified draft PRs, keep the PR template's `Not verified end-to-end yet` warning with `<branch>` filled in; `/skill:verify-e2e` replaces it with the summary and deletes the scratch script (keep `.scratch/<feature>/` untouched).
 - **Pure unit tests only when adding tests.** Keep them tiny, deterministic, and synchronous against pure functions asserting observable behaviour (not implementation restatement). **Never write tests that rely on wall-clock time, timers, sleeps, polling loops, concurrent promise races, `fs.watch`, or timing-sensitive async coordination** — inject time/state as arguments instead.
 - **Never write browser, Electron window, Playwright, TUI, desktop page-store, visual, layout, or exact-copy tests.**
 - When editing an existing daemon test, use `harness()` (`test/support/harness.ts`) with port 0, temp folders, and `baseline/tests/mock.mjs` (`<<MOCK {"steps":[...]}>>`, `@@REF:name@@`; never put `>>` inside a directive), and skip OS-specific tests with an explicit reason (`skip: process.platform === "win32" && "..."`), never silently.
@@ -293,7 +308,7 @@ for existing harness stand-ins and test-only env vars.
 - **Voice (`src/tui/voice.ts`)**: on-device only, control-char cleaned, never auto-sent.
 - **UI links & media**: never auto-fetch URLs from answers; serve only intended media endpoints.
 - **Sources**: only `emit`, never run agents directly; watchers pass structured fields (`RouteConfig.whole`), only `talks` arrives as bare text.
-- **Gate order**: lives solely in `coreExtension` (`src/agents.ts`) — `bash` pre-checks (`pineOwn`, `bashDeny`, timeout) -> plan mode -> sandbox/path/browser/computer gates -> `matchPermission()` (`deny` -> `bypass` -> `allow`) -> `approve` list -> `ask` -> Hard Red Lines (`critical`) -> read-only / remembered "always" -> `manual`.
+- **Gate order**: lives solely in `coreExtension` (`src/agents.ts`) — `bash` pre-checks (outside `bypass`: `bashDeny`, `pineOwn`; timeout) -> plan mode -> sandbox/path/browser/computer gates (skipped/auto-allowed in `bypass`) -> `bypass` passes -> `matchPermission()` (`deny` -> `allow`) -> `approve` list -> `ask` -> Hard Red Lines (`critical`) -> read-only / remembered "always" -> `manual`.
 - **Docs in step**: update `docs/references/` with behaviour changes, and register new reference files in `docs/SKILL.md` and `README.md`.
 
 ## Agent skills

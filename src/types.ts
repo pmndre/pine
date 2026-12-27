@@ -1,5 +1,7 @@
 import type { Level } from "./config.ts";
 import type { CallTiming } from "./util.ts";
+import type { DesignTouch, SentDesignChip } from "./design.ts";
+import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
@@ -46,7 +48,7 @@ export interface PublishOptions {
 }
 
 export type TaskStatus = "pending" | "running" | "done" | "failed" | "cancelled";
-export type TaskKind = "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify";
+export type TaskKind = "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join" | "notice";
 
 export interface ImageRef {
 	/** Absolute file path, or base64 data when `data` is set. */
@@ -55,12 +57,30 @@ export interface ImageRef {
 	mimeType: string;
 }
 
-/** A question an agent asked its owner (`question`), as pine cleaned it: at most six options, a header of 12 characters. */
+/** An owner-attached file saved into `<workspace>/inbox/` when the message was submitted. */
+export interface AttachmentRef {
+	/** Original file name as the owner attached it. */
+	name: string;
+	/** Absolute path inside `<workspace>/inbox/`. */
+	path: string;
+	mimeType?: string;
+}
+
+/** An attachment restored to a UI composer after `/undo` or withdrawing a waiting message. */
+export interface RestoredAttachment {
+	name: string;
+	size: number;
+	/** base64 */
+	data: string;
+	mimeType?: string;
+}
+
+/** A question an agent asked its owner (`question`), as pine cleaned it: a header of 12 characters, two or more options or none. */
 export interface AskedQuestion {
 	question: string;
 	header?: string;
-	/** Two to six answers to pick from, or none: then the owner answers in words. */
-	options?: Array<{ label: string; description?: string }>;
+	/** Two or more answers to pick from, or none: then the owner answers in words. */
+	options?: Array<{ label: string; description?: string; media?: string }>;
 	/** Several options may be picked. Only with options. */
 	multiSelect?: true;
 	/** When it was asked (ms): a message of the owner's steered into the turn after this answers it, one before does not. */
@@ -75,6 +95,8 @@ export interface TaskMeta {
 	handed?: string[];
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
+	designTouches?: DesignTouch[];
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),
@@ -82,6 +104,7 @@ export interface TaskMeta {
 	 */
 	body?: string;
 	images?: ImageRef[];
+	attachments?: AttachmentRef[];
 	/** Deliver the result to this agent session as a new message when the task ends. `untold`: its asker was not told yet (set at the start, cleared when told; one that ended while pine stopped is told after the next start). */
 	notify?: { agent: string; session: string; untold?: boolean };
 	batch?: { ids: number[]; told?: boolean };
@@ -95,8 +118,26 @@ export interface TaskMeta {
 	/** A sub-agent that does not run on its agent's model or at its reasoning level: what the conversation that started it chose. */
 	model?: string;
 	thinking?: string;
+	/** The resolved model ("provider/id") and reasoning level this task actually ran with, recorded when it starts. */
+	used?: { model?: string; thinking?: string };
 	/** Who sent a thread-to-thread message (`kind: "thread"`), so the target tab shows where it came from. */
 	from?: { agent: string; session: string; label?: string };
+	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */
+	peerFrom?: string;
+	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
+	guestShare?: true;
+	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */
+	participant?: ChatParticipantMeta;
+	/** Responder attribution when a prompt in this chat was answered by an invited local or remote agent. */
+	responder?: ChatParticipantMeta;
+	/** Participant join marker (`kind: "join"`). */
+	joinEvent?: ChatParticipantMeta;
+	/** Plain owner message in a shared chat room: owning agent may silently NO_REPLY or ROUTE:@<handle> without showing a Working spinner until it commits. */
+	ambient?: boolean;
+	/** Owner explicitly @-addressed the session's own agent (forces a reply, skips NO_REPLY). */
+	directMention?: boolean;
+	/** Quiet trailing metadata tags for a persisted Pine timeline notice (`kind: "notice"`). */
+	noticeMeta?: string[];
 	label?: string;
 	/** Source key used to coalesce bursts of background events from the same source regardless of topic/label variation. */
 	sourceKey?: string;
@@ -169,6 +210,12 @@ export interface TaskMeta {
 	stats?: { input: number; output: number; cached?: number; reasoning?: number; turns: number; tools: string[]; ms: number; context?: ContextUse; timing?: CallTiming; cost?: CostUse };
 	/** Timestamp when an ephemeral session was restored from Pine's trash, resetting its ephemeral retention clock. */
 	restoredAt?: number;
+	/** Task ids of guest/room/responder turns already bridged into this prompt (prevents misses and duplicates across async finishes). */
+	bridgedIds?: number[];
+	/** Safe P2P share media refs (`share:<file>`) attached to a guest message. */
+	shareMedia?: string[];
+	/** Tool-returned image ids (`data/media/tool/<id>`) forwarded from an invited local agent turn into this room turn. */
+	toolImages?: string[];
 }
 
 /** Summary produced when `compact` shortened the conversation. */

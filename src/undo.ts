@@ -4,10 +4,12 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { FileChange, Snap, Snapshots } from "./snapshots.ts";
 import type { PineConfig } from "./config.ts";
 import type { Bus, Kv, TaskStore } from "./store.ts";
-import type { Task } from "./types.ts";
+import type { AttachmentRef, ImageRef, RestoredAttachment, Task } from "./types.ts";
 import type { SentQuote } from "./quotes.ts";
-import { type SentReference, stripReferencesNote } from "./references.ts";
-import { errText, type Logger } from "./util.ts";
+import type { SentDesignChip } from "./design.ts";
+import type { SentReference } from "./references.ts";
+import { isInside, realish } from "./security.ts";
+import { errText, type Logger, stripPromptSuffixes } from "./util.ts";
 
 // Taking back the owner's last message: what is kept so that it can be done, and the two parts of
 // doing it that need no knowledge of running sessions: the files and pi's session file.
@@ -105,6 +107,8 @@ export interface UndoResult {
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	/** How many running tasks were stopped first. */
 	stopped: number;
@@ -125,7 +129,7 @@ export interface UndoResult {
 	 * With `to`: the later messages that still waited their turn and were withdrawn with it, oldest first. Nothing
 	 * a redo brings back holds them, so they are handed back to the owner here, as they wrote them.
 	 */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; attachments?: RestoredAttachment[]; body?: string }>;
 }
 
 export interface TurnView {
@@ -147,18 +151,63 @@ const KEEP_UNDONE = 20;
 export const ownerMessage = (t: Task) => t.kind === "prompt" && t.meta.trust === "owner" && t.parent === undefined && !t.session.startsWith("_t") && !t.session.endsWith("~u") && t.meta.steered === undefined && !t.meta.label?.startsWith("steered into");
 
 /** The message without what pine added to it at the time. */
-export const typed = (prompt: string) =>
-	stripReferencesNote(prompt)
-		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
-		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
+export const typed = (prompt: string) => stripPromptSuffixes(prompt);
 
 /** What the owner wrote, as a UI shows it: without the frame pine put around the first message of a goal or a swarm. */
 const wrote = (t: Task) => typed(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt));
 
-const quotesOf = (t: Task): { quotes?: SentQuote[]; references?: SentReference[]; body?: string } => ({
+const MAX_RESTORE_FILE = 20 * 1024 * 1024;
+const MAX_RESTORE_TOTAL = 40 * 1024 * 1024;
+const IMAGE_EXTS: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
+
+/**
+ * Re-read owner-attached files from `<workspace>/inbox/` so `/undo` or `/withdraw` can put them
+ * back in the composer. Only regular files that resolve inside `<workspace>/inbox/` are read
+ * (never following a symlink out of `inbox/`). Falls back to `meta.images` for messages created
+ * before `meta.attachments` existed.
+ */
+export function restoreAttachments(workspace: string, attachments?: AttachmentRef[], images?: ImageRef[]): RestoredAttachment[] | undefined {
+	if (!attachments?.length && !images?.length) return undefined;
+	const inbox = realish(path.join(realish(workspace), "inbox"));
+	const out: RestoredAttachment[] = [];
+	let total = 0;
+	const readInInbox = (name: string, filePath: string, mimeType?: string): void => {
+		const target = realish(filePath);
+		if (!isInside(inbox, target)) return;
+		try {
+			const st = fs.statSync(target);
+			if (!st.isFile() || st.size > MAX_RESTORE_FILE || total + st.size > MAX_RESTORE_TOTAL) return;
+			const buf = fs.readFileSync(target);
+			total += buf.length;
+			out.push({ name, size: buf.length, data: buf.toString("base64"), ...(mimeType ? { mimeType } : {}) });
+		} catch {
+			// A deleted or unreadable inbox file should not fail undo.
+		}
+	};
+	if (attachments?.length) {
+		for (const a of attachments) readInInbox(a.name, a.path, a.mimeType);
+	} else if (images?.length) {
+		for (const [i, img] of images.entries()) {
+			const fallbackName = `image-${i + 1}${IMAGE_EXTS[img.mimeType] ?? ".png"}`;
+			if (img.path) {
+				const base = path.basename(img.path).replace(/^[0-9a-z]+-/, "") || fallbackName;
+				readInInbox(base, img.path, img.mimeType);
+			} else if (img.data) {
+				const size = Buffer.from(img.data, "base64").length;
+				if (size > MAX_RESTORE_FILE || total + size > MAX_RESTORE_TOTAL) continue;
+				total += size;
+				out.push({ name: fallbackName, size, data: img.data, mimeType: img.mimeType });
+			}
+		}
+	}
+	return out.length ? out : undefined;
+}
+
+const quotesOf = (t: Task): { quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; body?: string } => ({
 	...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
 	...(t.meta.references?.length ? { references: t.meta.references } : {}),
-	...(t.meta.quotes?.length || t.meta.references?.length ? { body: typed(t.meta.body ?? "") } : {}),
+	...(t.meta.designChips?.length ? { designChips: t.meta.designChips } : {}),
+	...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: typed(t.meta.body ?? "") } : {}),
 });
 
 const tally = (root: string, files: FileChange[], left: string[]): Restored => ({
@@ -347,9 +396,8 @@ export class Turns {
 		try {
 			// The last step first, each back to its own beginning: a file two steps changed ends at the earlier one's.
 			for (const step of [...turn.steps].reverse()) {
-				// A step that was stopped just now has no "after": the present is it.
-				const after = step.after ?? (await this.snapshots.take(turn.root));
-				const done = await this.snapshots.restore(turn.root, step.before, { within: [step.before, after] });
+				// With no "after", restore uses the state it records just before writing.
+				const done = await this.snapshots.restore(turn.root, step.before, { within: [step.before, step.after] });
 				cur ??= done.cur;
 				for (const f of done.files) files.set(f.path, f);
 				for (const p of done.paths) paths.add(p);
@@ -458,23 +506,26 @@ const NOTHING_TO_REDO = "there is nothing to bring back: /redo takes back the la
  */
 export async function undoMessage(h: UndoHost, agentId: string, key: string): Promise<UndoResult> {
 	const mine = () => h.tasks.list({ agent: agentId, session: key, limit: 1000 });
-	const msg = mine().find(ownerMessage);
+	const initial = mine();
+	const msg = initial.find(ownerMessage);
 	if (!msg) throw new Error("there is no message of yours in this conversation to take back");
 	// One that still waits its turn has done nothing and is nowhere but in the list: it is withdrawn,
 	// without waiting for what runs before it, and there is nothing a redo could bring back.
 	if (msg.status === "pending") {
 		h.cancel(msg.id);
 		for (const t of h.tasks.take([msg.id])) h.forgetTask(t.id);
+		const attachments = restoreAttachments(h.cfg.agents[agentId].workspace, msg.meta.attachments, msg.meta.images);
 		h.log.info(`conversation ${agentId}:${key}: the owner withdrew message #${msg.id} before it was worked on`);
-		return { task: msg.id, prompt: wrote(msg), ...quotesOf(msg), stopped: 0, waiting: true, redo: h.turns.undone(agentId, key).length, more: mine().some(ownerMessage) };
+		return { task: msg.id, prompt: wrote(msg), ...quotesOf(msg), ...(attachments ? { attachments } : {}), stopped: 0, waiting: true, redo: h.turns.undone(agentId, key).length, more: mine().some(ownerMessage) };
 	}
 	// Its own run, what came after it in the conversation, and the work those started anywhere.
-	const later = new Set(mine().filter((t) => t.id >= msg.id).map((t) => t.id));
+	const later = new Set(initial.filter((t) => t.id >= msg.id).map((t) => t.id));
 	const active = [...h.tasks.byStatus("running"), ...h.tasks.byStatus("pending")].filter((t) => later.has(t.id) || later.has(t.meta.root ?? t.id));
 	const unhush = h.hush([...later]);
 	for (const t of active) h.cancel(t.id);
+	const cancelled = Promise.allSettled(active.map((t) => h.wait(t.id)));
 	return h.quiet(agentId, key, async () => {
-		await Promise.all(active.map((t) => h.wait(t.id).catch(() => undefined)));
+		await cancelled;
 		// Exactly what was there when the owner asked: a message sent since then waits behind this and is not part of it.
 		const rows = mine().filter((t) => later.has(t.id));
 		const now = rows.find((t) => t.id === msg.id);
@@ -503,9 +554,11 @@ export async function undoMessage(h: UndoHost, agentId: string, key: string): Pr
 		const stopped = active.filter((t) => t.status === "running").length;
 		h.log.info(`conversation ${perm}: the owner took back message #${msg.id}${stopped ? `, ${stopped} running task${stopped === 1 ? "" : "s"} stopped` : ""}${files.restored ? `, ${files.restored.changed + files.restored.removed + files.restored.back} files restored in ${files.restored.root}` : ""}${files.note ? ` (${files.note})` : ""}`);
 		h.bus.publish(`agent/${agentId}/undone`, { agent: agentId, session: key, message: msg.id, tasks: taken.length, files: files.restored ? files.restored.changed + files.restored.removed + files.restored.back : undefined }, { source: "pine" });
-		return { task: msg.id, prompt: wrote(now), ...quotesOf(now), stopped, restored: files.restored, note: files.note, redo, more: mine().some(ownerMessage) };
+		const attachments = restoreAttachments(h.cfg.agents[agentId].workspace, now.meta.attachments, now.meta.images);
+		return { task: msg.id, prompt: wrote(now), ...quotesOf(now), ...(attachments ? { attachments } : {}), stopped, restored: files.restored, note: files.note, redo, more: mine().some(ownerMessage) };
 	}).finally(async () => {
-		await Promise.all(active.map((t) => h.wait(t.id).catch(() => undefined)));
+		// Even if quiet failed before entering the callback, don't resume until cancellation settled.
+		await cancelled;
 		unhush();
 	});
 }
@@ -547,7 +600,15 @@ export async function undoTo(h: UndoHost, agentId: string, key: string, to: numb
 		// The newest message is taken first, so `to` comes last; one older than it would be a step too far.
 		if (r.task <= to) return { ...r, stopped, restored, note: notes.size ? [...notes].join("; ") : undefined, taken, withdrawn: withdrawn.length ? withdrawn : undefined };
 		// A later message that had not started is kept nowhere a redo looks: it goes back to the owner with the answer.
-		if (r.waiting) withdrawn.unshift({ prompt: r.prompt, ...(r.quotes ? { quotes: r.quotes, body: r.body } : {}), ...(r.references ? { references: r.references } : {}) });
+		if (r.waiting)
+			withdrawn.unshift({
+				prompt: r.prompt,
+				...(r.quotes ? { quotes: r.quotes } : {}),
+				...(r.references ? { references: r.references } : {}),
+				...(r.designChips ? { designChips: r.designChips } : {}),
+				...(r.attachments ? { attachments: r.attachments } : {}),
+				...(r.body !== undefined && (r.quotes || r.references || r.designChips) ? { body: r.body } : {}),
+			});
 	}
 }
 

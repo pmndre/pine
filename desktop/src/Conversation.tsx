@@ -3,61 +3,80 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
-import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
+import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useMediaQuery } from "usehooks-ts";
+import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
-import { onMediaContextMenu } from "./media-menu.ts";
+import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 import { EventRow } from "@/components/event-row";
+import { formatEvent, formatJoinNotice } from "./event-format.ts";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
 import { AgentPicker } from "@/components/agent-picker";
+import { ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Printed } from "@/components/printed";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
+import { ComposerDockShell } from "@/components/composer-dock-shell";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionCardHost, questionNumbers, QuestionTrace } from "@/components/question-card";
 import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
+import { PushPrimerBar } from "@/components/push-primer";
+import { VoiceModelPrimerBar } from "@/components/voice-model-primer";
+import { WakeWordPrimerBar } from "@/components/wake-word-primer";
+import { ComputerUseBar } from "@/components/computer-use-bar";
+import { ComputerPreviewSlot } from "@/components/computer-preview";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport, useChatScroll } from "@/components/chat-scroll";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Separator } from "@/components/ui/separator";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
+import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
+import { DesignPreviewSlot, isDesignFrameTouch, selectLatestDesignPreview } from "@/components/design-preview";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
+import { ConversationShareControl } from "@/components/share-popover";
 import { StepsCapsule } from "@/components/steps-capsule";
+import { shouldShowStickyUserTurn, type StickyUserStatus, StickyUserTurn } from "@/components/sticky-user-turn";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import { type AgentDetail, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
-import { bridge } from "./bridge.ts";
-import { Composer } from "./Composer.tsx";
+import { type AgentDetail, type AskedQuestion, media, peerOf, type TranscriptEntry } from "./api.ts";
+import { bridge, type VoiceModelsState, type WakeWordState } from "./bridge.ts";
+import { Composer, dropFiles, isFileDrag } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
-import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where } from "./markdown.tsx";
+import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedia, Video, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
-import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { resolveSilentEventGroups, type SilentEventGroup, silentGroupTimeSpan, silentGroupToolSummary } from "./silent-event-groups.ts";
+import { runs, type ToolCallsMode, transcriptItems, workShown } from "./work-runs.ts";
+import { type Bookmark, COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
+import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
-import { Pulse } from "@/components/pulse";
+import { ago, childKind, cleanThought, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
 
 /** A note's tone is information (a warning, a failure), so it colors the note's icon. */
@@ -70,16 +89,12 @@ const TONE_ICON: Record<Tone, LucideIcon> = { muted: InfoIcon, warn: TriangleAle
 
 type RunStatus = "run" | "ok" | "fail" | "done" | "failed" | "cancelled";
 
-/** What Trace calls the state of a line: running, failed, or nothing to say. */
-/**
- * A step at work fades out and in, in steps, as the dots at work do, in place of the stock trace's
- * shimmer: a shimmer moves a gradient through the text, which the page paints again every frame for
- * as long as the step runs, a fifth of a core; a fade in steps is the system's to draw, and costs
- * nearly nothing (desktop/test/view-perf.test.ts measures both). Important, since the stock trace sets
- * the shimmer from its line, which outweighs a class of the title's.
- */
-const STEPPED = "bg-none! [-webkit-text-fill-color:currentColor]! in-data-[status=running]:[animation:pulse_2s_steps(4,jump-none)_infinite]! motion-reduce:animate-none!";
+// Wrap decisions and explanations. Tool calls keep TraceTitle's single-line ellipsis.
+const TRACE_SUBJECT = "whitespace-normal wrap-anywhere";
+const TRACE_DETAIL = "col-start-2 row-start-2 min-w-0 wrap-anywhere text-muted-foreground";
+const TRACE_GRID = "grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-y-0.5";
 
+/** What Trace calls the state of a line: running, failed, or nothing to say. */
 const traceStatus = (status: RunStatus) => (status === "run" ? "running" : status === "fail" || status === "failed" ? "error" : undefined);
 
 /** The icon of a line that runs: the breathing dot while it does (an agent at work), then how it ended. */
@@ -95,21 +110,22 @@ function StatusIcon({ status }: { status: RunStatus }) {
  */
 const Thought = memo(function Thought({ text, title, description, live = false }: { text: string; title: string; description?: string; live?: boolean }) {
 	const [open, setOpen] = useState<boolean>();
+	const clean = cleanThought(text);
 	const line = (
 		<TraceLine status={live ? "running" : undefined}>
 			<TraceIcon>
 				<BrainIcon />
 			</TraceIcon>
-			<TraceTitle className={STEPPED}>{title}</TraceTitle>
-			{description ? <TraceDescription>{description}</TraceDescription> : null}
+			<TraceTitle className={cn("shrink-0", STEPPED)}>{title}</TraceTitle>
+			{description ? <TraceDescription className="min-w-0 shrink truncate text-muted-foreground" title={description}>{description}</TraceDescription> : null}
 		</TraceLine>
 	);
-	if (!text) return <div data-part="thought">{line}</div>;
+	if (!clean) return <div data-part="thought">{line}</div>;
 	return (
 		<TraceCollapsible open={open ?? live} onOpenChange={setOpen} data-part="thought">
 			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent>
-				<ThoughtText text={text} live={live} />
+				<ThoughtText text={clean} live={live} />
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
 	);
@@ -127,18 +143,18 @@ function ThoughtText({ text, live }: { text: string; live: boolean }) {
 		<ChatScrollProvider autoScroll={live} defaultScrollPosition={from}>
 			<ChatScrollArea>
 				<ChatScrollViewport aria-label="Thinking" data-part="thought-text" className="max-h-80">
-					<ChatScrollContent className="gap-0">
-						<ChatScrollItem className="whitespace-pre-wrap select-text">{text}</ChatScrollItem>
+					<ChatScrollContent className="gap-0 pe-8">
+						<ChatScrollItem className="wrap-anywhere whitespace-pre-wrap select-text">{text}</ChatScrollItem>
 					</ChatScrollContent>
 				</ChatScrollViewport>
-				<ChatScrollButton size="icon-xs" />
+				<ChatScrollButton size="icon-xs" className="start-auto end-1 translate-x-0 rtl:translate-x-0" />
 			</ChatScrollArea>
 		</ChatScrollProvider>
 	);
 }
 
 /** One tool call (Tool): a line with what it did, which opens on what it returned or why it failed. */
-const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, error, images }: { tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; depth?: number; output?: string; error?: string; images?: string[] }) {
+const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, error, images, peer }: { tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; depth?: number; output?: string; error?: string; images?: string[]; peer?: string }) {
 	const more = Boolean(output || error || images?.length);
 	// A call made inside another one is drawn under it, by how deep it is.
 	const root = { "data-part": "tool", style: depth ? { paddingLeft: `calc(var(--spacing) * ${depth * 3.5})` } : undefined };
@@ -148,11 +164,11 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 				<StatusIcon status={status} />
 			</TraceIcon>
 			{/* Font family only: a tool's name and its subject are code. */}
-			<TraceTitle className={cn("font-mono", STEPPED)} title={subject}>
+			<TraceTitle className={cn("font-mono", STEPPED)} title={subject ? `${tool} ${subject}` : tool}>
 				<span data-tool>{tool}</span>
 				{subject ? ` ${subject}` : null}
 			</TraceTitle>
-			{ms !== undefined ? <TraceDescription>{took(ms)}</TraceDescription> : null}
+			{ms !== undefined ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{took(ms)}</TraceDescription> : null}
 		</TraceLine>
 	);
 	// A line until there is something to open (Trace's rule).
@@ -164,7 +180,7 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 				{output || error ? <Printed sm text={(error ?? output)!} failed={Boolean(error)} /> : null}
 				{(images ?? []).map((id) => (
 					<div className={MEDIA.box.image} key={id}>
-						<ImageLightbox src={media.tool(id)} ariaLabel="Enlarge the picture" />
+						<ImageLightbox src={media.tool(id, peer)} ariaLabel="Enlarge the picture" />
 					</div>
 				))}
 			</TraceCollapsibleContent>
@@ -176,9 +192,12 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
  * A sub-task (Subagent): who does it and what, as a line that opens its own tab. Its own calls
  * are not in this conversation's stream, so they are read in that tab and only counted here.
  */
-function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
+function Child({ part, peer }: { part: Extract<Part, { p: "child" }>; peer?: string }) {
 	const running = part.status === "run";
 	useTick(1000, running && Boolean(part.startedAt));
+	const title = `↳ ${part.agent} · ${childKind(part.kind)} #${part.task}${part.label ? `: ${part.label}` : ""}`;
+	const spec = [part.model, part.thinking ? `reasoning ${part.thinking}` : ""].filter(Boolean).join(" · ");
+	const tip = [title, spec].filter(Boolean).join("\n");
 	const meta = running
 		? [
 				"running",
@@ -189,35 +208,52 @@ function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
 				.filter(Boolean)
 				.join(" · ")
 		: (part.how ?? "");
-	return (
-		<button type="button" data-part="child" className="rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task)}>
-			<TraceLine status={traceStatus(part.status)}>
-				<TraceIcon>
-					<StatusIcon status={part.status} />
-				</TraceIcon>
-				<TraceTitle className={STEPPED}>
-					↳ {part.agent} · {childKind(part.kind)} #{part.task}
-					{part.label ? `: ${part.label}` : ""}
-					<span className="sr-only"> (opens in a new tab)</span>
-				</TraceTitle>
-				{meta ? <TraceDescription>{meta}</TraceDescription> : null}
+	const line = (
+		<TraceLine status={traceStatus(part.status)}>
+			<TraceIcon>
+				<StatusIcon status={part.status} />
+			</TraceIcon>
+			<TraceTitle className={STEPPED} title={tip}>
+				{title}
+				{peer ? null : <span className="sr-only"> (opens in a new tab)</span>}
+			</TraceTitle>
+			{meta ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{meta}</TraceDescription> : null}
+			{peer ? null : (
 				<TraceIcon>
 					<ArrowUpRightIcon />
 				</TraceIcon>
-			</TraceLine>
+			)}
+		</TraceLine>
+	);
+	if (peer) {
+		return (
+			<div data-part="child" className="min-h-6 items-center" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined}>
+				{line}
+			</div>
+		);
+	}
+	return (
+		<button type="button" data-part="child" data-action-row className="min-h-6 items-center rounded-md outline-none" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task, true)}>
+			{line}
 		</button>
 	);
 }
 
-function PartLine({ part, live }: { part: Part; live: boolean }) {
+function PartLine({ part, live, where }: { part: Part; live: boolean; where?: Where }) {
 	if (part.p === "thought") {
 		const running = live && !part.done;
 		const time = running ? `${Math.round((Date.now() - part.startedAt) / 1000)}s` : part.done ? took(part.ms) : "";
 		return <Thought text={part.text} live={running} title={running ? "Thinking" : "Thought"} description={[time, part.speed].filter(Boolean).join(" · ")} />;
 	}
-	if (part.p === "words") return <p className="whitespace-pre-wrap select-text" data-part="words">{part.text}</p>;
-	if (part.p === "child") return <Child part={part} />;
-	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} error={part.status === "fail" ? part.preview : undefined} />;
+	if (part.p === "words")
+		return (
+			<div className="min-w-0 select-text" data-part="words">
+				<Markdown text={part.text} where={where} />
+			</div>
+		);
+	const peer = peerOf(where?.agent);
+	if (part.p === "child") return <Child part={part} peer={peer} />;
+	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} output={part.status === "fail" ? undefined : part.output} error={part.status === "fail" ? (part.output ?? part.preview) : undefined} images={part.images} peer={peer} />;
 }
 
 /** "12 tool calls · bash ×6 · read ×4 · edit · +1 more · 2 thoughts · 1 failed" */
@@ -241,41 +277,84 @@ function workHead(parts: Part[], done: boolean): string {
 		.join(" · ");
 }
 
-/** The work of a turn (Task): a summary line that opens into its steps as they are taken. */
-function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
+type WorkItem = Extract<Item, { t: "work" }>;
+
+/** Keep spoken updates between the groups of calls they describe. Compact and nested silent runs keep one disclosure. */
+function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab?: Tab; where?: Where; single?: boolean }) {
 	const mode = useSyncExternalStore(store.subscribe, () => store.toolCalls);
-	// What is opened or folded by hand is kept on the item; the state only draws it again.
-	const [, setOpen] = useState(item.open);
-	const parts = item.parts;
-	const { open, shown } = workShown(item, mode);
-	// A turn with a single call or thought is that call or thought itself, with no line above it.
-	if (parts.length === 1 && item.done)
+	const where: Where = explicitWhere ?? {
+		agent: tab?.agent ?? "",
+		session: tab?.kind === "chat" ? tab.session : tab?.kind === "peer-chat" ? tab.viewSession : undefined,
+		localFiles: tab?.kind === "chat" ? true : undefined,
+	};
+	if (single || mode === "compact" || !item.parts.some((part) => part.p === "words" && part.text.trim()))
+		return <WorkGroup item={item} parts={item.parts} done={item.done} mode={mode} where={where} />;
+	const groups = runs(item.parts, 0);
+	return (
+		<div className="flex min-w-0 flex-col gap-3.5">
+			{groups.map((run, i) =>
+				run.words ? (
+					<Message key={run.key}>
+						<MessageContent>
+							<PartLine part={run.words} live={false} where={where} />
+						</MessageContent>
+					</Message>
+				) : (
+					<WorkGroup
+						key={run.key}
+						item={item}
+						group={run.key}
+						parts={run.steps.map((step) => step.part)}
+						done={item.done || i < groups.length - 1}
+						mode={mode}
+						where={where}
+					/>
+				),
+			)}
+		</div>
+	);
+}
+
+/** Each group folds independently. Only the last one can still be receiving steps. */
+function WorkGroup({ item, parts, done, mode, where, group }: { item: WorkItem; parts: Part[]; done: boolean; mode: ToolCallsMode; where: Where; group?: string }) {
+	// The initial group inherits a manual choice made before the first update arrived.
+	const manual = group === undefined ? item.open : item.openGroups?.[group] ?? (group === "s-1" ? item.open : undefined);
+	const [, redraw] = useState(0);
+	const { open, shown } = workShown({ parts, done, open: manual }, mode);
+	const toggle = () => {
+		if (group !== undefined) (item.openGroups ??= {})[group] = !open;
+		else item.open = !open;
+		redraw((v) => v + 1);
+	};
+	// A turn or group with a single call or thought is that call or thought itself, with no line above it.
+	if (parts.length === 1 && done)
 		return (
 			<Trace data-item="work">
-				<PartLine part={parts[0]} live={false} />
+				<PartLine part={parts[0]} live={false} where={where} />
 			</Trace>
 		);
-	const head = workHead(parts, item.done) || "working";
-	const description = item.done ? (item.ms !== undefined ? took(item.ms) : "") : !open && parts.length > shown.length ? "show all" : "";
+	const head = workHead(parts, done) || "working";
+	// Only the entire block has a measured duration, not its individual groups.
+	const description = done ? (group === undefined && item.ms !== undefined ? took(item.ms) : "") : !open && parts.length > shown.length ? "show all" : "";
 	// While the turn runs its last lines show under the head; a click shows all of them, another folds it.
 	return (
-		<TraceCollapsible open={shown.length > 0} onOpenChange={() => ((item.open = !open), setOpen(!open))} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
+		<TraceCollapsible open={shown.length > 0} onOpenChange={toggle} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
 			<TraceCollapsibleTrigger>
-				<TraceLine status={item.done ? undefined : "running"}>
-					<TraceIcon>{item.done ? <ListChecksIcon /> : <Pulse />}</TraceIcon>
+				<TraceLine status={done ? undefined : "running"}>
+					<TraceIcon>{done ? <ListChecksIcon /> : <Pulse />}</TraceIcon>
 					<TraceTitle className={STEPPED} title={head}>{head}</TraceTitle>
-					{description ? <TraceDescription>{description}</TraceDescription> : null}
+					{description ? <TraceDescription className="text-muted-foreground">{description}</TraceDescription> : null}
 				</TraceLine>
 			</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent className="flex flex-col gap-2">
 				{/* One Trace per run of steps: what the agent said on the way ends a run (Trace's rule). */}
 				{runs(parts, parts.length - shown.length).map((run) =>
 					run.words ? (
-						<PartLine key={run.key} part={run.words} live={!item.done} />
+						<PartLine key={run.key} part={run.words} live={!done} where={where} />
 					) : (
 						<Trace key={run.key}>
 							{run.steps.map(({ part, at }) => (
-								<PartLine key={at} part={part} live={!item.done} />
+								<PartLine key={at} part={part} live={!done} where={where} />
 							))}
 						</Trace>
 					),
@@ -285,12 +364,114 @@ function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
 	);
 }
 
+const tickClock = (ms: number | undefined): string => {
+	if (!ms) return "";
+	const d = new Date(ms);
+	return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("sv-SE");
+};
+
+/** Consecutive identical silent (NO_REPLY) event runs folded into one collapsible Trace line. */
+function SilentEventGroupRow({ group, tab }: { group: SilentEventGroup; tab: Tab }) {
+	const [open, setOpen] = useState(false);
+	const formatted = useMemo(() => formatEvent(group.label, group.body), [group.label, group.body]);
+	const toolSummary = silentGroupToolSummary(group.runs);
+	const span = group.running ? "" : silentGroupTimeSpan(group.runs);
+	const detail = toolSummary || formatted.summary;
+	const countText = `${plural(group.runs.length, "run")}${group.running ? " so far" : ""}`;
+	const headline = [countText, formatted.title, detail].filter(Boolean).join(" · ");
+	const where: Where = {
+		agent: tab.agent,
+		session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+		localFiles: tab.kind === "chat" ? true : undefined,
+	};
+
+	const activeRun = group.running ? group.runs.at(-1) : undefined;
+	const activeParts = activeRun?.work?.parts ?? [];
+	const showLivePreview = !open && group.running && activeParts.length > 0;
+	const expanded = open || showLivePreview;
+
+	return (
+		<Trace data-item="event-group" data-count={group.runs.length} className="select-text">
+			<TraceCollapsible open={expanded} onOpenChange={() => setOpen((was) => !was)}>
+				<TraceCollapsibleTrigger>
+					<TraceLine status={group.running ? "running" : undefined}>
+						<TraceIcon>{group.running ? <Pulse /> : <ZapIcon />}</TraceIcon>
+						<TraceTitle className={STEPPED} title={headline}>
+							{countText}
+							{" · "}
+							<span className="font-medium text-foreground">{formatted.title}</span>
+							{detail ? <> · {detail}</> : null}
+						</TraceTitle>
+						{showLivePreview ? (
+							<TraceDescription className="hidden whitespace-nowrap sm:inline">show all</TraceDescription>
+						) : span ? (
+							<TraceDescription className="hidden whitespace-nowrap sm:inline">{span}</TraceDescription>
+						) : null}
+					</TraceLine>
+				</TraceCollapsibleTrigger>
+				<TraceCollapsibleContent className="flex flex-col gap-2">
+					{open ? (
+						<>
+							{formatted.raw ? (
+								<div className="rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap text-muted-foreground">
+									{short(formatted.raw, 400)}
+								</div>
+							) : null}
+							<Trace className="gap-1.5">
+								{group.runs.map((run) => {
+									const time = tickClock(run.event.at);
+									const parts = run.work?.parts ?? [];
+									if (parts.length === 0) {
+										return (
+											<TraceLine key={run.event.id} status={run.running ? "running" : undefined}>
+												<TraceIcon>{run.running ? <Pulse /> : <CheckIcon />}</TraceIcon>
+												{time ? <TraceDescription className="text-xs">{time}</TraceDescription> : null}
+												<TraceTitle>{run.running ? "checking…" : "no reply"}</TraceTitle>
+											</TraceLine>
+										);
+									}
+									if (parts.length === 1 && parts[0].p === "tool") {
+										const part = parts[0];
+										return (
+											<TraceLine key={run.event.id} status={traceStatus(part.status)}>
+												<TraceIcon><StatusIcon status={part.status} /></TraceIcon>
+												{time ? <TraceDescription className="text-xs">{time}</TraceDescription> : null}
+												<TraceTitle className={cn("font-mono", STEPPED)} title={part.subject ? `${part.tool} ${part.subject}` : part.tool}>
+													<span data-tool>{part.tool}</span>
+													{part.subject ? ` ${part.subject}` : null}
+												</TraceTitle>
+												{part.ms !== undefined ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{took(part.ms)}</TraceDescription> : null}
+											</TraceLine>
+										);
+									}
+									return (
+										<div key={run.event.id} className="flex min-w-0 flex-col gap-1">
+											{time ? <span className="font-mono text-xs text-muted-foreground/70 tabular-nums">{time}</span> : null}
+											{run.work ? <Work item={run.work} tab={tab} single /> : null}
+										</div>
+									);
+								})}
+							</Trace>
+						</>
+					) : (
+						<Trace>
+							{activeParts.slice(-6).map((part, idx) => (
+								<PartLine key={idx} part={part} live where={where} />
+							))}
+						</Trace>
+					)}
+				</TraceCollapsibleContent>
+			</TraceCollapsible>
+		</Trace>
+	);
+}
+
 /** A picture in the conversation, clickable to enlarge in a dialog. */
 function Picture({ url, name }: { url: string; name: string }) {
 	return (
-		<div className={cn(MEDIA.box.image, "min-w-0 max-w-full")}>
+		<div className={MEDIA.box.image}>
 			<ImageLightbox src={url} alt={name} draggable={false} />
-			{name ? <div className={cn(MEDIA.cap, "max-w-full truncate")}>{name}</div> : null}
+			{name ? <div className={MEDIA.cap}>{name}</div> : null}
 		</div>
 	);
 }
@@ -318,7 +499,6 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 		<ConversationChip
 			reference={reference}
 			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
-			group={liveConv?.group ?? reference.group}
 			last={liveConv?.last ?? reference.last}
 			preview={store.conversationPreview(reference.agent, reference.session)}
 			attention={store.previewAttention(reference.agent, reference.session)}
@@ -329,8 +509,149 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 	);
 }
 
+/** Shared attachments/quotes/text renderer reused by `OwnerTurn` and `StickyUserOverlay`. */
+function OwnerTurnDetails({
+	text,
+	files,
+	images,
+	references,
+	onOpenReference,
+	designChips,
+	onOpenDesignChip,
+	quotes,
+	onQuote,
+	where,
+	compact,
+}: {
+	text?: string;
+	files?: string[];
+	images?: OwnerImage[];
+	references?: SentReference[];
+	onOpenReference?: (ref: SentReference) => void;
+	designChips?: SentDesignChip[];
+	onOpenDesignChip?: (chip: SentDesignChip) => void;
+	quotes?: SentQuote[];
+	onQuote?: (quote: SentQuote) => void;
+	where?: Where;
+	compact?: boolean;
+}) {
+	const body = text ?? "";
+	const imageSize = compact ? "xs" : undefined;
+	const hasRefsOrDesigns = Boolean(references?.length || designChips?.length);
+	let pinIdx = 0;
+	const quotesNode = quotes?.length ? (
+		quotes.some((q) => q.reply?.trim()) ? (
+			<div className={cn("flex flex-col gap-3", body.trim() && "mb-3")}>
+				{quotes.map((q, i) => (
+					<div key={i} data-slot="quote-with-reply" className="flex min-w-0 flex-col items-start gap-1">
+						<QuoteChip text={q.text} className="bg-background whitespace-normal" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
+						{q.reply?.trim() ? (
+							<div data-slot="quote-reply-text" className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2">
+								<ReplyIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
+								<span className="min-w-0 break-words">
+									<LinkedText text={q.reply.trim()} where={where} />
+								</span>
+							</div>
+						) : null}
+					</div>
+				))}
+			</div>
+		) : (
+			<div className={cn("flex flex-wrap gap-1.5 whitespace-normal", body.trim() && "mb-2")}>
+				{quotes.map((q, i) => (
+					<QuoteChip key={i} text={q.text} className="bg-background" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
+				))}
+			</div>
+		)
+	) : null;
+
+	const imageItems = (images ?? []).filter((img) => {
+		const k = mediaKind(img.url.split(/[?#]/)[0]) ?? mediaKind(img.name);
+		return k !== "video" && k !== "audio";
+	});
+	const inlineMedia = (images ?? []).filter((img) => {
+		const k = mediaKind(img.url.split(/[?#]/)[0]) ?? mediaKind(img.name);
+		return k === "video" || k === "audio";
+	});
+
+	return (
+		<>
+			{imageItems.length === 1 && !compact ? (
+				<ImageAttachment src={imageItems[0].url} alt={imageItems[0].name} />
+			) : imageItems.length ? (
+				<AttachmentGroup className="max-w-full">
+					{imageItems.map((img, i) => (
+						<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} size={imageSize} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{inlineMedia.length > 0 && !compact ? (
+				<div className="flex flex-wrap justify-end gap-2">
+					{inlineMedia.map((m, i) => (
+						<SharedMedia key={`${m.url}:${i}`} src={m.url} alt={m.name} />
+					))}
+				</div>
+			) : inlineMedia.length > 0 ? (
+				<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached media">
+					{inlineMedia.map((m, i) => (
+						<FileAttachment key={`${m.url}:${i}`} name={m.name} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{files?.length === 1 && !compact ? (
+				<FileAttachment name={files[0]} />
+			) : files?.length ? (
+				<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached files">
+					{files.map((f) => (
+						<FileAttachment key={f} name={f} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{hasRefsOrDesigns ? (
+				<AttachmentGroup
+					className={cn("max-w-full snap-none focus-within:mask-none", !compact && "justify-end-safe")}
+					role="group"
+					aria-label="Referenced conversations and designs"
+					onFocus={(event) => event.target.closest("[data-slot=conversation-chip],[data-slot=design-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
+				>
+					{references?.map((ref) => (
+						<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
+					))}
+					{designChips?.map((chip, i) => {
+						const index = chip.kind === "pin" ? pinIdx++ : undefined;
+						return (
+							<DesignChip
+								key={`${chip.kind}:${chip.scope ?? ""}:${chip.workspace ?? ""}:${chip.file}:${chip.pinId ?? i}`}
+								agent={where?.agent ?? ""}
+								session={where?.session}
+								{...sentDesignChipProps(chip, { index })}
+								onOpen={onOpenDesignChip ? () => onOpenDesignChip(chip) : undefined}
+							/>
+						);
+					})}
+				</AttachmentGroup>
+			) : null}
+			{body.trim() || quotesNode ? (
+				compact ? (
+					<div className="min-w-0 wrap-break-word whitespace-pre-wrap select-text [&_a]:wrap-anywhere">
+						{quotesNode}
+						{body.trim() ? <LinkedText text={body} where={where} /> : null}
+					</div>
+				) : (
+					<Bubble align="end" variant="muted">
+						<BubbleContent className="whitespace-pre-wrap select-text">
+							{quotesNode}
+							<LinkedText text={body} where={where} />
+						</BubbleContent>
+					</Bubble>
+				)
+			) : null}
+		</>
+	);
+}
+
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, from, files, images, references, onOpenReference, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -339,70 +660,14 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 				</MessageContent>
 			</Message>
 		);
-	const body = text ?? "";
 	return (
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
-				{images?.length === 1 ? (
-					<ImageAttachment src={images[0].url} alt={images[0].name} />
-				) : images?.length ? (
-					<AttachmentGroup className="max-w-full">
-						{images.map((img, i) => (
-							<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} />
-						))}
-					</AttachmentGroup>
-				) : null}
-				{files?.length === 1 ? (
-					<FileAttachment name={files[0]} />
-				) : files?.length ? (
-					<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached files">
-						{files.map((f) => (
-							<FileAttachment key={f} name={f} />
-						))}
-					</AttachmentGroup>
-				) : null}
-				{references?.length ? (
-					<AttachmentGroup className="max-w-full justify-end" role="group" aria-label="Referenced conversations">
-						{references.map((ref) => (
-							<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
-						))}
-					</AttachmentGroup>
-				) : null}
-				{/* Files or references sent without a word: no empty bubble under them. */}
-				{body.trim() || quotes?.length ? (
-					<Bubble align="end" variant="muted">
-						<BubbleContent className="whitespace-pre-wrap select-text">
-							{quotes?.length && quotes.some((q) => q.reply?.trim()) ? (
-								<div className={cn("flex flex-col gap-3", body.trim() && "mb-3")}>
-									{quotes.map((q, i) => (
-										<div key={i} data-slot="quote-with-reply" className="flex min-w-0 flex-col items-start gap-1">
-											<QuoteChip text={q.text} className="bg-background whitespace-normal" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
-											{q.reply?.trim() ? (
-												<div data-slot="quote-reply-text" className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2">
-													<ReplyIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
-													<span className="min-w-0 break-words">
-														<LinkedText text={q.reply.trim()} where={where} />
-													</span>
-												</div>
-											) : null}
-										</div>
-									))}
-								</div>
-							) : quotes?.length ? (
-								<div className={cn("flex flex-wrap gap-1.5 whitespace-normal", body.trim() && "mb-2")}>
-									{quotes.map((q, i) => (
-										<QuoteChip key={i} text={q.text} className="bg-background" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
-									))}
-								</div>
-							) : null}
-							<LinkedText text={body} where={where} />
-						</BubbleContent>
-					</Bubble>
-				) : null}
+				<OwnerTurnDetails text={text} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
 				{actions ? (
-					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 						{actions}
 					</MessageFooter>
 				) : null}
@@ -411,8 +676,18 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 	);
 }
 
+// If a hint flips up, clear the message, not just the action at its foot.
+function messageTipOffset(action: RefObject<HTMLElement | null>) {
+	return ({ side }: { side: string }) => {
+		const el = action.current;
+		const message = el?.closest('[data-slot="message"]');
+		return side === "top" && el && message ? el.getBoundingClientRect().top - message.getBoundingClientRect().top + 4 : 4;
+	};
+}
+
 /** Copy a message to the clipboard, holding "Copied" for two seconds as stock's copy button does. */
 function CopyMessageButton({ text }: { text: string }) {
+	const button = useRef<HTMLButtonElement>(null);
 	const [copied, setCopied] = useState(false);
 	useEffect(() => {
 		if (!copied) return;
@@ -421,10 +696,25 @@ function CopyMessageButton({ text }: { text: string }) {
 	}, [copied]);
 	return (
 		<HoverTooltip>
-			<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="copy" data-state={copied ? "copied" : undefined} aria-label={copied ? "Copied" : "Copy the message"} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => store.flash("Could not copy the message.", "warn"))} />}>
+			<TooltipTrigger render={<Button ref={button} variant="ghost" size="icon-xs" data-action="copy" data-state={copied ? "copied" : undefined} aria-label={copied ? "Copied" : "Copy the message"} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => store.flash("Could not copy the message.", "warn"))} />}>
 				{copied ? <CheckIcon /> : <CopyIcon />}
 			</TooltipTrigger>
-			<TooltipContent>{copied ? "Copied" : "Copy"}</TooltipContent>
+			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>{copied ? "Copied" : "Copy"}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/** Share a message through the device's native share sheet (hidden where no OS share sheet exists). */
+function ShareMessageButton({ text }: { text: string }) {
+	const button = useRef<HTMLButtonElement>(null);
+	if (!canShareText()) return null;
+	const ShareGlyph = shareIcon();
+	return (
+		<HoverTooltip>
+			<TooltipTrigger render={<Button ref={button} variant="ghost" size="icon-xs" data-action="share" aria-label="Share the message" onClick={() => void shareText(text, { anchor: anchorOf(button.current) })} />}>
+				<ShareGlyph />
+			</TooltipTrigger>
+			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>Share</TooltipContent>
 		</HoverTooltip>
 	);
 }
@@ -444,26 +734,65 @@ function addQuote(tab: Tab, raw: string, source: QuoteSource | undefined, reply:
 	store.ask_(reply ? "focus-reply" : "focus-input");
 }
 
+/** One-shot Read Aloud trigger inside a message bubble's action row. */
+function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId: string; text: string; task?: number }) {
+	const button = useRef<HTMLButtonElement>(null);
+	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	if (!supportsSpeech(store.platform)) return null;
+	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
+	const readingGlobally = !speaking && isBubbleReadGlobally(snap, tab, { task, text });
+	const label = speaking ? "Stop reading" : readingGlobally ? "Already reading aloud" : "Read aloud";
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						ref={button}
+						variant={speaking ? "secondary" : "ghost"}
+						size="icon-xs"
+						className={cn(speaking && "group/audio")}
+						data-action="speak"
+						data-audio={speaking ? "playing" : undefined}
+						aria-pressed={speaking}
+						aria-disabled={readingGlobally || undefined}
+						aria-label={label}
+						onClick={() => {
+							if (!readingGlobally) readAloud.toggleBubble(tab, bubbleId, text);
+						}}
+					/>
+				}
+			>
+				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} /> : <Volume2Icon />}
+			</TooltipTrigger>
+			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>
+				{label}
+			</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
 /**
  * Under a message of the owner's that the daemon can take back: when it was sent, going back to before it (it and
  * everything after it are taken back, and it returns to the message box), and copying it. `last`: the owner's last
  * message, which the shortcut takes back.
  */
-export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: number; text?: string; last?: boolean; onRewind: () => void; onBranch?: () => void }) {
+export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch }: { at?: number; text?: string; last?: boolean; tab?: Tab; bubbleId?: string; onRewind?: () => void; onBranch?: () => void }) {
 	// How long ago, said again each minute: "just now" must not stay so (shares one timer across all messages).
 	useTick(60_000, Boolean(at));
 	// As stock's Message footer: a value in font-normal beside ghost icon buttons, the footer's gap-2 between them.
 	return (
 		<>
 			{at ? <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} className="font-normal">{ago(at)}</time> : null}
-			{/* The three buttons together, tighter than the time is to them: no gap of their own. */}
+			{/* The buttons together, tighter than the time is to them: no gap of their own. */}
 			<div className="flex">
-				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="rewind" aria-label="Go back to before this message" onClick={onRewind} />}>
-						<Undo2Icon />
-					</TooltipTrigger>
-					<UndoTip last={last} />
-				</HoverTooltip>
+				{onRewind ? (
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="rewind" aria-label="Go back to before this message" onClick={onRewind} />}>
+							<Undo2Icon />
+						</TooltipTrigger>
+						<UndoTip last={last} />
+					</HoverTooltip>
+				) : null}
 				{onBranch ? (
 					<HoverTooltip>
 						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="branch" aria-label="Branch from here" onClick={onBranch} />}>
@@ -473,30 +802,35 @@ export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: numb
 					</HoverTooltip>
 				) : null}
 				{text?.trim() ? <CopyMessageButton text={text} /> : null}
+				{text?.trim() ? <ShareMessageButton text={text} /> : null}
+				{tab && bubbleId && text?.trim() ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text} /> : null}
 			</div>
 		</>
 	);
 }
 
 /**
- * Under a settled answer of the agent's: copying it, quoting it into the composer, quoting it with a dedicated
+ * Under a settled answer of the agent's: copying it, sharing it, reading it aloud, quoting it into the composer, quoting it with a dedicated
  * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
  */
-export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; text?: string; onQuote?: () => void; onReply?: () => void }) {
+export function AnswerActions({ at, text, tab, bubbleId, task, onQuote, onReply }: { at?: number; text?: string; tab?: Tab; bubbleId?: string; task?: number; onQuote?: () => void; onReply?: () => void }) {
 	useTick(60_000, Boolean(at));
+	const actions = useRef<HTMLDivElement>(null);
 	const hasText = Boolean(text?.trim());
 	if (!hasText && !at) return null;
 	return (
 		<>
 			{hasText ? (
-				<div className="flex">
+				<div ref={actions} className="flex">
 					<CopyMessageButton text={text!} />
+					<ShareMessageButton text={text!} />
+					{tab && bubbleId ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text!} task={task} /> : null}
 					{onQuote ? (
 						<HoverTooltip>
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
 								<QuoteIcon />
 							</TooltipTrigger>
-							<TooltipContent>Quote</TooltipContent>
+							<TooltipContent side="bottom" sideOffset={messageTipOffset(actions)}>Quote</TooltipContent>
 						</HoverTooltip>
 					) : null}
 					{onReply ? (
@@ -504,7 +838,7 @@ export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; tex
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}>
 								<ReplyIcon />
 							</TooltipTrigger>
-							<TooltipContent>Quote this message and reply to it</TooltipContent>
+							<TooltipContent side="bottom" sideOffset={messageTipOffset(actions)}>Quote this message and reply to it</TooltipContent>
 						</HoverTooltip>
 					) : null}
 				</div>
@@ -570,29 +904,37 @@ function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable:
 	);
 }
 
-/** One step of a piece of work, as its record has it: what it was given, a thought, a tool call, or what it wrote. Also drawn under the view. */
-export function Entry({ entry, agent }: { entry: TranscriptEntry; agent: string }) {
-	if (entry.kind === "user") return <OwnerTurn text={entry.text ?? ""} from="task" where={{ agent }} />;
-	if (entry.kind === "text")
-		return (
-			<Message>
-				<MessageContent>
-					<Markdown text={entry.text ?? ""} where={{ agent }} />
-				</MessageContent>
-			</Message>
-		);
-	if (entry.kind === "thinking")
-		return (
-			<Trace>
-				<Thought text={entry.text ?? ""} title="Thought" />
-			</Trace>
-		);
-	const ok = entry.ok === undefined ? "run" : entry.ok ? "ok" : "fail";
-	const result = entry.result ? short(entry.result, 4000) : undefined;
+/** A task's recorded steps, grouped into the same `Work` rails a conversation uses. Drawn in the View inspector. */
+export function TranscriptEntries({ entries, taskId, agent, live, startedAt, finishedAt, ms }: { entries: readonly TranscriptEntry[]; taskId: number; agent: string; live: boolean; startedAt: number; finishedAt?: number; ms?: number }) {
+	const saved = useRef<{ taskId: number; state: Map<number, WorkItem> }>({ taskId, state: new Map() });
+	if (saved.current.taskId !== taskId) saved.current = { taskId, state: new Map() };
+	const items = useMemo(() => {
+		const built = transcriptItems(entries, { taskId, agent, live, startedAt, finishedAt, ms });
+		let workIdx = 0;
+		return built.map((item, i) => {
+			if (item.t !== "work") return { ...item, id: i, v: 0 };
+			const idx = workIdx++;
+			const prev = saved.current.state.get(idx);
+			const next: WorkItem = { ...item, id: i, v: 0, open: prev?.open, openGroups: prev?.openGroups };
+			saved.current.state.set(idx, next);
+			return next;
+		});
+	}, [entries, taskId, agent, live, startedAt, finishedAt, ms]);
+	const where: Where = { agent };
 	return (
-		<Trace>
-			<Call tool={entry.tool ?? ""} subject={entry.subject ? oneLine(entry.subject) : ""} status={ok} ms={entry.ms} output={ok === "fail" ? undefined : result} error={ok === "fail" ? result : undefined} images={entry.images} />
-		</Trace>
+		<>
+			{items.map((item) => {
+				if (item.t === "user") return <OwnerTurn key={item.id} text={item.text} from={item.from} where={where} />;
+				if (item.t === "work") return <Work key={item.id} item={item} where={where} />;
+				return (
+					<Message key={item.id}>
+						<MessageContent>
+							<Markdown text={item.text} where={where} />
+						</MessageContent>
+					</Message>
+				);
+			})}
+		</>
 	);
 }
 
@@ -613,12 +955,12 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 		const what = [head, question ? "" : req.tool, oneLine(headline)].filter(Boolean).join(" · ");
 		return (
 			<Trace data-item="approval" data-state={state}>
-				<TraceLine>
+				<TraceLine className="grid grid-cols-[1rem_minmax(0,1fr)] gap-y-0.5">
 					<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
-					<TraceTitle className="select-text" title={headline}>
+					<TraceTitle className={cn(TRACE_SUBJECT, "select-text")} title={headline}>
 						{what}
 					</TraceTitle>
-					{about ? <TraceDescription className="select-text">{about}</TraceDescription> : null}
+					{about ? <TraceDescription className={cn(TRACE_DETAIL, "select-text")}>{about}</TraceDescription> : null}
 				</TraceLine>
 			</Trace>
 		);
@@ -628,11 +970,11 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	const what = [typed ? "Waiting for secret" : "Waiting for approval", req.tool, oneLine(headline)].filter(Boolean).join(" · ");
 	return (
 		<Trace data-item="approval" data-state={state}>
-			<TraceLine>
+			<TraceLine className={TRACE_GRID}>
 				<TraceIcon className="text-warn">
 					<TriangleAlertIcon />
 				</TraceIcon>
-				<TraceTitle className="select-text" title={headline}>
+				<TraceTitle className={cn(TRACE_SUBJECT, "select-text")} title={headline}>
 					{what}
 				</TraceTitle>
 				<Button variant="ghost" size="xs" data-action="review" onClick={() => store.ask(req.id)}>
@@ -719,6 +1061,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 	const parsed = answer ? parseQuestionAnswer(all, answer.text, numbers) : undefined;
 	const task = tab.kind === "chat" ? answer?.task : undefined;
 	const editTip = task !== undefined ? <UndoTip last={last} answer /> : undefined;
+	const resolveMedia = (file: string) => media.workspace(item.agent, file, tab.session);
 	const card = (
 		<AnsweredQuestions
 			data-item="questions"
@@ -731,6 +1074,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 			picked={parsed?.picked}
 			typed={parsed?.typed}
 			exact={parsed?.exact}
+			resolveMedia={resolveMedia}
 			onEdit={task !== undefined ? (questionIndex) => void store.undo(tab, false, task, questionIndex) : undefined}
 			editTip={editTip}
 		/>
@@ -748,13 +1092,15 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 		>
 			{card}
 			{showFooter ? (
-				<MessageFooter data-part="actions" className="justify-end gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+				<MessageFooter data-part="actions" className="justify-end gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 					{answer.from ? <span className="font-normal">via {answer.from}</span> : null}
 					{task !== undefined ? (
 						<OwnerActions
 							at={answer.at}
 							text={answer.text}
 							last={last}
+							tab={tab}
+							bubbleId={`u:${tab.id}:${answer.id}`}
 							onRewind={() => void store.undo(tab, false, task)}
 							onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))}
 						/>
@@ -768,7 +1114,6 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 /** Subscribes to `tab` and `store` only while this turn's questions are actually open (avoids subscriptions on historical turns). */
 function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>; tab: Tab }) {
 	useModel(tab);
-	// The card turned on or off in Settings (`questionCards`) changes how they show.
 	useModel(store);
 	const all = item.asked.filter(Boolean);
 	// The turn's open questions; those it asked before a message the owner steered into it are answered by it.
@@ -777,12 +1122,13 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 	const answered = all.filter((q) => !asking.includes(q));
 	const state = !asking.length ? "closed" : store.shownQuestions(tab)?.task === item.task ? "open" : "folded";
 	const quote = { "data-quote-task": item.task, "data-quote-part": "questions" };
+	const resolveMedia = (file: string) => media.workspace(item.agent, file, tab.session);
 	const lines = (questions: AskedQuestion[], state: string) => <AskedLines data-item="questions" data-state={state} {...quote} questions={questions} numbers={questionNumbers(item.asked, questions)} />;
-	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${item.agent} asks`} />;
+	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${item.agent} asks`} resolveMedia={resolveMedia} />;
 	return (
 		<>
-			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} />}
-			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
+			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} resolveMedia={resolveMedia} />}
+			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} resolveMedia={resolveMedia} /> : lines(asking, state)}
 		</>
 	);
 }
@@ -801,15 +1147,15 @@ function Steps({ items, live }: { items: Array<{ text: string; status: string }>
 							<ListChecksIcon />
 						</TraceIcon>
 						<TraceTitle className={STEPPED}>Steps</TraceTitle>
-						<TraceDescription>{done} of {items.length} done</TraceDescription>
+						<TraceDescription className="text-muted-foreground">{done} of {items.length} done</TraceDescription>
 					</TraceLine>
 				</TraceCollapsibleTrigger>
 				<TraceCollapsibleContent>
 					<Trace>
 						{items.map((t, i) => (
-							<TraceLine key={i} status={doing(t) ? "running" : t.status === "done" ? undefined : "pending"}>
+							<TraceLine key={i} className={cn("data-[status=pending]:opacity-100", t.status === "in_progress" && "font-medium text-foreground")} status={doing(t) ? "running" : t.status === "done" ? undefined : "pending"}>
 								<TraceIcon>{t.status === "done" ? <CircleCheckIcon /> : t.status === "in_progress" ? <CircleDotIcon /> : <CircleIcon />}</TraceIcon>
-								<TraceTitle className={cn("select-text", STEPPED)} title={t.text}>{t.text}</TraceTitle>
+								<TraceTitle className={cn("select-text", TRACE_SUBJECT, STEPPED)} title={t.text}>{t.text}</TraceTitle>
 							</TraceLine>
 						))}
 					</Trace>
@@ -866,6 +1212,58 @@ function UndoNote({ item }: { item: Extract<Item, { t: "note" }> }) {
 }
 
 /**
+ * An ephemeral side question (`/btw`): framed as a compact Card so it reads clearly as an aside
+ * outside the conversation history, with live streaming, cancel, copy, and dismiss controls.
+ */
+function BtwCard({ item, tab }: { item: Extract<Item, { t: "btw" }>; tab: Tab }) {
+	const where: Where = {
+		agent: tab.agent,
+		session: tab.kind === "chat" ? tab.session : undefined,
+		localFiles: tab.kind === "chat" ? true : undefined,
+	};
+	return (
+		<Card size="sm" data-item="btw" data-state={item.live ? "live" : item.error ? "error" : "done"}>
+			<CardHeader>
+				<CardTitle className="flex min-w-0 items-baseline gap-2 select-text">
+					<Badge variant="outline" className="shrink-0"><code>btw</code></Badge>
+					<span className="min-w-0 wrap-anywhere">{item.question}</span>
+				</CardTitle>
+				<CardDescription>Aside · not saved to the conversation</CardDescription>
+				<CardAction className="flex items-center gap-0.5">
+					{item.live ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="cancel-btw" aria-label="Cancel side question" onClick={() => void store.cancelBtw(tab, item)} />}>
+								<SquareIcon />
+							</TooltipTrigger>
+							<TooltipContent side="bottom">Cancel</TooltipContent>
+						</HoverTooltip>
+					) : item.text ? (
+						<CopyMessageButton text={item.text} />
+					) : null}
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-btw" aria-label="Dismiss side question" onClick={() => store.dismissBtw(tab, item)} />}>
+							<XIcon />
+						</TooltipTrigger>
+						<TooltipContent side="bottom">Dismiss</TooltipContent>
+					</HoverTooltip>
+				</CardAction>
+			</CardHeader>
+			<CardContent className="select-text">
+				{item.error ? (
+					<p className="text-destructive">{item.error}</p>
+				) : item.text ? (
+					<Markdown text={item.text} live={item.live} where={where} />
+				) : item.live ? (
+					<span className="shimmer text-muted-foreground">Thinking…</span>
+				) : (
+					<p className="text-muted-foreground">No answer.</p>
+				)}
+			</CardContent>
+		</Card>
+	);
+}
+
+/**
  * A compaction boundary in the conversation: shows progress while shortening, and once done
  * expands inline to reveal the Markdown summary that replaced earlier turns.
  */
@@ -888,8 +1286,8 @@ function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; t
 					<TraceIcon>
 						<FoldVerticalIcon />
 					</TraceIcon>
-					<TraceTitle className={STEPPED}>{item.status === "running" ? "Shortening the conversation…" : item.text}</TraceTitle>
-					{tokens ? <TraceDescription>{tokens}</TraceDescription> : null}
+					<TraceTitle className={cn(TRACE_SUBJECT, STEPPED)}>{item.status === "running" ? "Shortening the conversation…" : item.text}</TraceTitle>
+					{tokens ? <TraceDescription className="max-w-1/2 wrap-anywhere text-muted-foreground">{tokens}</TraceDescription> : null}
 				</TraceLine>
 			</Trace>
 		);
@@ -902,14 +1300,14 @@ function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; t
 						<TraceIcon>
 							<FoldVerticalIcon />
 						</TraceIcon>
-						<TraceTitle className={STEPPED}>Conversation summarised</TraceTitle>
-						{tokens ? <TraceDescription>{tokens}</TraceDescription> : null}
+						<TraceTitle className={cn(TRACE_SUBJECT, STEPPED)}>Conversation summarised</TraceTitle>
+						{tokens ? <TraceDescription className="max-w-1/2 wrap-anywhere text-muted-foreground">{tokens}</TraceDescription> : null}
 					</TraceLine>
 				</TraceCollapsibleTrigger>
 				<TraceCollapsibleContent>
 					{item.summary ? (
 						<div data-part="compact-summary" className="select-text">
-							<Markdown text={formatCompactionSummary(item.summary)} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} />
+							<Markdown text={formatCompactionSummary(item.summary)} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined, localFiles: tab.kind === "chat" ? true : undefined }} />
 						</div>
 					) : loading ? (
 						<div className="flex flex-col gap-2 py-1">
@@ -931,32 +1329,266 @@ async function branchMenu(tab: Tab, task: number): Promise<void> {
 	if (picked === "branch" || picked === "worktree") await store.branch(tab.agent, tab.session, task, picked === "worktree");
 }
 
+/** Full sidebar-sized squircle avatar for human guests (matching Pine's AgentAvatar corner radius). */
+function RoomHumanAvatar({ name }: { name: string }) {
+	return (
+		<span
+			className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
+			aria-hidden="true"
+		>
+			{name.slice(0, 1).toUpperCase()}
+		</span>
+	);
+}
+
 /** One item of a conversation, drawn as what it is. */
-export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
-	const body = rowContent(item, tab, last, openQuestions, answer, absorbed);
+export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
+	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips);
 	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
 });
 
-function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean): ReactNode {
+function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }, silentGroup?: SilentEventGroup, hideDesignFrameChips?: boolean): ReactNode {
 	switch (item.t) {
 		case "user": {
+			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			const userActions =
+				task !== undefined || (tab.kind === "peer-chat" && item.text.trim()) ? (
+					<OwnerActions
+						at={item.at}
+						text={item.text}
+						last={task !== undefined ? last : undefined}
+						tab={tab}
+						bubbleId={`u:${tab.id}:${item.id}`}
+						onRewind={task !== undefined ? () => void store.undo(tab, false, task) : undefined}
+						onBranch={task !== undefined ? () => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task)) : undefined}
+					/>
+				) : undefined;
+			const receiptNode =
+				seenReceipt && !steer && queuedTask === undefined ? (
+					<span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+						{seenReceipt.seenBy.length > 0 ? (
+							<>
+								<CheckCheckIcon className="size-3.5 text-info" aria-hidden="true" />
+								<span>Seen by {seenReceipt.seenBy.join(", ")}</span>
+							</>
+						) : (
+							<>
+								<CheckIcon className="size-3" aria-hidden="true" />
+								<span>Sent</span>
+							</>
+						)}
+					</span>
+				) : undefined;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
+		}
+		case "guest": {
+			const chat = tab.kind === "chat";
+			const hasText = Boolean(item.text.trim());
+			const guestImages = item.images ?? [];
+			const share = chat ? store.shareOf(tab.agent, tab.session) : undefined;
+			const matchingGrant = share?.grants.find((g) => g.device === item.name);
+			const guestProfile: ParticipantProfile = {
+				id: `guest:${matchingGrant?.id ?? item.name}`,
+				name: item.name,
+				avatar: { id: item.name, neutral: true },
+				online: matchingGrant?.online,
+				roleLabel: matchingGrant
+					? `Guest · ${matchingGrant.role === "chat" ? "Can chat" : "View only"}`
+					: "Guest",
+			};
+			return (
+				<Message align="start" data-item="guest" data-task={item.task}>
+					<MessageContent>
+						<MessageHeader className="flex items-center gap-2">
+							<ParticipantHovercard profile={guestProfile} side="right" align="start">
+								<RoomHumanAvatar name={item.name} />
+							</ParticipantHovercard>
+							<span className="font-medium text-foreground">{item.name}</span>
+							<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
+							{item.at ? <span className="text-xs text-muted-foreground">{ago(item.at)}</span> : null}
+						</MessageHeader>
+						{hasText ? (
+							<Bubble align="start" variant="outline">
+								<BubbleContent className="whitespace-pre-wrap select-text">
+									<LinkedText text={item.text} />
+								</BubbleContent>
+							</Bubble>
+						) : null}
+						{guestImages.length > 0 ? (
+							<div className="flex flex-wrap gap-2 pt-1">
+								{guestImages.map((img) => (
+									<SharedMedia key={img.url} src={img.url} alt={img.name} ariaLabel="Enlarge image" />
+								))}
+							</div>
+						) : null}
+						{hasText ? (
+							<MessageFooter className="gap-1.5 px-0">
+								{chat ? (
+									<Button
+										variant="ghost"
+										size="xs"
+										data-action="ask-agent-about-guest"
+										className="text-muted-foreground hover:text-foreground"
+										onClick={() => store.askAgentAboutGuest(tab, item.name, item.text)}
+									>
+										<ReplyIcon data-icon="inline-start" />
+										Ask {tab.agent}
+									</Button>
+								) : null}
+								<CopyMessageButton text={item.text} />
+							</MessageFooter>
+						) : null}
+					</MessageContent>
+				</Message>
+			);
+		}
+		case "join": {
+			const notice = formatJoinNotice(item.participant);
+			return <EventRow label={notice.label} body={notice.body} meta={notice.meta} pine at={item.at} />;
 		}
 		case "answer": {
-			const chat = tab.kind === "chat";
+			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
+			const touches = hideDesignFrameChips
+				? item.designTouches?.filter((t) => !isDesignFrameTouch(t))
+				: item.designTouches;
+			const responder = item.responder;
+			const isRemoteBot = responder?.kind === "remote-agent";
+			const isOtherLocalBot = responder?.kind === "local-agent";
+			const where: Where = {
+				agent: isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent,
+				session: isOtherLocalBot ? undefined : tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+				localFiles: tab.kind === "chat" && !isRemoteBot && !isOtherLocalBot ? true : undefined,
+			};
+			const ownAgentInfo = store.agent(isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent);
+			const showBotHeader = Boolean(responder || isRoom);
+			const botAvatar = responder
+				? {
+						id: responder.name,
+						color: responder.color ?? ownAgentInfo?.color,
+						initials: responder.initials ?? ownAgentInfo?.initials,
+						main: !isRemoteBot && Boolean(ownAgentInfo?.main),
+					}
+				: ownAgentInfo ?? { id: item.agent };
+			const botName = responder?.name ?? item.agent;
+			const botProfile: ParticipantProfile = {
+				id: `agent:${isRemoteBot ? (responder?.grantId ?? "guest") : "host"}:${botName}`,
+				name: botName,
+				handle: botName,
+				avatar: botAvatar,
+				online: true,
+				roleLabel: isRemoteBot
+					? `${responder?.hostName || "Guest"}'s agent`
+					: isOtherLocalBot
+						? "Your agent · in room"
+						: "Host agent",
+				hostLabel: isRemoteBot ? responder?.hostName : undefined,
+				description: !isRemoteBot ? ownAgentInfo?.description : undefined,
+				meta: isRemoteBot && responder?.sandboxed ? ["Sandboxed"] : undefined,
+			};
+			const answerImages = item.images ?? [];
+			const bodyNode = (
+				<>
+					{answerImages.length > 0 ? (
+						<div className="mb-2 flex flex-wrap gap-2">
+							{answerImages.map((img) => (
+								<div className={MEDIA.box.image} key={img.url}>
+									<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
+								</div>
+							))}
+						</div>
+					) : null}
+					{item.text ? <Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} /> : null}
+				</>
+			);
 			return (
-				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
+				<Message data-item="answer" data-responder={responder?.kind ?? (isRoom ? "host-agent" : undefined)} data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
-						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						{showBotHeader ? (
+							<MessageHeader className="mb-1 flex items-center gap-2">
+								<ParticipantHovercard profile={botProfile} side="right" align="start">
+									<AgentAvatar
+										agent={botAvatar}
+										size="sm"
+										className={isRemoteBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
+									/>
+								</ParticipantHovercard>
+								<span className="font-medium text-foreground">{botName}</span>
+								{isRemoteBot ? (
+									<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">
+										<ShieldCheckIcon className="size-3 text-info" />
+										<span>
+											{responder.hostName ? `${responder.hostName}'s agent` : "Remote agent"}
+											{responder.sandboxed ? " · sandboxed" : ""}
+										</span>
+									</Badge>
+								) : (
+									<>
+										{isRoom ? (
+											<Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
+												Your agent
+											</Badge>
+										) : null}
+										{responder?.sandboxed ? (
+											<Badge variant="outline" className="h-5 gap-1 px-1.5 text-[10px] font-normal text-muted-foreground">
+												<ShieldCheckIcon className="size-2.5 text-info" />
+												sandboxed
+											</Badge>
+										) : null}
+									</>
+								)}
+							</MessageHeader>
+						) : null}
+						{isRemoteBot ? (
+							<div className="border-l-2 border-info/55 pl-3.5">{bodyNode}</div>
+						) : (
+							bodyNode
+						)}
+						{touches?.length ? (
+							<AttachmentGroup
+								className="mt-2 flex-wrap overflow-x-visible mask-none"
+								aria-label="Design mockups touched in this reply"
+							>
+								{touches.map((touch: DesignTouch, i: number) => {
+									const exportSrc =
+										touch.kind === "exported" && touch.frameKind === "image" && touch.workspace && touch.file
+											? media.designAsset(item.agent, touch.workspace, touch.file, touch.at, { session: where.session, scope: touch.scope })
+											: undefined;
+									return (
+										<DesignChip
+											key={`${touch.scope ?? ""}:${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
+											agent={item.agent}
+											session={where.session}
+											{...designTouchChipProps(touch, { processing: item.live })}
+											onOpen={chat && touch.kind !== "exported"
+												? () => store.focusDesignTarget(tab, {
+													workspace: touch.workspace,
+													scope: touch.scope,
+													file: touch.file,
+													kind: touch.kind,
+													nodeId: touch.nodeId,
+													selector: touch.selector,
+													lines: touch.lines,
+												})
+												: undefined}
+											lightbox={exportSrc ? { ...lightboxActions(exportSrc, where), onContextMenu: onMediaContextMenu("image", exportSrc) } : undefined}
+											onExportNotice={(msg, tone) => store.flash(msg, tone, tone === "good" ? 2200 : 4000)}
+										/>
+									);
+								})}
+							</AttachmentGroup>
+						) : null}
 						{hasActions ? (
-							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 								<AnswerActions
 									at={item.at}
 									text={item.text}
+									tab={tab}
+									bubbleId={`a:${tab.id}:${item.id}`}
+									task={item.task}
 									onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
 									onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
 								/>
@@ -967,7 +1599,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			);
 		}
 		case "work":
-			return <Work item={item} />;
+			return <Work item={item} tab={tab} />;
 		case "compact":
 			return <CompactionRow item={item} tab={tab} />;
 		case "note": {
@@ -1000,13 +1632,17 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					model={store.modelOf(tab)}
 					problem={problem}
 					retry
-					actionLabel={canUseDefault ? "Use default model" : store.shouldAutoOpenSetup ? "Set up a model…" : "Model settings…"}
+					actionLabel={canUseDefault ? "Use default model" : store.shouldAutoOpenSetup ? undefined : "Model settings…"}
 					onSetup={canUseDefault ? () => void store.useDefaultModel(item.agent) : () => store.openModelSetup(item.agent)}
 				/>
 			) : null;
 		}
 		case "event":
-			return <EventRow label={item.label} body={item.body} pine={item.pine} steered={item.steered} at={item.at} />;
+			return silentGroup ? (
+				<SilentEventGroupRow group={silentGroup} tab={tab} />
+			) : (
+				<EventRow label={item.label} body={item.body} meta={item.meta} pine={item.pine} steered={item.steered} at={item.at} />
+			);
 		case "approval":
 			return <ApprovalCard item={item} />;
 		case "questions":
@@ -1018,7 +1654,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				<Picture url={item.url} name={item.name} />
 			) : (
 				<div className={MEDIA.box[item.kind]}>
-					{item.kind === "video" ? <video className={MEDIA.video} src={item.url} controls preload="metadata" onContextMenu={onMediaContextMenu("video", item.url)} /> : <Sound src={item.url} name={item.name} onContextMenu={onMediaContextMenu("audio", item.url)} />}
+					{item.kind === "video" ? <Video className={MEDIA.video} src={item.url} onContextMenu={onMediaContextMenu("video", item.url)} /> : <Sound src={item.url} name={item.name} onContextMenu={onMediaContextMenu("audio", item.url)} />}
 					{item.kind === "audio" ? null : <div className={MEDIA.cap}>{item.name}</div>}
 				</div>
 			);
@@ -1048,14 +1684,14 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				</Marker>
 			);
 		}
+		case "btw":
+			return <BtwCard item={item} tab={tab} />;
 		case "divider":
 			return (
 				<Marker variant="separator">
 					<MarkerContent>{item.text}</MarkerContent>
 				</Marker>
 			);
-		case "entry":
-			return <Entry entry={item.entry} agent={tab.agent} />;
 	}
 }
 
@@ -1068,11 +1704,12 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, openQuestions, answer, answerV, absorbed }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
-	useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
+	const streamV = useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
+	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
 	return (
-		<ChatScrollItem messageId={String(item.id)}>
-			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} />
+		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
+			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} hideDesignFrameChips={hideDesignFrameChips} />
 		</ChatScrollItem>
 	);
 });
@@ -1167,21 +1804,24 @@ function WelcomeBadgesSkeleton({ count = 3 }: { count?: number }) {
 function WelcomeCard({ tab }: { tab: Tab }) {
 	useModel(store);
 	useModel(tab);
-	const info = store.agent(tab.agent);
+	const peer = tab.kind === "peer-chat";
+	const info = store.sidebarAgent(tab.agent);
+	const peerTarget = peer ? store.peerAgentEntry(tab.agent) : undefined;
 	const [has, setHas] = useState<AgentDetail>();
 	// Whether the detail was asked for and answered (or refused), so the badges' places are held until then.
 	const [asked, setAsked] = useState<string>();
 	useEffect(() => {
+		if (peer) return;
 		let live = true;
 		// Brief detail skips the synchronous 5000-file workspace walk and is cached across empty tabs.
 		store.agentBrief(tab.agent).then((d) => live && (setHas(d), setAsked(tab.agent)), () => live && setAsked(tab.agent));
 		return () => {
 			live = false;
 		};
-	}, [tab.agent]);
+	}, [peer, tab.agent]);
 	// The main agent without a model that answers: said once in a toast that stays, with the way to "Onboarding".
-	const problem = info?.main && !tab.model ? info.modelProblem : undefined;
-	const tabProblem = store.modelProblemOf(tab);
+	const problem = !peer && info?.main && !tab.model ? info.modelProblem : undefined;
+	const tabProblem = peer ? undefined : store.modelProblemOf(tab);
 	const othersWork = Boolean(problem) && store.agents.some((a) => !a.modelProblem);
 	useEffect(() => {
 		if (!problem) return;
@@ -1200,13 +1840,15 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 				<EmptyMedia>
 					<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
 				</EmptyMedia>
-				<EmptyTitle>
+				<EmptyTitle className="max-w-full wrap-anywhere">
 					{tab.isDraft ? (
 						<h1 data-slot="welcome-name">
 							<AgentPicker
 								agents={store.agents}
+								peerAgents={store.peerAgents}
 								scope={[tab.agent]}
 								onPick={(next) => next[0] && store.setDraftAgent(tab, next[0])}
+								onPickPeer={(entry) => store.switchDraftToPeerChat(tab, entry)}
 								showActivity={false}
 								multiple={false}
 								showNewAgent={false}
@@ -1214,8 +1856,8 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 								align="center"
 								tooltip="Switch agent before sending the first message"
 								trigger={
-									<Button variant="ghost" size="sm" data-control="agent" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
-										<span>{tab.agent}</span>
+									<Button variant="ghost" size="sm" data-control="agent" className="max-w-full" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
+										<span className="truncate">{tab.agent}</span>
 										<ChevronDownIcon data-icon="inline-end" />
 									</Button>
 								}
@@ -1226,12 +1868,21 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 					)}
 				</EmptyTitle>
 				{/* A long path is broken where the line ends, not pushed out of it. */}
-				<EmptyDescription className="wrap-anywhere">{info?.description || "One of your agents."}</EmptyDescription>
+				<EmptyDescription className="wrap-anywhere">{info?.description || (peer ? `Remote agent on ${tab.peerName ?? "peer"}.` : "One of your agents.")}</EmptyDescription>
 			</EmptyHeader>
 			<EmptyContent className="max-w-2xl">
-				<div className="flex flex-wrap justify-center gap-1.5">
+				<div className="flex w-full min-w-0 flex-wrap justify-center gap-1.5">
 					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
-					{asked === tab.agent ? counts.filter(([, n]) => n > 0).map(([what, n]) => <Badge variant="outline" key={what}><b>{n}</b>{n === 1 ? what : `${what}s`}</Badge>) : <WelcomeBadgesSkeleton count={2} />}
+					{peer ? (
+						<Badge variant="outline">
+							<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />
+							{peerTarget?.online ? "Online" : "Offline"}
+						</Badge>
+					) : asked === tab.agent ? (
+						counts.filter(([, n]) => n > 0).map(([what, n]) => <Badge variant="outline" key={what}><b>{n}</b>{n === 1 ? what : `${what}s`}</Badge>)
+					) : (
+						<WelcomeBadgesSkeleton count={2} />
+					)}
 				</div>
 				{/* The main agent's says it in a toast (above); another agent's (or a conversation's own model) on its card. */}
 				{tabProblem && !problem ? (
@@ -1239,91 +1890,113 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 						agent={tab.agent}
 						model={store.modelOf(tab)}
 						problem={tabProblem}
-						actionLabel={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? "Use default model" : store.shouldAutoOpenSetup ? "Set up a model…" : "Model settings…"}
+						actionLabel={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? "Use default model" : store.shouldAutoOpenSetup ? undefined : "Model settings…"}
 						onSetup={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? () => void store.useDefaultModel(tab.agent) : () => store.openModelSetup(tab.agent)}
 					/>
 				) : null}
 			</EmptyContent>
-			{/* The way on to what the card only names: the agent's own page, where its model, mode, tools and instructions are changed. */}
-			<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
+			{/* The way on to what the card only names: the agent's own page (or Settings > Pair for remote agents). */}
+			{peer ? (
+				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("pair")}><SettingsIcon data-icon="inline-start" />Manage in Pair</Button>
+			) : (
+				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
+			)}
 		</Empty>
 	);
 }
 
-const highlights = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-const newHighlight = (...ranges: Range[]): unknown => new (window as unknown as { Highlight: new (...r: Range[]) => unknown }).Highlight(...ranges);
+/** The registry belongs to the window. Closing one split must leave the other splits' marks alone. */
+function highlight(name: string, ranges: Range[], priority = 0) {
+	if (!ranges.length || !CSS.highlights || typeof Highlight === "undefined") return;
+	const mark = CSS.highlights.get(name) ?? new Highlight();
+	mark.priority = priority;
+	for (const range of ranges) mark.add(range);
+	CSS.highlights.set(name, mark);
+	return () => {
+		for (const range of ranges) mark.delete(range);
+		if (!mark.size) CSS.highlights.delete(name);
+	};
+}
+
+function findRanges(root: HTMLElement | null, query: string): Range[] {
+	const ranges: Range[] = [];
+	if (!root || !query) return ranges;
+	// Match on the original text: lowercasing can change the offsets a DOM Range needs.
+	const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		for (const match of (node.textContent ?? "").matchAll(pattern)) {
+			const range = new Range();
+			range.setStart(node, match.index);
+			range.setEnd(node, match.index + match[0].length);
+			ranges.push(range);
+			if (ranges.length >= 2000) return ranges;
+		}
+	}
+	return ranges;
+}
 
 /**
  * Find in the conversation. The matches are marked with the browser's own highlights, which
  * change nothing in the page: no element is added to what an answer drew.
  */
-function FindBar({ root, close, initial }: { root: () => HTMLElement | null; close: () => void; initial?: string }) {
+function FindBar({ root, close, initial }: { root: RefObject<HTMLElement | null>; close: () => void; initial?: string }) {
+	const { yieldToFree } = useChatScroll();
 	const [query, setQuery] = useState(initial ?? "");
 	const [at, setAt] = useState(0);
-	const ranges = useRef<Range[]>([]);
-	const [count, setCount] = useState(0);
-	const marks = highlights;
+	const [ranges, setRanges] = useState<Range[]>([]);
+	const count = ranges.length;
 	useEffect(() => {
-		const el = root();
-		ranges.current = [];
-		const q = query.toLowerCase();
-		if (el && q) {
-			const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-			for (let node = walker.nextNode(); node && ranges.current.length < 2000; node = walker.nextNode()) {
-				const text = (node.textContent ?? "").toLowerCase();
-				for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) {
-					const r = new Range();
-					r.setStart(node, i);
-					r.setEnd(node, i + q.length);
-					ranges.current.push(r);
-				}
-			}
-		}
-		setCount(ranges.current.length);
+		const found = findRanges(root.current, query);
+		setRanges(found);
 		// The newest match first: what is looked for is usually near the end.
-		setAt(Math.max(0, ranges.current.length - 1));
-		marks?.set("pine-find", newHighlight(...ranges.current));
-		return () => void (marks?.delete("pine-find"), marks?.delete("pine-find-at"));
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [query]);
+		setAt(Math.max(0, found.length - 1));
+		return highlight("pine-find", found);
+	}, [root, query]);
 	useEffect(() => {
-		const r = ranges.current[at];
-		if (!r) return void marks?.delete("pine-find-at");
-		marks?.set("pine-find-at", newHighlight(r));
-		(r.startContainer.parentElement as HTMLElement | null)?.closest("details:not([open])")?.setAttribute("open", "");
-		r.startContainer.parentElement?.scrollIntoView({ block: "center" });
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [at, count]);
+		const r = ranges[at];
+		if (!r) return;
+		yieldToFree();
+		const parent = r.startContainer.parentElement;
+		parent?.closest("details:not([open])")?.setAttribute("open", "");
+		parent?.scrollIntoView({ block: "center" });
+		// A paragraph can be taller than the thread. Centre the matching line in that case.
+		const viewport = root.current;
+		if (viewport) {
+			const line = r.getBoundingClientRect();
+			const bounds = viewport.getBoundingClientRect();
+			if (line.top < bounds.top || line.bottom > bounds.bottom) viewport.scrollTop += (line.top + line.bottom - bounds.top - bounds.bottom) / 2;
+		}
+		return highlight("pine-find-at", [r], 1);
+	}, [at, ranges, root, yieldToFree]);
 	const step = (by: number) => count && setAt((at + by + count) % count);
 	return (
-		// Placed over the top right corner of the conversation, under its head, on a solid popover surface
-		// (InputGroup's own `dark:bg-input/30` and `--card` under window translucency would let text bleed through).
-		<div className="absolute top-11.5 right-5.5 z-30 rounded-lg bg-popover shadow-md">
-			<InputGroup data-find="conversation" data-count={query ? count : undefined} className="w-auto has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-0">
+		// Reserve the strip above the viewport so neither the first line nor a centred match can sit under Find.
+		<div className="flex shrink-0 justify-end px-4 pt-1.5" onKeyDown={(e) => { if (e.key === "Escape") close(); }}>
+			<InputGroup data-find="conversation" data-count={query ? count : undefined} className="max-w-104 bg-popover shadow-md">
 				<InputGroupAddon>
 					<SearchIcon />
 				</InputGroupAddon>
 				<InputGroupInput
 					autoFocus
-					className="w-55"
+					className="min-w-0"
 					data-field="find"
 					aria-label="Find in this conversation"
 					placeholder="Find in this conversation"
 					value={query}
 					onChange={(e) => setQuery(e.target.value)}
 					onKeyDown={(e) => {
-						if (e.key === "Escape") close();
 						if (e.key === "Enter") step(e.shiftKey ? 1 : -1);
 					}}
 				/>
-				<InputGroupAddon align="inline-end">
-					{query ? <InputGroupText>{count ? `${at + 1} of ${count}` : "nothing"}</InputGroupText> : null}
+				<InputGroupAddon align="inline-end" className="shrink-0">
+					{query ? <InputGroupText className="tabular-nums">{count ? `${at + 1} of ${count}` : "nothing"}</InputGroupText> : null}
 					<HoverTooltip>
-						<TooltipTrigger render={<InputGroupButton size="icon-xs" onClick={() => step(-1)} aria-label="Earlier" />}><ChevronUpIcon /></TooltipTrigger>
+						<TooltipTrigger render={<InputGroupButton size="icon-xs" disabled={!count} onClick={() => step(-1)} aria-label="Earlier" />}><ChevronUpIcon /></TooltipTrigger>
 						<TooltipContent>Earlier<Kbd>{shortcut("↩")}</Kbd></TooltipContent>
 					</HoverTooltip>
 					<HoverTooltip>
-						<TooltipTrigger render={<InputGroupButton size="icon-xs" onClick={() => step(1)} aria-label="Later" />}><ChevronDownIcon /></TooltipTrigger>
+						<TooltipTrigger render={<InputGroupButton size="icon-xs" disabled={!count} onClick={() => step(1)} aria-label="Later" />}><ChevronDownIcon /></TooltipTrigger>
 						<TooltipContent>Later<Kbd>{shortcut("⇧↩")}</Kbd></TooltipContent>
 					</HoverTooltip>
 					<HoverTooltip>
@@ -1358,6 +2031,10 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		</Marker>
 	);
 	if (!tab.busy) {
+		if (tab.starting && tab.draftSetup?.loop !== "board-task") {
+			const label = tab.draftSetup?.repo && tab.draftSetup.worktree ? "creating worktree" : "starting";
+			return line(<Pulse className="size-1.5" />, label, undefined, false, "starting");
+		}
 		const queued = tab.firstQueued;
 		if (queued) {
 			const secs = Math.max(0, Math.round((Date.now() - queued.since) / 1000));
@@ -1390,7 +2067,8 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		if (tab.programs.length) return line(<PlayIcon />, `${plural(tab.programs.length, "program")} still running`, <Button variant="ghost" size="xs" data-action="show" onClick={() => void store.command("code-running")}>Show</Button>, false, "programs");
 		return null;
 	}
-	const secs = Math.max(0, Math.round((Date.now() - tab.startedAt) / 1000));
+	const startedAt = tab.startedAt || store.workingSince(tab.agent, tab.session) || 0;
+	const secs = startedAt > 0 ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : undefined;
 	const steps = tab.steps?.items ?? [];
 	const at = steps.findIndex((s) => s.status === "in_progress");
 	const total = tab.tokens.input + tab.tokens.cached;
@@ -1398,7 +2076,7 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		goal ? `goal · round ${goal.round} of ${goal.until}` : "",
 		swarm ? `swarm · round ${swarm.round} of ${swarm.until}` : "",
 		waiting.length ? "waiting for you" : tab.thinking ? "thinking" : "working",
-		clock(secs),
+		secs !== undefined ? clock(secs) : "",
 		at >= 0 ? `step ${at + 1} of ${steps.length}` : "",
 		tab.toolCalls ? plural(tab.toolCalls, "tool call") : "",
 		helpers ? `${plural(helpers, "sub-task")} running` : "",
@@ -1406,6 +2084,61 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		speedText(tab.speed),
 	].filter(Boolean);
 	return line(<Pulse className="size-1.5" />, parts.join(" · "), tab.dockFolded && approval ? <Button variant="outline" size="xs" data-action="open" onClick={() => store.ask(approval.req.id)}>Show</Button> : null, waiting.length > 0, waiting.length ? "waiting" : tab.thinking ? "thinking" : "working");
+}
+
+/** Read-only model and reasoning fact in a task tab footer, matching `ModelEffortPicker` without button affordance. */
+function TaskModelFact({ model, thinking }: { model?: string; thinking?: string }) {
+	const shortModel = model?.split("/").pop();
+	const tip = [model ? `Model: ${model}` : "", thinking ? `Reasoning: ${thinking}` : ""].filter(Boolean).join(" · ");
+	const aria = [model ? `Model: ${model}` : "", thinking ? `reasoning: ${thinking}` : ""].filter(Boolean).join(", ");
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<span
+						tabIndex={0}
+						data-slot="task-model"
+						data-value={model ?? ""}
+						data-reasoning={thinking ?? ""}
+						aria-label={aria}
+						className="inline-flex h-6 min-w-0 max-w-56 items-center gap-1 rounded-[min(var(--radius-md),10px)] px-1.5 text-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+					/>
+				}
+			>
+				<CpuIcon className="size-3 shrink-0" />
+				{shortModel ? <span className="min-w-0 truncate font-medium text-foreground">{shortModel}</span> : null}
+				{thinking ? <span className="shrink-0">{thinking}</span> : null}
+			</TooltipTrigger>
+			<TooltipContent side="top">{tip}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/** Bottom bar of a read-only task tab: live status, read-only note, model + reasoning, and Stop while active. */
+export function TaskFooter({ tab }: { tab: Tab }) {
+	const model = tab.model;
+	const thinking = tab.reasoning;
+	const active = tab.busy || tab.isQueued;
+	const hasRight = Boolean(model || thinking || active);
+	return (
+		<div className="flex flex-col gap-1">
+			<StatusLine tab={tab} />
+			<div data-slot="task-footer" className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+				<span className="min-w-44 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span>
+				{hasRight ? (
+					<div className="ml-auto flex min-w-0 max-w-full items-center gap-2">
+						{model || thinking ? <TaskModelFact model={model} thinking={thinking} /> : null}
+						{active ? (
+							<Button variant="destructive" size="xs" onClick={() => void store.stop(tab)}>
+								<SquareIcon data-icon="inline-start" />
+								Stop this task
+							</Button>
+						) : null}
+					</div>
+				) : null}
+			</div>
+		</div>
+	);
 }
 
 /** Whose usage windows a quota is, in the words the owner knows the subscription by. */
@@ -1421,6 +2154,12 @@ const toneOf = (percent: number) => (percent >= 85 ? "bad" : percent >= 65 ? "wa
  * nearly used up.
  */
 function ContextUsage({ tab }: { tab: Tab }) {
+	const canHover = useCanHover();
+	const [open, setOpen] = useState(false);
+	const show = (next: boolean) => {
+		setOpen(next);
+		if (next) void store.lookAtQuota(tab);
+	};
 	const percent = tab.context;
 	const total = tab.tokens.input + tab.tokens.cached;
 	const ctxTokens = tab.contextTokens ?? (total || undefined);
@@ -1438,17 +2177,30 @@ function ContextUsage({ tab }: { tab: Tab }) {
 		tab.cost ? formatCost(tab.cost.total, tab.cost.currency) : "",
 		binding && quotaTone ? `${binding.label} ${Math.round(binding.used)}%` : "",
 	].filter(Boolean).join(" · ");
+	// In a split, keep the binding warning. The full breakdown is still available from the same button.
+	const warning = binding && quotaTone && !(contextTone === "bad" && quotaTone !== "bad") ? binding : undefined;
 	const turnParts = [
 		total ? `${count(total)} in` : "",
 		tab.tokens.output ? `${count(tab.tokens.output)} out` : "",
 		tab.tokens.reasoning ? `${count(tab.tokens.reasoning)} thought` : "",
 	].filter(Boolean);
 	return (
-		<HoverCard onOpenChange={(open) => open && void store.lookAtQuota(tab)}>
-			<HoverCardTrigger delay={10} closeDelay={100} data-tone={tone} render={<Button variant="ghost" size="xs" className={cn("tabular-nums", color)} />}>
-				{trigger}
-			</HoverCardTrigger>
-			<HoverCardContent align="end" className="flex flex-col gap-3">
+		<Popover open={open} onOpenChange={show}>
+			<PopoverTrigger
+				openOnHover={canHover}
+				delay={10}
+				closeDelay={100}
+				data-tone={tone}
+				aria-label={trigger}
+				onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) show(true); }}
+				render={<Button variant="ghost" size="xs" className={cn("max-w-24 tabular-nums @max-sm:max-w-21 @max-sm:px-1 @3xl:max-w-60", color)} />}
+			>
+				{warning ? (
+					<span className="flex min-w-0 gap-1 @3xl:hidden"><span className="truncate">{warning.label}</span>{Math.round(warning.used)}%</span>
+				) : <span className="truncate @3xl:hidden">{percent !== undefined ? `${Math.round(percent)}%` : trigger}</span>}
+				<span className="hidden truncate @3xl:inline">{trigger}</span>
+			</PopoverTrigger>
+			<PopoverContent align="end" initialFocus={false} className="max-h-(--available-height) w-64 gap-3 overflow-y-auto wrap-anywhere">
 				{percent !== undefined ? (
 					<Progress value={Math.min(100, percent)}>
 						<ProgressLabel>Context</ProgressLabel>
@@ -1499,8 +2251,8 @@ function ContextUsage({ tab }: { tab: Tab }) {
 						{quota && now - quota.at >= 120_000 ? ` Usage as of ${ago(quota.at, now)}.` : ""}
 					</p>
 				) : null}
-			</HoverCardContent>
-		</HoverCard>
+			</PopoverContent>
+		</Popover>
 	);
 }
 
@@ -1510,12 +2262,12 @@ function ContextUsage({ tab }: { tab: Tab }) {
  */
 function above(tab: Tab): Array<{ key: string; label: string; known: boolean; title: string; open: () => void }> {
 	const list = store.conversations.get(tab.agent) ?? [];
-	const conv = (session: string) => ({ key: `c:${session}`, label: store.titleOf(tab.agent, session), known: store.titleKnown(tab.agent, session), title: `Open the conversation ${session}`, open: () => void store.openTab(tab.agent, session) });
+	const conv = (session: string) => ({ key: `c:${session}`, label: store.titleOf(tab.agent, session), known: store.titleKnown(tab.agent, session), title: `Open the conversation ${session}`, open: () => void store.openTab(tab.agent, session, true, true, undefined, false, true) });
 	if (tab.kind === "task") {
 		const out = list.some((c) => c.session === tab.session) ? [conv(tab.session)] : [];
 		if (tab.parent !== undefined) {
 			const parent = tab.parent;
-			out.push({ key: `t:${parent}`, label: `task #${parent}`, known: true, title: `Open task #${parent}, which started this one`, open: () => void store.openTask(parent) });
+			out.push({ key: `t:${parent}`, label: `task #${parent}`, known: true, title: `Open task #${parent}, which started this one`, open: () => void store.openTask(parent, true) });
 		}
 		return out;
 	}
@@ -1531,46 +2283,55 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 }
 
 /**
- * What a conversation is, in one line at its top, as a path from general to specific: its group (if
- * any), what it branched from, and which conversation or task it is; plus steps, bookmarks, and
- * context usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
+ * What a conversation is, in one line at its top, as a path from general to specific: what it
+ * branched from and which conversation or task it is; plus steps, bookmarks, and context usage on
+ * the right. Whose it is, its tab says; where it works, the composer footer bar says.
  */
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
 	useModel(tab);
-	const chat = tab.kind === "chat";
-	const conv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
-	const group = conv?.group;
+	const peer = tab.kind === "peer-chat";
+	const chat = tab.kind === "chat" || peer;
+	const peerTarget = peer ? store.peerAgentEntry(tab.agent) : undefined;
+	const conv = tab.kind === "chat" ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
 	const ancestors = above(tab);
-	const titleKnown = !chat || store.titleKnown(tab.agent, tab.session);
+	const titleKnown = !chat || peer || store.titleKnown(tab.agent, tab.session);
 	const firstLine = firstPrompt?.text.split(/\r?\n/).find((l) => l.trim())?.trim();
-	const title =
-		chat && !conv?.name && !conv?.branch?.from && !store.isSetup(tab) && firstLine
+	const title = peer
+		? store.titleOf(tab.agent, tab.session)
+		: chat && !conv?.name && !conv?.branch?.from && !store.isSetup(tab) && firstLine
 			? oneLine(firstLine)
 			: chat
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
-	const leadButton = Boolean(!group && !ancestors.length && chat && titleKnown && firstPrompt);
+	const leadButton = Boolean(!ancestors.length && chat && titleKnown && firstPrompt);
 	const pinned = chat && store.pins.has(tab.key);
 	const stepItems = tab.steps?.items;
+	// Size the path by the room left after the actions, not the window or even the whole pane.
+	const depth = ancestors.length;
+	const trail = depth === 1 ? "@max-xs/trail:hidden" : depth === 2 ? "@max-lg/trail:hidden" : "hidden";
+	const collapsed = depth === 1 ? "@xs/trail:hidden" : depth === 2 ? "@lg/trail:hidden" : undefined;
 	return (
 		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("@container flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
-			<Breadcrumb className="min-w-0 flex-1">
+			<Breadcrumb className="@container/trail min-w-0 flex-1">
 				<BreadcrumbList className="min-w-0 flex-nowrap text-xs">
-					{group ? (
-						<>
-							<BreadcrumbItem className="max-w-40 shrink-0">
-								<span data-slot="conversation-group" className="truncate">{group}</span>
-							</BreadcrumbItem>
-							<BreadcrumbSeparator className="shrink-0" />
-						</>
+					{depth > 0 ? (
+						<BreadcrumbItem className={cn("shrink-0", collapsed)}>
+							<Popover>
+								<PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Conversation path" />}><MoreHorizontalIcon /></PopoverTrigger>
+								<PopoverContent align="start" className="max-h-(--available-height) max-w-(--available-width) overflow-y-auto wrap-anywhere">
+									{ancestors.map((c) => <BreadcrumbLink key={c.key} render={<button type="button" data-action-row />} className="min-h-6 rounded-md text-left" title={c.title} onClick={c.open}>{c.label}</BreadcrumbLink>)}
+									<span aria-current="page">{title}</span>
+								</PopoverContent>
+							</Popover>
+						</BreadcrumbItem>
 					) : null}
 					{ancestors.map((c) => (
 						<Fragment key={c.key}>
-							<BreadcrumbItem className="max-w-40 shrink-0">
-								<BreadcrumbLink render={<button type="button" />} className="truncate" title={c.title} onClick={c.open}>{c.known ? c.label : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />}</BreadcrumbLink>
+							<BreadcrumbItem className={cn("max-w-40 shrink-0", trail)}>
+								<BreadcrumbLink render={<button type="button" data-action-row />} className="min-h-6 truncate rounded-md" title={c.title} onClick={c.open}>{c.known ? c.label : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />}</BreadcrumbLink>
 							</BreadcrumbItem>
-							<BreadcrumbSeparator className="shrink-0" />
+							<BreadcrumbSeparator className={cn("shrink-0", trail)} />
 						</Fragment>
 					))}
 					<BreadcrumbItem className="min-w-0 shrink">
@@ -1583,24 +2344,35 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 								size="xs"
 								data-slot="breadcrumb-page"
 								aria-current="page"
+								title={title}
 								className="min-w-0 max-w-full shrink font-normal text-foreground"
 								onClick={onJumpToFirstPrompt}
 							>
 								<span className="truncate">{title}</span>
-								{pinned ? <StarIcon data-icon="inline-end" className="text-faint" /> : null}
+								{pinned ? <StarIcon data-icon="inline-end" className="size-3! fill-current stroke-none text-warn" /> : null}
 							</Button>
 						) : (
 							<>
 								<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
-								{pinned ? <StarIcon className="size-3 shrink-0 text-faint" /> : null}
+								{pinned ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
 							</>
 						)}
 					</BreadcrumbItem>
 				</BreadcrumbList>
 			</Breadcrumb>
-			<div className="flex shrink-0 items-center gap-1">
+			<div className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
-				{chat ? <BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} /> : null}
+				{peer ? (
+					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("pair")} title="Manage in Settings > Pair">
+						<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />
+						<span>{peerTarget?.online ? "Online" : "Offline"}</span>
+					</Button>
+				) : chat ? (
+					<>
+						<ConversationShareControl agent={tab.agent} session={tab.session} />
+						<BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} />
+					</>
+				) : null}
 				{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
 			</div>
 		</div>
@@ -1637,10 +2409,11 @@ function lastOwnerMessage(items: Item[]): number {
 	return -1;
 }
 
-function selectionSource(root: HTMLElement | null): QuoteSource | undefined {
+function selectionSource(root: HTMLElement | null, range?: Range): QuoteSource | undefined {
 	const sel = window.getSelection();
-	if (!root || !sel?.rangeCount) return undefined;
-	const node = sel.getRangeAt(0).startContainer;
+	const active = range ?? (sel?.rangeCount ? sel.getRangeAt(0) : undefined);
+	if (!root || !active) return undefined;
+	const node = active.startContainer;
 	const el = node instanceof Element ? node : node.parentElement;
 	if (!el || !root.contains(el)) return undefined;
 	const msg = el.closest<HTMLElement>("[data-quote-task]");
@@ -1686,27 +2459,29 @@ function QuoteJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null
 	};
 	useSignal("show-quote", go);
 	useEffect(() => {
-		if (store.pendingQuote?.key === tab.key) requestAnimationFrame(go);
+		if (store.pendingQuote?.key !== tab.key) return;
+		const frame = requestAnimationFrame(go);
+		return () => cancelAnimationFrame(frame);
 	}, []);
 	return null;
 }
 
 const squash = (text: string) => text.replace(/\s+/g, "");
 
-function selectionMark(el: HTMLElement): { text: string; start: number; end: number } | undefined {
+function selectionMark(el: HTMLElement, range?: Range, selectedText?: string): { text: string; start: number; end: number } | undefined {
 	const sel = window.getSelection();
-	if (!sel?.rangeCount) return undefined;
-	const range = sel.getRangeAt(0);
-	if (!el.contains(range.startContainer)) return undefined;
-	const whole = el.contains(range.endContainer);
-	const inside = range.cloneRange();
+	const active = range ?? (sel?.rangeCount ? sel.getRangeAt(0) : undefined);
+	if (!active) return undefined;
+	if (!el.contains(active.startContainer)) return undefined;
+	const whole = el.contains(active.endContainer);
+	const inside = active.cloneRange();
 	if (!whole) inside.setEnd(el, el.childNodes.length);
 	const before = document.createRange();
 	before.selectNodeContents(el);
 	before.setEnd(inside.startContainer, inside.startOffset);
 	const start = before.toString().length;
 	const end = start + inside.toString().length;
-	const text = (whole ? sel.toString() : inside.toString()).trim();
+	const text = (whole ? (selectedText ?? sel?.toString() ?? inside.toString()) : inside.toString()).trim();
 	return end > start && text ? { text, start, end } : undefined;
 }
 
@@ -1731,8 +2506,8 @@ function bookmarkRange(el: HTMLElement, b: Bookmark): Range | undefined {
 }
 
 function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null> }) {
-	const { scrollToMessage, scrollToStart } = useChatScroll();
-	const unmark = useRef<ReturnType<typeof setTimeout>>(undefined);
+	const { scrollToMessage, scrollToStart, yieldToFree } = useChatScroll();
+	const unmark = useRef<(() => void) | undefined>(undefined);
 	const go = () => {
 		const want = store.pendingBookmark;
 		if (!want || want.key !== tab.key || store.active !== tab) return;
@@ -1741,14 +2516,19 @@ function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | n
 		const el = quoteTarget(root.current, bookmark.source);
 		if (!el) return store.flash("The bookmarked message is no longer in this conversation.", "muted");
 		const range = bookmarkRange(el, bookmark);
-		const marks = highlights;
-		if (range && marks) {
+		const remove = range && highlight("pine-bookmark", [range], 1);
+		if (range && remove) {
+			yieldToFree();
 			const holder = range.startContainer.parentElement;
 			holder?.closest("details:not([open])")?.setAttribute("open", "");
 			holder?.scrollIntoView({ block: "center", behavior: "smooth" });
-			clearTimeout(unmark.current);
-			marks.set("pine-bookmark", newHighlight(range));
-			unmark.current = setTimeout(() => marks.delete("pine-bookmark"), 2250);
+			unmark.current?.();
+			const timer = setTimeout(() => unmark.current?.(), 2250);
+			unmark.current = () => {
+				clearTimeout(timer);
+				remove();
+				unmark.current = undefined;
+			};
 			return;
 		}
 		const row = typeof bookmark.source === "string" ? undefined : el.closest<HTMLElement>("[data-message-id]");
@@ -1758,10 +2538,10 @@ function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | n
 	};
 	useSignal("show-bookmark", go);
 	useEffect(() => {
-		if (store.pendingBookmark?.key === tab.key) requestAnimationFrame(go);
+		const frame = store.pendingBookmark?.key === tab.key ? requestAnimationFrame(go) : undefined;
 		return () => {
-			clearTimeout(unmark.current);
-			highlights?.delete("pine-bookmark");
+			if (frame !== undefined) cancelAnimationFrame(frame);
+			unmark.current?.();
 		};
 	}, []);
 	return null;
@@ -1803,11 +2583,68 @@ function PromptJump({ targetId, ready, root, done }: { targetId?: number; ready:
 	return null;
 }
 
-/** Quiet worktree/repo nudge strip above the composer; subscribes to `store` so the Settings toggle applies immediately. */
+/** Wires `StickyUserTurn` into `ChatScrollProvider` + live transcript chips/lightbox actions. */
+function StickyUserOverlay({
+	anchorId,
+	item,
+	tab,
+	root,
+	status,
+}: {
+	anchorId: number;
+	item: Extract<Item, { t: "user" }>;
+	tab: Tab;
+	root: RefObject<HTMLElement | null>;
+	status?: StickyUserStatus;
+}) {
+	const { scrollToMessage } = useChatScroll();
+	const onJump = () => {
+		const id = String(anchorId);
+		scrollToMessage(id, { align: "start", behavior: "smooth" });
+		const el = root.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+		if (el) flash(el);
+	};
+	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
+	const onQuote = tab.kind === "chat" || tab.kind === "peer-chat" ? (q: SentQuote) => q.source && store.showQuote(tab.key, q.source) : undefined;
+	const onOpenDesignChip = tab.kind === "chat" ? (chip: SentDesignChip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined;
+	const hasRichDetails = Boolean(status || item.images?.length || item.files?.length || item.references?.length || item.designChips?.length || item.quotes?.length);
+	return (
+		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
+			<StickyUserTurn
+				text={item.text}
+				images={item.images}
+				files={item.files}
+				references={item.references}
+				quotes={item.quotes}
+				status={status}
+				where={where}
+				details={
+					hasRichDetails ? (
+						<OwnerTurnDetails
+							compact
+							text={item.text}
+							files={item.files}
+							images={item.images}
+							references={item.references}
+							onOpenReference={(r) => void store.openTab(r.agent, r.session, true, true, undefined, false, true)}
+							designChips={item.designChips}
+							onOpenDesignChip={onOpenDesignChip}
+							quotes={item.quotes}
+							onQuote={onQuote}
+							where={where}
+						/>
+					) : undefined
+				}
+				onJump={onJump}
+			/>
+		</LightboxGroupProvider>
+	);
+}
+
+/** Quiet worktree/repo nudge strip above the composer. */
 function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
-	useModel(store);
 	useModel(tab);
-	if (!store.worktreeNudges || tab.kind !== "chat" || tab.folder || tab.worktree || tab.draftSetup) return null;
+	if (tab.kind !== "chat" || tab.folder || tab.worktree || tab.draftSetup) return null;
 	const candidates = tab.nudge?.candidates;
 	if (!candidates?.length) return null;
 	return (
@@ -1821,13 +2658,180 @@ function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
 	);
 }
 
+/** One-time contextual opt-in strip for mobile E2E push notifications and Live Updates / Live Activities. */
+function PushPrimerSlot() {
+	useModel(store);
+	if (!store.showPushPrimer || !store.pushStatus) return null;
+	return (
+		<PushPrimerBar
+			platform={store.pushStatus.platform}
+			busy={store.pushPrimerBusy}
+			onEnable={() => void store.enablePushFromPrimer()}
+			onDismiss={() => store.dismissPushPrimer()}
+		/>
+	);
+}
+
+/** One-time contextual strip suggesting Supertonic 3 when Read Aloud starts on System TTS with no neural pack installed. */
+function VoiceModelPrimerSlot({ tab }: { tab: Tab }) {
+	useModel(store);
+	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	const [status, setStatus] = useState<VoiceModelsState | undefined>();
+	const [localError, setLocalError] = useState<string | undefined>();
+
+	const supported = supportsSpeech(store.platform) && typeof bridge.voiceModelsStatus === "function";
+	const activeOnTab = snap.continuousTab?.key === tab.key;
+	const watch = supported && activeOnTab && !store.voiceModelPrimerDismissed;
+
+	useEffect(() => {
+		if (!watch) return;
+		let live = true;
+		void bridge.voiceModelsStatus?.()
+			.then((next) => {
+				if (live && next) setStatus(next);
+			})
+			.catch(() => {});
+		const off = bridge.onVoiceModels?.((next) => {
+			if (live) {
+				setStatus(next);
+				setLocalError(undefined);
+			}
+		});
+		return () => {
+			live = false;
+			off?.();
+		};
+	}, [watch]);
+
+	if (!watch || !status) return null;
+	if (status.active !== "system") return null;
+	if (status.models.some((m) => m.status === "installed")) return null;
+	const recommended = status.models.find((m) => m.id === "supertonic-3") ?? status.models[0];
+	if (!recommended) return null;
+
+	const downloading = recommended.status === "downloading";
+	const sizeMb = Math.max(1, Math.round(recommended.sizeBytes / (1024 * 1024)));
+	const error = localError ?? (recommended.status === "error" ? recommended.error : undefined);
+
+	return (
+		<VoiceModelPrimerBar
+			packName={recommended.name.replace(/\s*\([^)]*\)\s*$/, "")}
+			sizeLabel={`${sizeMb} MB`}
+			downloading={downloading}
+			progress={recommended.progress ?? 0}
+			error={error}
+			onDownload={() => {
+				setLocalError(undefined);
+				void bridge.voiceModelDownload?.(recommended.id)
+					?.then((next) => {
+						if (next) setStatus(next);
+					})
+					.catch((e) => setLocalError(e instanceof Error ? e.message : String(e)));
+			}}
+			onCancel={() => {
+				void bridge.voiceModelCancel?.(recommended.id)
+					?.then((next) => {
+						if (next) setStatus(next);
+					})
+					.catch(() => {});
+			}}
+			onDismiss={() => store.dismissVoiceModelPrimer()}
+		/>
+	);
+}
+
+/** One-time contextual strip suggesting "Hey Pine" wake word after using dictation while wake word is off and uninstalled. */
+function WakeWordPrimerSlot({ tab }: { tab: Tab }) {
+	useModel(store);
+	const [status, setStatus] = useState<WakeWordState | undefined>();
+	const [busy, setBusy] = useState(false);
+	const [startedHere, setStartedHere] = useState(false);
+	const [localError, setLocalError] = useState<string | undefined>();
+
+	const supported = supportsSpeech(store.platform) && typeof bridge.wakeWordStatus === "function";
+	const activeOnTab = store.wakeWordPrimerTabKey === tab.key;
+	const watch = supported && activeOnTab && !store.wakeWordPrimerDismissed;
+
+	useEffect(() => {
+		if (!watch) return;
+		let live = true;
+		void bridge.wakeWordStatus?.()
+			.then((next) => {
+				if (live && next) setStatus(next);
+			})
+			.catch(() => {});
+		const off = bridge.onWakeWord?.((next) => {
+			if (live) {
+				setStatus(next);
+				setLocalError(undefined);
+			}
+		});
+		return () => {
+			live = false;
+			off?.();
+		};
+	}, [watch]);
+
+	useEffect(() => {
+		if (!startedHere || !status) return;
+		if (status.enabled && status.modelStatus === "installed" && (status.state === "listening" || status.state === "paused")) {
+			const phraseLabel = status.phrase === "pine" ? "Pine" : "Hey Pine";
+			store.dismissWakeWordPrimer();
+			store.flash(`Wake word enabled — say "${phraseLabel}" anytime while Pine is open.`);
+		}
+	}, [startedHere, status]);
+
+	if (!watch || !status || !status.supported) return null;
+	const downloading = status.modelStatus === "downloading";
+	if (!downloading) {
+		if (status.enabled && status.state !== "starting" && !(startedHere && status.state === "error")) return null;
+		if (!status.enabled && status.modelStatus === "installed") return null;
+	}
+
+	const phraseLabel = status.phrase === "pine" ? "Pine" : "Hey Pine";
+	const sizeMb = Math.max(1, Math.round(status.modelSizeBytes / (1024 * 1024)));
+	const error = localError ?? (status.modelStatus === "error" || status.state === "error" ? status.error : undefined);
+
+	return (
+		<WakeWordPrimerBar
+			phraseLabel={phraseLabel}
+			sizeLabel={`${sizeMb} MB`}
+			downloading={downloading}
+			starting={!downloading && (busy || status.state === "starting")}
+			progress={status.progress ?? 0}
+			error={error}
+			onEnable={() => {
+				setLocalError(undefined);
+				setStartedHere(true);
+				setBusy(true);
+				void Promise.resolve(bridge.wakeWordSetEnabled?.(true))
+					.then((next) => {
+						if (next) setStatus(next);
+					})
+					.catch((e) => setLocalError(e instanceof Error ? e.message : String(e)))
+					.finally(() => setBusy(false));
+			}}
+			onCancel={() => {
+				setStartedHere(false);
+				void bridge.wakeWordCancelDownload?.()
+					?.then((next) => {
+						if (next) setStatus(next);
+					})
+					.catch(() => {});
+			}}
+			onDismiss={() => store.dismissWakeWordPrimer()}
+		/>
+	);
+}
+
 /**
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
  * work, the notes and the requests keep. The stock Message and Bubble Content set their own size, so it is
- * said to them by their slot.
+ * said to them by their slot. Reserve 76px for the top fade, one line of text, the gap and the
+ * action row. Use the rest for bottom padding, up to 48px.
  */
-const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-12 [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
+const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-[min(3rem,100cqh-4.75rem)] [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
 
 export function Conversation({ tab }: { tab: Tab }) {
 	useModel(tab);
@@ -1848,8 +2852,19 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// The words are marked once what was said is on the page.
 	const loaded = tab.loaded;
 	const scroller = useRef<HTMLDivElement>(null);
-	const [selected, unselect] = useTextSelection(scroller);
-	const source = selected ? selectionSource(scroller.current) : undefined;
+	const dock = useRef<HTMLDivElement>(null);
+	// A new request can push an already focused editor below the fold. Leave the request in view
+	// until the owner asks for the editor or resumes typing (neither fires another focus event).
+	const revealDraft = () => {
+		const editor = document.activeElement;
+		if (editor instanceof HTMLTextAreaElement && dock.current?.hasAttribute("data-overflow-y-end") && dock.current.contains(editor)) {
+			editor.scrollIntoView({ block: "nearest" });
+		}
+	};
+	useSignal("focus-input", revealDraft);
+	const touch = useMediaQuery("(pointer: coarse)");
+	const [selected, unselect] = useTextSelection(scroller, { keepOnScroll: touch });
+	const source = selected ? selectionSource(scroller.current, selected.range) : undefined;
 	const quote = (reply: boolean) => {
 		if (!selected) return;
 		addQuote(tab, selected.text, source, reply);
@@ -1860,19 +2875,28 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// A turn's questions change form (one line each, in full, split by a steered message) as they are folded
 	// and answered: a bookmark's place in them would not be found again. They are quoted, not bookmarked.
 	// Text that is not in a source (a note of pine's, a line of work) is quoted without a way back, and not bookmarked.
-	const bookmarkable = Boolean(source) && !(source && typeof source !== "string" && source.part === "questions");
+	const peer = tab.kind === "peer-chat";
+	const chat = tab.kind === "chat" || peer;
+	const bookmarkable = !peer && Boolean(source) && !(source && typeof source !== "string" && source.part === "questions");
 	const bookmark = () => {
 		if (!selected || !source || streaming || !bookmarkable) return;
 		const el = quoteTarget(scroller.current, source);
-		const mark = el ? selectionMark(el) : undefined;
+		const mark = el ? selectionMark(el, selected.range, selected.text) : undefined;
 		if (!mark) return;
 		void store.addBookmark(tab, { ...mark, source });
 		window.getSelection()?.removeAllRanges();
 		unselect();
 	};
+	const selectionActions = selected && chat ? (
+		<>
+			<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
+			<SelectionToolbarButton icon={ReplyIcon} label="Reply" data-action="reply" hint="Quote the selected text and reply to it" onClick={() => quote(true)} />
+			{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
+		</>
+	) : null;
 	// Where the conversation goes when the owner sends a message: the agent's `scroll`, "top" when it says
 	// nothing (Settings > the agent > When you send a message). Read when the message comes, which renders this.
-	const scroll = store.agent(tab.agent)?.scroll ?? "top";
+	const scroll = store.sidebarAgent(tab.agent)?.scroll ?? "top";
 	// Track which items were already present when this view opened (or when the scroll mode changed) so only
 	// newly sent owner messages trigger an anchor/follow glide.
 	const before = useRef<Set<number> | undefined>(undefined);
@@ -1881,9 +2905,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 		before.current = new Set(tab.items.map((item) => item.id));
 	}
 	scrolled.current = scroll;
-	const chat = tab.kind === "chat";
-	const openQTask = chat ? store.openQuestions(tab)?.task : undefined;
+	const openQTask = tab.kind === "chat" ? store.openQuestions(tab)?.task : undefined;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
+	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
 	const owner = lastOwnerMessage(tab.items);
 	const ownerAnchor = owner >= 0 ? (absorbedInto.get(owner) ?? owner) : -1;
 	// The owner's last message that can be taken back: the one ⇧⌘Z takes back, whose tooltip says so.
@@ -1900,13 +2924,13 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// The wavy line before the owner's last message, always shown, so that taking it back is in view without a
 	// hover; any earlier message is gone back to from its own actions.
 	const checkpointIsAnswer = owner >= 0 && absorbedInto.has(owner);
-	const checkpoint = chat && !tab.busy ? (checkpointIsAnswer && ownerAnchor < owner - 1 ? owner : ownerAnchor) : -1;
+	const checkpoint = !peer && chat && !tab.busy && !tab.starting ? (checkpointIsAnswer && ownerAnchor < owner - 1 ? owner : ownerAnchor) : -1;
 	// Only chunk massive transcripts (200+ items) when opening at the bottom; typical threads render in one pass with zero prepend shift.
 	const wantAll = hasPendingJump || savedScroll > 0;
 	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 200 ? Infinity : 120));
 	if (wantAll && shownCount !== Infinity) setShownCount(Infinity);
-	useSignal("show-quote", () => setShownCount(Infinity));
-	useSignal("show-bookmark", () => setShownCount(Infinity));
+	useSignal("show-quote", () => { if (store.active === tab) setShownCount(Infinity); });
+	useSignal("show-bookmark", () => { if (store.active === tab) setShownCount(Infinity); });
 	useEffect(() => {
 		if (!loaded || shownCount >= tab.items.length) return;
 		const id = window.requestAnimationFrame(() => {
@@ -1915,31 +2939,143 @@ export function Conversation({ tab }: { tab: Tab }) {
 		return () => window.cancelAnimationFrame(id);
 	}, [loaded, shownCount, tab.items.length]);
 	const rawStart = shownCount >= tab.items.length ? 0 : Math.max(0, tab.items.length - shownCount);
-	// Never split an absorbed user reply from the questions card it fused into.
+	// Never split an absorbed user reply from the questions card it fused into, or a folded silent event group.
 	let visibleStart = rawStart;
 	if (visibleStart > 0) {
 		for (const [ansIdx, qIdx] of absorbedInto) {
 			if (ansIdx >= visibleStart && qIdx < visibleStart) visibleStart = qIdx;
 		}
+		for (const [idx, anchor] of silentEvents.absorbedInto) {
+			if (idx >= visibleStart && anchor < visibleStart) visibleStart = anchor;
+		}
 	}
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
+	// Anchor the inline computer preview card right after the latest computer-use work block so the assistant's reply streams below it without pushing the card down.
+	const showComputerPreview = Boolean(chat && !tab.computerPreviewHidden && (tab.computerUse || tab.computerPreviewApp));
+	let computerPreviewAfter = -1;
+	if (showComputerPreview) {
+		for (let idx = visibleItems.length - 1; idx >= 0; idx--) {
+			const it = visibleItems[idx];
+			if (it.t === "work" && it.parts.some((p) => p.p === "tool" && COMPUTER_USE_TOOL.test(p.tool))) {
+				computerPreviewAfter = idx;
+				break;
+			}
+		}
+	}
+	// Latest turn's touched Design frames render as an inline preview card / adaptive Bento, mirroring ComputerPreviewSlot.
+	const designPreview = chat ? selectLatestDesignPreview(visibleItems, tab) : undefined;
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
+	const lastOwnerItem = chat && !checkpointIsAnswer && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
+	const stickyConv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
+	const convHeadShowsPrompt = Boolean(chat && !stickyConv?.name && !stickyConv?.branch?.from && !setupTab && firstPrompt?.text?.split(/\r?\n/).some((l) => l.trim()));
+	const stickyStatus: StickyUserStatus | undefined = lastOwnerItem?.steer
+		? lastOwnerItem.steer.read
+			? "read"
+			: "steered"
+		: lastOwnerItem && (typeof lastOwnerItem.waits === "number" || (lastOwnerItem.task !== undefined && tab.queued.has(lastOwnerItem.task)))
+			? "queued"
+			: undefined;
+	const showStickyUser = Boolean(
+		lastOwnerItem &&
+			owner >= visibleStart &&
+			shouldShowStickyUserTurn({
+				text: lastOwnerItem.text,
+				images: lastOwnerItem.images,
+				files: lastOwnerItem.files,
+				references: lastOwnerItem.references,
+				quotes: lastOwnerItem.quotes,
+				status: stickyStatus,
+				isFirstPrompt: lastOwnerItem.id === firstPrompt?.id,
+				convHeadShowsPrompt,
+			}),
+	);
 	const [jumpPromptId, setJumpPromptId] = useState<number | undefined>();
+	const [fileDrop, setFileDrop] = useState(false);
+	useEffect(() => {
+		setFileDrop(false);
+	}, [tab.id, chat]);
+	useEffect(() => {
+		if (!fileDrop) return;
+		const clear = () => setFileDrop(false);
+		window.addEventListener("drop", clear);
+		window.addEventListener("dragend", clear);
+		return () => (window.removeEventListener("drop", clear), window.removeEventListener("dragend", clear));
+	}, [fileDrop]);
+	const isRoom = Boolean(
+		chat &&
+			!tab.isDraft &&
+			(store.hasChatGuests(tab.agent, tab.session) ||
+				tab.items.some(
+					(it) =>
+						it.t === "guest" ||
+						(it.t === "join" && (it.participant.kind === "remote-agent" || it.participant.role !== "viewer")) ||
+						(it.t === "answer" && it.responder?.kind === "remote-agent"),
+				)),
+	);
+	const latestRoomTaskId = (() => {
+		if (!isRoom) return 0;
+		let maxId = 0;
+		for (const it of tab.items) {
+			const tid = "task" in it && typeof it.task === "number" ? it.task : 0;
+			if (tid > maxId) maxId = tid;
+		}
+		return maxId;
+	})();
+	useEffect(() => {
+		if (!isRoom || store.active !== tab || latestRoomTaskId <= 0) return;
+		store.sendHostSeen(tab.agent, tab.session, latestRoomTaskId);
+	}, [isRoom, tab, tab.agent, tab.session, latestRoomTaskId, store.active]);
+	const guestSeenStates = isRoom ? store.seenInRoom(tab.key).filter((x) => Boolean(x.grantId)) : [];
+	const lastOwnerTaskId = lastOwnerItem?.task;
+	const lastOwnerSeenReceipt =
+		isRoom && lastOwnerTaskId !== undefined
+			? {
+					seenBy: guestSeenStates.filter((x) => x.taskId >= lastOwnerTaskId).map((x) => x.who),
+				}
+			: undefined;
 	const jumpToFirstPrompt = firstPrompt && loaded ? () => {
 		setShownCount(Infinity);
 		setJumpPromptId(firstPrompt.id);
 	} : undefined;
+	const promoteIfAction = (target: EventTarget | null) => {
+		if (!tab.preview || !(target instanceof Element)) return;
+		if (target.closest("[data-slot='message-scroller-button']")) return;
+		if (target.closest("button, a, input, textarea, select, summary, [role='button'], [role='combobox'], [role='menuitem'], [role='switch'], [role='checkbox'], [role='radio'], [role='tab'], [data-slot='composer'], [data-slot='composer-area'], [data-slot='composer-dock-overlay']")) {
+			store.keepTab(tab);
+		}
+	};
 	return (
-		<div data-slot="conversation" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm">
+		<div
+			data-slot="conversation"
+			data-agent={tab.agent}
+			data-drop={fileDrop ? "file" : undefined}
+			className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm data-[drop=file]:ring-2 data-[drop=file]:ring-info/50 data-[drop=file]:ring-inset"
+			onPointerDownCapture={(e) => promoteIfAction(e.target)}
+			onClickCapture={(e) => promoteIfAction(e.target)}
+			onDragOver={chat ? (e) => {
+				if (!isFileDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				e.dataTransfer.dropEffect = "copy";
+				if (!fileDrop) setFileDrop(true);
+			} : undefined}
+			onDragLeave={chat ? (e) => {
+				if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFileDrop(false);
+			} : undefined}
+			onDrop={chat ? (e) => {
+				if (!isFileDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				setFileDrop(false);
+				void dropFiles(tab, e.dataTransfer).then((handled) => {
+					if (!handled) return;
+					store.front(tab.item);
+					store.ask_("focus-input");
+				});
+			} : undefined}
+		>
 			<ConvHead tab={tab} firstPrompt={firstPrompt} onJumpToFirstPrompt={jumpToFirstPrompt} />
-			{selected && chat ? (
-				<SelectionToolbar rect={selected.rect}>
-					<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
-					<SelectionToolbarButton icon={ReplyIcon} label="Reply" data-action="reply" hint="Quote the selected text and reply to it" onClick={() => quote(true)} />
-					{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
-				</SelectionToolbar>
-			) : null}
-			{finding && loaded ? <FindBar key={looked ?? ""} initial={looked} root={() => scroller.current} close={() => (setFinding(false), setLooked(undefined))} /> : null}
+			{selected && chat && !touch ? <SelectionToolbar rect={selected.rect}>{selectionActions}</SelectionToolbar> : null}
 			{!loaded ? (
 				<ConversationSkeleton />
 			) : (
@@ -1951,16 +3087,17 @@ export function Conversation({ tab }: { tab: Tab }) {
 					initialScrollTop={hasPendingJump ? 0 : savedScroll}
 					onScrollPosition={chat ? (offset) => store.setScroll(`chat:${tab.key}`, offset) : undefined}
 				>
+					{finding ? <FindBar key={looked ?? ""} initial={looked} root={scroller} close={() => (setFinding(false), setLooked(undefined))} /> : null}
 					<QuoteJump tab={tab} root={scroller} />
 					<BookmarkJump tab={tab} root={scroller} />
 					<ChatScrollSync sent={sent} mode={scroll} checkpoint={checkpoint} />
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps comfortable room above a card (`COMPOSER_QUESTION_CARD_SCROLL`). */}
 					<LightboxGalleryProvider>
-					<ChatScrollArea className="min-h-24 flex-1">
+					<ChatScrollArea data-dock-overlay={above ? "" : undefined} className={cn("@container-size flex-1", above ? "min-h-[min(12.5rem,44dvh)]" : "min-h-24")}>
 						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
-							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy}>
+							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy || tab.starting}>
 								{/* The main agent's main conversation begins with pine's welcome, above everything said in it: under the agent while nothing was said yet. */}
 								{chat && tab.session === "main" && store.agent(tab.agent)?.main ? (
 									<>
@@ -1990,6 +3127,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 								) : (
 									visibleItems.map((item, idx) => {
 										const i = visibleStart + idx;
+										if (silentEvents.absorbedInto.has(i)) return null;
 										if (absorbedInto.has(i)) {
 											return i === checkpoint ? (
 												<ChatScrollItem key={item.id}>
@@ -1997,7 +3135,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 												</ChatScrollItem>
 											) : null;
 										}
-										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done);
+										const silentGroup = item.t === "event" ? silentEvents.groups.get(item.id) : undefined;
+										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done) || (item.t === "btw" && item.live) || Boolean(silentGroup?.running);
 										const openQ = item.t === "questions" && item.task === openQTask;
 										const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
 										const isLast = (match?.absorbed ? match.answer.id : item.id) === lastOwner;
@@ -2014,44 +3153,113 @@ export function Conversation({ tab }: { tab: Tab }) {
 													tab={tab}
 													live={isLive}
 													last={isLast}
+													stickyAnchor={showStickyUser && i === owner}
 													openQuestions={openQ}
 													answer={match?.answer}
 													answerV={match?.answer.v}
 													absorbed={match?.absorbed}
+													isRoom={isRoom}
+													seenReceipt={isLast && item.t === "user" ? lastOwnerSeenReceipt : undefined}
+													silentGroup={silentGroup}
+													silentGroupSig={silentGroup?.sig}
+													hideDesignFrameChips={Boolean(
+														designPreview &&
+														item.t === "answer" &&
+														(designPreview.answerId !== undefined ? item.id === designPreview.answerId : item.task === designPreview.task),
+													)}
 												/>
+												{showComputerPreview && idx === computerPreviewAfter ? (
+													<ChatScrollItem key="computer-preview">
+														<ComputerPreviewSlot tab={tab} />
+													</ChatScrollItem>
+												) : null}
+												{designPreview && idx === designPreview.anchorAfterIndex ? (
+													<ChatScrollItem key="design-preview">
+														<DesignPreviewSlot tab={tab} preview={designPreview} />
+													</ChatScrollItem>
+												) : null}
 											</Fragment>
 										);
 									})
 								)}
+								{showComputerPreview && computerPreviewAfter === -1 ? (
+									<ChatScrollItem key="computer-preview">
+										<ComputerPreviewSlot tab={tab} />
+									</ChatScrollItem>
+								) : null}
+								{designPreview && designPreview.anchorAfterIndex === -1 ? (
+									<ChatScrollItem key="design-preview">
+										<DesignPreviewSlot tab={tab} preview={designPreview} />
+									</ChatScrollItem>
+								) : null}
 							</ChatScrollContent>
 						</ChatScrollViewport>
-						<ChatScrollButton />
+						{showStickyUser && lastOwnerItem ? (
+							<StickyUserOverlay
+								key={lastOwnerItem.id}
+								anchorId={lastOwnerItem.id}
+								item={lastOwnerItem}
+								tab={tab}
+								root={scroller}
+								status={stickyStatus}
+							/>
+						) : null}
+						<div
+							data-slot="chat-scroll-button-offset"
+							className="pointer-events-none absolute inset-0 z-30 [&_[data-slot=message-scroller-button][data-active=true]]:pointer-events-auto"
+						>
+							<ChatScrollButton />
+						</div>
+						{above ? (
+							<div data-slot="composer-dock-overlay" className="pointer-events-none absolute inset-x-0 bottom-0 z-20 pb-px">
+								<div className="mx-auto w-full max-w-200 px-4">
+									<QuestionCardHost.Provider value={slot}>
+										{above === "dock" ? (
+											<ComposerDock tab={tab} scroller={scroller} />
+										) : (
+											<ComposerDockShell
+												scroller={scroller}
+												resetKey={`${tab.key}:setup`}
+												label="Setup"
+												summary={<span className="min-w-0 flex-1 truncate font-medium text-foreground">Continue setup</span>}
+												toggleLabel={{ collapse: "Hide setup", expand: "Show setup" }}
+												stackCount={1}
+											>
+												<SetupCard tab={tab} />
+											</ComposerDockShell>
+										)}
+									</QuestionCardHost.Provider>
+								</div>
+							</div>
+						) : null}
 					</ChatScrollArea>
 					</LightboxGalleryProvider>
 				</ChatScrollProvider>
 			)}
-			<div className="flex min-h-0 flex-col px-4 pb-2">
-				<div className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2">
-					{/* Approvals, secret inputs, sign-in choices, and open questions share one collapsible inline rail above the composer. */}
-					<QuestionCardHost.Provider value={slot}>
-						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
-					</QuestionCardHost.Provider>
+			{/* Let the whole stack scroll once the thread reaches its minimum, rather than squeezing the request or hiding Send. */}
+			<ScrollArea ref={dock} onInput={revealDraft} className="flex min-h-0 flex-col">
+				<ScrollContent
+					className={cn(
+						"relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pb-2 [&_[data-slot=composer]_textarea:not([data-quote-reply-input])]:scroll-mb-20",
+						loaded && above ? "pt-2" : "pt-1",
+					)}
+				>
+					{chat && !above ? <VoiceModelPrimerSlot tab={tab} /> : null}
+					{chat && !above ? <WakeWordPrimerSlot tab={tab} /> : null}
+					{chat && !above ? <PushPrimerSlot /> : null}
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
-						<div className="flex flex-col gap-1">
+						<div data-slot="composer-area" className="flex flex-col gap-1">
+							{selected && touch ? <SelectionToolbar docked>{selectionActions}</SelectionToolbar> : null}
 							<StatusLine tab={tab} />
-							<Composer tab={tab} host={slot} />
-						</div>
-					) : tab.busy || tab.isQueued ? (
-						<div className="flex flex-col gap-1">
-							<StatusLine tab={tab} />
-							<div className="flex items-center gap-2"><span className="min-w-0 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span><Button variant="outline" size="xs" onClick={() => void store.stop(tab)}><SquareIcon data-icon="inline-start" />Stop this task</Button></div>
+							<Composer tab={tab} host={slot} fileDrop={fileDrop} />
 						</div>
 					) : (
-						<StatusLine tab={tab} />
+						<TaskFooter tab={tab} />
 					)}
-				</div>
-			</div>
+				</ScrollContent>
+			</ScrollArea>
+			{chat ? <ComputerUseBar tab={tab} /> : null}
 		</div>
 	);
 }

@@ -43,8 +43,8 @@ there would stand in for all the commits it brought.
 A release from `main` also gets the Pine app, attached to its GitHub release as a disk image
 for each kind of Mac, with what the app updates itself from: the app zipped after notarisation
 (`Pine-<version>-<arch>.zip`) and its Squirrel.Mac feed (`Pine-<arch>.json`, made by
-`desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The job `app` in
-`release.yml`: `desktop/scripts/pack.mjs --dmg`, then Apple's own check of the signed app, then the upload. The job does not start the app:
+`desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The jobs `app-arm64` and `app-x64` in
+`release.yml` (calling `release-mac.yml`, with `app-x64` waiting for `app-arm64` so Apple Silicon builds and uploads first): `desktop/scripts/pack.mjs --dmg`, then Apple's own check of the signed app, then the upload. The job does not start the app:
 `smoke.mjs` drives its window, and a test that drives the window does not belong in a release,
 where a renamed part of the page holds back the disk images of an app that runs. Run it on a
 Mac of your own before a release that changed how the app is packed or its page is built
@@ -54,12 +54,12 @@ them the job builds nothing and says so. An app that is not signed and notarised
 uploaded. npm does not wait for the app: a release has no disk images for the minutes Apple
 takes. The app of a release can be built again by hand, without publishing anything
 (`gh workflow run release.yml -f version=0.38.0`, from `main`): from that release's tag, with
-the workflow as it is on `main` now, which is the way to repair a release whose `app` job
+the workflow as it is on `main` now, which is the way to repair a release whose macOS app job
 failed. Such a run adds only what the release is missing and replaces nothing: a file that is
 there already keeps its bytes, which Homebrew, winget, Scoop and the AUR pin by their hash, and
 the log names each one it kept. `-f replace=true` replaces them, for when that is meant; to
 replace one file only, delete it from the release first and run without it. `-f apps=android`
-builds one app alone (a comma list without spaces of `mac`, `linux`, `windows`, `android`, `ios` (the TestFlight build); empty
+builds one app alone (a comma list without spaces of `mac`, `linux`, `windows`, `android`, `ios` (the TestFlight build), `play` (Google Play); empty
 is all of them). The release's notes say that the Windows app is signed only when
 `app-windows-sign` signed and uploaded its installers: that job adds the sentence with the link to
 the code signing policy, `scripts/release.mjs` does not. The helpers need the macOS 26 SDK, so the job selects the newest Xcode on the runner.
@@ -102,23 +102,21 @@ armeabi-v7a alone, stripped by the NDK `mobile/android/variables.gradle` pins, a
 when one still carries `.debug_info`. Before the APK is built the job runs `npm run check` and `npm test` in `mobile/`. The
 smoke test is not run there (`npm run smoke`, on a computer of your own, with an emulator).
 
-Every release from `main` and every preview from `next` puts the Android app on Google Play (the
-job `play` in `release.yml`, docs/adr/0007-android-google-play.md): `npm run aab:release` in
+Every release from `main` puts the Android app on Google Play (the jobs `play-build` and `play` in
+`release.yml`, docs/adr/0007-android-google-play.md): `play-build` runs in the environment `release`
+(reusing the four `ANDROID_*` secrets without duplicating them) to build `npm run aab:release` in
 `mobile/`, an App Bundle signed with the release key, which is Play's upload key (Play signs what
 it hands out with its own app signing key, Play App Signing, so a Play install and an APK never
-update over each other), with the versionCode `playVersionCode` (the iOS build number: Play takes
-no versionCode twice, and a preview goes there before its release), checked to carry the release
-key's certificate, kept with the run as an artifact, and uploaded by `mobile/scripts/play.ts`
-(Node's own modules, an RS256 JWT for Google's token address and no other, the Play Developer
-API's edits; tested in `mobile/test/play.test.ts` against a stand-in API): a release to the
-production track (or the track the repository variable `PLAY_TRACK` names), a preview to the
-internal track, with the commit subject as "What's new". A bundle whose versionCode Play has
-already is no error. It runs in the environment `play`, restricted to `main` and `next`, with the
-four `ANDROID_*` secrets again (the same keystore: `release` stays `main`'s alone) and
-`PLAY_SERVICE_ACCOUNT`, a Google Cloud service account's JSON key, invited in Play Console. With
-the four alone it builds the bundle and uploads nothing (Play takes an app's first bundle only by
-hand in Play Console); with none it builds nothing and says so; with only some it fails. The App
-Links statement names the release key and Play's app signing key (`ANDROID_CERT_SHA256` in
+update over each other), with `playVersionCode` (the iOS build number: Play takes no versionCode
+twice), checks the upload key's certificate, and keeps the bundle as a run artifact. `play` then
+runs in the environment `play` with `PLAY_SERVICE_ACCOUNT` (a Google Cloud service account's JSON
+key, invited in Play Console) and uploads the bundle via `mobile/scripts/play.ts` (Node's own
+modules, an RS256 JWT for Google's token address and no other, the Play Developer API's edits;
+tested in `mobile/test/play.test.ts` against a stand-in API) to the production track (or the track
+the repository variable `PLAY_TRACK` names), with the commit subject as "What's new". A bundle
+whose versionCode Play has already is no error. Without `PLAY_SERVICE_ACCOUNT`, `play-build` still
+keeps the signed bundle as an artifact for manual upload in Play Console. The App Links statement
+names the release key and Play's app signing key (`ANDROID_CERT_SHA256` in
 `web/relay/wrangler.jsonc`), so a pairing link opens the app whichever installed it. Play refuses
 a bundle whose target API level is more than a year behind the latest Android
 (`targetSdkVersion` in `mobile/android/variables.gradle`).
@@ -196,9 +194,18 @@ are verified on the maintainer's Mac and by the first push to `next`. A TestFlig
 sideloaded one are signed by different teams and so hold different Keychain keys: the manual says
 so (`docs/references/mobile.md`).
 
+To submit an already-uploaded release build to the **App Store** (production, not TestFlight), run
+the manual workflow `.github/workflows/app-store.yml` (`gh workflow run app-store.yml --ref main`,
+optional `-f version=X.Y.Z`, `-f notes="…"`, `-f release_type=AFTER_APPROVAL|MANUAL`,
+`-f submit=false` for draft-only). It runs `mobile/scripts/app-store.ts` in the same `testflight`
+environment (no new secrets), checks that the `VALID` build exists on App Store Connect and no other
+review is in flight, creates or reuses an editable iOS App Store version, attaches the build, sets
+`en-US` What's New (from `notes`, or commit subjects since the currently live App Store tag when
+omitted), and submits it through App Store Connect's `reviewSubmissions` API.
+
 ## Visual changelog & PR media
 
-UI pull requests can include static screenshots under `## Screenshots`
+UI pull requests can include static captures under `## Evidence`
 (`.github/pull_request_template.md`) for code review, or a uniform 16:9 demo reel generated with
 `/skill:pr-reel`. To keep release galleries visually uniform, `scripts/changelog.mjs` only picks
 up reels explicitly marked with `<!-- pr-reel -->` (linking a `preview.gif` thumbnail to its HD
@@ -228,7 +235,7 @@ optional Pine looks in `.agents/skills/pr-reel/looks/`), gates, and 2D (`--stage
 (Blender, with `scripts/ensure-model.mjs` fetching an optional CC-BY-4.0 laptop GLB into gitignored
 `.scratch/reel-assets/` with SHA-256 verification) assembly. Finished reels are published to a
 GitHub Gist as an HD `.mp4` plus a clickable thumbnail (`preview.gif` or hero poster frame) wrapped
-in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Screenshots`.
+in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Evidence`.
 
 ## npm publishing
 

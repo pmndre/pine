@@ -1,16 +1,24 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Agent, Pool, setGlobalDispatcher } from "undici";
+import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
+import { A2AWebRTCHost } from "./a2a-webrtc.ts";
 import { AgentManager, NO_MODEL } from "./agents.ts";
+import { DaemonAccess } from "./access/daemon.ts";
 import { Boards } from "./boards.ts";
-import { loadConfig, PINE_ROOT, type PineConfig, sharedFiles } from "./config.ts";
+import { loadConfig, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "./config.ts";
 import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
+import { MediaThumbs } from "./media-thumbs.ts";
 import { settleModel } from "./owner.ts";
+import { PeerManager } from "./peers.ts";
+import { PushService } from "./push.ts";
+import { RemoteShareManager } from "./remote-shares.ts";
+import { ShareManager } from "./shares.ts";
 import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
+import { pineVersion } from "./service.ts";
 import { SourceHost } from "./sources.ts";
 import { Approvals, audit, findTools, Redactor } from "./security.ts";
 import { Bus, compact, Kv, openDb, State, TaskStore } from "./store.ts";
@@ -31,6 +39,11 @@ export interface Pine {
 	approvals: Approvals;
 	sources: SourceHost;
 	schedules: Scheduler;
+	peers: PeerManager;
+	push: PushService;
+	access?: DaemonAccess;
+	shares: ShareManager;
+	remoteShares: RemoteShareManager;
 	/** What pine has to tell or ask its owner at a start. */
 	notices: Notices;
 	http?: HttpServer;
@@ -41,17 +54,41 @@ export interface Pine {
 	stop(): Promise<void>;
 }
 
-/**
- * pi does not time out a model stream that goes quiet after its headers. Give the model servers
- * their own connection pools with header and idle timeouts; everything else keeps the defaults.
- */
-function installModelTimeouts(cfg: PineConfig): void {
-	setGlobalDispatcher(
-		new Agent({
-			factory: (origin, opts) =>
-				new Pool(origin, modelOrigins.has(String(origin)) ? { ...opts, headersTimeout: cfg.limits.modelHeadersTimeoutMs, bodyTimeout: cfg.limits.modelStreamIdleMs } : opts),
-		}),
-	);
+// Embedded daemons can overlap and stop in either order. Never restore a closed dispatcher.
+const previousDispatcher = new Map<Dispatcher, Dispatcher>();
+const draining = new Set<Agent>();
+
+/** Give model streams their own header and idle timeouts; everything else keeps the defaults. */
+function installModelTimeouts({ modelHeadersTimeoutMs: headersTimeout, modelStreamIdleMs: bodyTimeout }: PineConfig["limits"]) {
+	const agent = new Agent({
+		factory: (origin, opts) => new Pool(origin, modelOrigins.has(String(origin)) ? { ...opts, headersTimeout, bodyTimeout } : opts),
+	});
+	previousDispatcher.set(agent, getGlobalDispatcher());
+	setGlobalDispatcher(agent);
+	return async () => {
+		const previous = previousDispatcher.get(agent)!;
+		previousDispatcher.delete(agent);
+		for (const [next, old] of previousDispatcher) if (old === agent) previousDispatcher.set(next, previous);
+		if (getGlobalDispatcher() === agent) setGlobalDispatcher(previous);
+		// A request through the global dispatcher can belong to another daemon. Leave it
+		// alone until it finishes or the last daemon stops.
+		const busy = () => Object.values(agent.stats).some((s) => s.size);
+		if (previousDispatcher.size && busy()) {
+			draining.add(agent);
+			const release = () => {
+				if (draining.has(agent) && !busy()) {
+					draining.delete(agent);
+					void agent.destroy();
+				}
+			};
+			agent.on("disconnect", release).on("connectionError", release);
+			return;
+		}
+		// close() waits for every response body to end. A live event stream may never end.
+		const dispose = previousDispatcher.size ? [agent] : [agent, ...draining];
+		if (!previousDispatcher.size) draining.clear();
+		await Promise.all(dispose.map((a) => a.destroy()));
+	};
 }
 
 function controlToken(cfg: PineConfig): string {
@@ -111,10 +148,13 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	} catch (e) {
 		log.warn(`could not bring pine's connection to your browser up to date: ${errText(e)}`);
 	}
-	installModelTimeouts(cfg);
-
+	// Until startup succeeds, unwind the same resources on an error as on a normal stop.
+	await using startup = new AsyncDisposableStack();
+	startup.defer(installModelTimeouts(cfg.limits));
 	const db = openDb(cfg.dataDir);
+	startup.defer(() => db.close());
 	const bus = new Bus(db, log.child("bus"));
+	startup.defer(() => bus.drain());
 	const token = controlToken(cfg);
 	redactor.add([token]);
 	bus.redact = (p) => redactor.deep(p);
@@ -141,18 +181,26 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		boards.scrub(secret);
 	};
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
+	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
+	const push = new PushService({ cfg, bus, approvals, agents, log: log.child("push") });
+	startup.defer(() => agents.stop());
+	startup.defer(() => peers.stop());
+	startup.defer(() => push.stop());
 	approvals.setContext((req) => agents.approvalContext(req));
-
+	const stopping = new AbortController();
 	const complete = async (o: CompleteOptions): Promise<string> => {
+		const signal = o.signal ? AbortSignal.any([stopping.signal, o.signal]) : stopping.signal;
+		signal.throwIfAborted();
 		const ref = o.model ?? cfg.defaults.model ?? Object.values(cfg.agents)[0].model;
 		if (!ref) throw new Error(NO_MODEL);
 		await agents.ensureModelsFresh();
 		const model = agents.resolveModel(ref);
 		const content: any[] = [{ type: "text", text: o.prompt }, ...(o.images ?? []).map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType }))];
-		const slot = await agents.limiterOf(ref).acquire(5);
+		const slot = await agents.limiterOf(ref).acquire(5, signal);
 		try {
-			const msg: any = await agents.models.completeSimple(model, { systemPrompt: o.system, messages: [{ role: "user", content, timestamp: Date.now() }] } as any, { signal: o.signal, sessionId: "pine-call" } as any);
+			signal.throwIfAborted();
+			const msg: any = await agents.models.completeSimple(model, { systemPrompt: o.system, messages: [{ role: "user", content, timestamp: Date.now() }] } as any, { signal, sessionId: "pine-call" } as any);
 			if (msg.stopReason === "error" || msg.stopReason === "aborted") throw new Error(msg.errorMessage ?? `model call ${msg.stopReason}`);
 			return (msg.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
 		} finally {
@@ -168,11 +216,179 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.sources = sources;
 	agents.notices = notices;
 	agents.router = router;
+	agents.peers = peers;
+	const a2aHost = new A2AWebRTCHost({
+		cfg,
+		manager: agents,
+		bus,
+		tasks,
+		peerId: peers.identity.peerId,
+		redact: (text) => redactor.text(text),
+		log: log.child("a2a"),
+	});
+	startup.defer(() => a2aHost.stop());
+	const shares = new ShareManager({
+		dataDir: cfg.dataDir,
+		bus,
+		log: log.child("shares"),
+		provider: {
+			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
+			agentMeta: (agentId) => {
+				const a = cfg.agents[agentId];
+				if (!a) return undefined;
+				const desc = purposeOf(a) || a.description || undefined;
+				return {
+					id: a.id,
+					...(a.color ? { color: a.color } : {}),
+					...(a.initials ? { initials: a.initials } : {}),
+					...(desc ? { description: desc } : {}),
+				};
+			},
+			conversationInfo: (agentId, session) => {
+				if (!cfg.agents[agentId]) return undefined;
+				const conv = agents.conversations(agentId, { ephemeral: true }).find((c) => c.session === session);
+				if (!conv) return undefined;
+				return {
+					session: conv.session,
+					name: conv.name,
+					outside: conv.outside,
+					expires: conv.expires,
+					folder: conv.folder,
+					model: conv.model ?? cfg.agents[agentId]?.model ?? cfg.defaults.model,
+					branch: conv.worktree?.branch,
+				};
+			},
+			ensureConversation: (agentId, session) => agents.ensureConversation(agentId, session),
+			listTasks: (agentId, session, limit) => tasks.list({ agent: agentId, session, limit }),
+			transcript: (taskId) => agents.transcript(taskId),
+			liveEvents: (agentId, session) => agents.liveEvents(agentId, session),
+			taskImage: (taskId, idx) => agents.taskImage(taskId, idx),
+			toolImage: (id) => agents.toolImage(id),
+			workspaceMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
+			probeWorkspaceMedia: (agentId, file, session) => agents.probeWorkspaceMediaForShare(agentId, file, session),
+			resizeMedia: (() => {
+				const thumbs = new MediaThumbs(cfg.dataDir);
+				return (pic, width) => thumbs.variant(pic, width);
+			})(),
+			redact: (text) => redactor.text(text),
+			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
+			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
+			roomImageRefs: (agentId, session, o) => agents.recentRoomImageRefs(agentId, session, o),
+			postGuestMessage: (o) => agents.postGuestMessage(o),
+			resetRoomChain: (agentId, session) => agents.resetRoomChain(agentId, session),
+			onGuestRoomMessage: (o) =>
+				agents.fanOutAmbientRoomAgents(o.agent, o.session, o.text, {
+					speaker: o.guestName,
+					fromGuestGrantId: o.grantId,
+					onlyMentioned: o.onlyMentioned,
+					excludeKeys: o.excludeKeys,
+					allowOwnGrant: o.allowOwnGrant,
+					generation: o.generation,
+				}),
+			onRoomAgentReplied: (o) => agents.chainRoomAgentReply(o),
+			postRoomAgentTurn: (o) => agents.postRoomAgentTurn(o),
+			onInviteCreated: (invite, info) => {
+				if (invite.session) {
+					const switchedToSafe = invite.role === "chat" && info?.firstChat ? agents.ensureSafeModeForShare(invite.agent, invite.session) : false;
+					agents.recordNotice({
+						agent: invite.agent,
+						session: invite.session,
+						label: "share: chat shared",
+						body: invite.role === "chat" ? "Can chat" : "View only",
+						meta: ["single-use", "24h", ...(switchedToSafe ? ["safe mode"] : [])],
+					});
+				}
+			},
+			onGuestJoined: (grant) => {
+				if (grant.session) {
+					agents.recordJoinEvent({
+						agent: grant.agent,
+						session: grant.session,
+						participant: { kind: "guest", name: grant.device, grantId: grant.id, role: grant.role },
+					});
+				}
+			},
+			onAgentJoined: ({ agent, session, grantId, guestName, remoteAgent }) => {
+				agents.recordJoinEvent({
+					agent,
+					session,
+					participant: {
+						kind: "remote-agent",
+						name: remoteAgent.id,
+						agentId: remoteAgent.id,
+						hostName: guestName,
+						grantId,
+						...(remoteAgent.color ? { color: remoteAgent.color } : {}),
+						...(remoteAgent.initials ? { initials: remoteAgent.initials } : {}),
+						sandboxed: true,
+					},
+				});
+			},
+			onGrantRevoked: (grantId) => void agents.cleanupGrantSessions(grantId),
+			askGuestAgent: (o) => agents.askGuestAgent(o),
+			a2a: a2aHost,
+		},
+	});
+	startup.defer(() => shares.stop());
+	const remoteShares = new RemoteShareManager({
+		dataDir: cfg.dataDir,
+		identity: peers.identity,
+		bus,
+		log: log.child("remote-shares"),
+		provider: {
+			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
+			canSee: (agentId) => agents.agentCanSee(agentId),
+			agentMeta: (agentId) => {
+				const a = cfg.agents[agentId];
+				if (!a) return undefined;
+				return {
+					id: a.id,
+					...(a.color ? { color: a.color } : {}),
+					...(a.initials ? { initials: a.initials } : {}),
+					...(a.description ? { description: a.description } : {}),
+				};
+			},
+			redact: (text) => redactor.text(text),
+			readAgentMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
+			readToolImage: (id) => agents.toolImage(id),
+			askLocalAgentSandboxed: ({ agent, roomId, text, from, roomContext, roomInstruction, images, ambient, onSpoke, signal }) =>
+				agents.askGuestAgent({
+					agent,
+					grantId: roomId,
+					guestName: from,
+					text,
+					...(roomContext ? { roomContext } : {}),
+					...(roomInstruction ? { roomInstruction } : {}),
+					...(images?.length ? { images } : {}),
+					...(ambient ? { ambient } : {}),
+					...(onSpoke ? { onSpoke } : {}),
+					signal,
+				}),
+			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),
+			onLeft: (shareId) => void agents.cleanupRemoteShareSessions(shareId),
+		},
+	});
+	startup.defer(() => remoteShares.stop());
+	agents.shares = shares;
+	agents.remoteShares = remoteShares;
+	peers.setShareManager(shares);
+	peers.setA2AProvider(a2aHost);
+	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));
+	let http: HttpServer | undefined;
+	let access: DaemonAccess | undefined;
+	startup.defer(async () => access?.stop());
+	startup.defer(async () => http?.stop());
+	startup.defer(() => router.stop());
 	router.start();
+	startup.defer(() => sources.stop());
 	await sources.start();
 	const timers = new Scheduler(cfg, bus, kv, log.child("timers"), router);
+	sources.onSubscriptionsPaused = (agentId, paused) => timers.setPaused(agentId, paused);
 	agents.schedules = timers;
+	startup.defer(() => timers.stop());
 	timers.start();
+	peers.start();
+	push.start();
 	// The tidying, at the start and every few hours (src/cleanup.ts): the event log and the log file keep to
 	// their window, and then what conversations and agents left behind goes by the owner's settings.
 	const runTidy = async () => {
@@ -186,6 +402,12 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		const t = await agents.tidy();
 		const oneOff = agents.pruneOneOff(window);
 		if (oneOff) log.info(`removed ${oneOff} one-off task record${oneOff === 1 ? "" : "s"} older than ${cfg.cleanup.eventDays} days`);
+		const stalePush = push.tidy();
+		if (stalePush) log.info(`removed ${stalePush} stale push device${stalePush === 1 ? "" : "s"}`);
+		const prunedShares = shares.prune((agentId, session) => Boolean(cfg.agents[agentId] && agents.conversations(agentId).some((c) => c.session === session)));
+		if (prunedShares.expiredInvites || prunedShares.orphanGrants) {
+			log.info(`pruned ${prunedShares.expiredInvites} expired share link(s) and ${prunedShares.orphanGrants} orphaned share grant(s)`);
+		}
 		const compacted = compact(db);
 		if (compacted) log.info("the database was compacted");
 		const said = [
@@ -200,6 +422,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			t.worktrees && `${t.worktrees} worktree${t.worktrees === 1 ? "" : "s"} no conversation worked in`,
 			events && `${events} old event${events === 1 ? "" : "s"}`,
 			media && `${media} old tool picture${media === 1 ? "" : "s"}`,
+			t.thumbs && `${t.thumbs} cached image thumbnail${t.thumbs === 1 ? "" : "s"}`,
 			logRolled && "rolled the log",
 		].filter(Boolean);
 		if (said.length) log.info(`tidied: ${said.join(", ")}`);
@@ -209,11 +432,24 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	tidy();
 	const pruner = setInterval(tidy, 6 * 3_600_000);
 	pruner.unref();
+	startup.defer(() => clearInterval(pruner));
+	startup.defer(() => stopping.abort());
 
-	let http: HttpServer | undefined;
 	if (cfg.http && opts.http !== false) {
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, log: log.child("http"), token, notices, tidy: runTidy });
+		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
+		const daemonLine = async () => {
+			if (!http) throw new Error("pine http control server is not running");
+			const base = `http://${loopbackHost}:${http.port || cfg.http!.port}`;
+			return JSON.stringify({ base, token, mode: "attached", started: false, home: cfg.home, version: pineVersion() });
+		};
+		access = new DaemonAccess({ dataDir: cfg.dataDir, bus, push, log: log.child("access"), daemon: daemonLine });
+		agents.accessService = () => access!.service();
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, access, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
+		const activePort = http.port || cfg.http.port;
+		peers.setControlTarget({ base: `http://${loopbackHost}:${activePort}`, token, home: cfg.home, version: pineVersion() });
+		startup.defer(() => peers.setControlTarget(undefined));
+		await access.start();
 	}
 
 	// A home whose model cannot answer while another one can (a sign-in with `pine login`, or a new home with no model yet):
@@ -230,20 +466,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const src = sources.list();
 	log.info(`pine is up: ${Object.keys(cfg.agents).length} agents, ${cfg.routes.length} routes, ${src.length} event sources (${src.filter((s) => s.running).length} running)`);
 
-	let stopped = false;
+	const running = startup.move();
+	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, notices, http, token, warnings, complete,
-		async stop() {
-			if (stopped) return;
-			stopped = true;
-			clearInterval(pruner);
-			timers.stop();
-			await sources.stop();
-			router.stop();
-			await http?.stop();
-			await agents.stop();
-			await bus.drain();
-			db.close();
-		},
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, access, shares, remoteShares, notices, http, token, warnings, complete,
+		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

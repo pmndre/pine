@@ -1,92 +1,99 @@
 ---
 name: pr-reel
 description: Record a short demo reel of a Pine feature (2D or 3D via pinned device-reel) for a pull request description and release changelog. Use when a contributor asks for a PR demo video, mini-reel, or animated showcase of a UI change.
+argument-hint: "--pr <N> [--direction <slug|slug/look>] [--lighting <slug>] [--camera <slug>] [--mode <3d|2d>] [--device <id>] [--theme <name>]"
 ---
 
 # Pine PR Reel
 
-Pine-specific adapter for [`device-reel`](../device-reel/SKILL.md): how to capture Pine on throwaway state, optional Pine looks and assets, and how to attach the finished reel to a PR with `<!-- pr-reel -->` markers so `scripts/changelog.mjs` picks it up in GitHub Releases and `CHANGELOG.md`.
+Pine adapter for [`device-reel`](../device-reel/SKILL.md): captures Pine on throwaway state, consumes canonical brand directions/looks/audio from `@pmndre/brand`, enforces release variety, and attaches reels to PRs via `<!-- pr-reel -->` markers for `scripts/changelog.mjs`.
 
-All film mechanics — brief (`brief.json`), look resolution (`reel-looks`), human gates, legibility checks, rendering (`reel-render-shot`), and assembly (`reel-assemble`) — belong to `device-reel`. Follow `device-reel/SKILL.md` verbatim rather than overriding its workflow or hardcoding a single look, device, or camera rig.
+All film mechanics (`brief.json`, look resolution, lighting rigs, camera optics, human gates, rendering, assembly) belong to `device-reel`. Follow `device-reel/SKILL.md` verbatim instead of overriding its workflow.
 
-## 1. Restore and load `device-reel`
+## Layer boundary
 
-Restore the pinned `device-reel` skill from `skills-lock.json` if it is not installed locally yet (gitignored so it stays out of git):
+| Layer | Owner | Owns |
+| --- | --- | --- |
+| Brand | [`pmndre/brand`](https://github.com/pmndre/brand) (`@pmndre/brand`) | Logos, fonts, CSS tokens, SFX kit, N:M `directions/` & shared `looks/` (`lighting.allowedProfiles`, default `wallpaper.source`) |
+| Film engine | `.agents/skills/device-reel/` | Brief checks, Blender rendering, studio lighting rigs (`lighting.json`), camera optics (`cameras.json`), assembly |
+| Pine adapter | `.agents/skills/pr-reel/` | Pine capture harnesses, 3D model catalog, `check-variety.mjs`, `resolve-da.mjs`, Pine card templates, `compile-release.mjs`, `preview-next-compilation.mjs`, PR/gallery conventions |
 
-```bash
-[ -d .agents/skills/device-reel ] || npx --yes skills install --frozen-lockfile -a universal -a claude-code
-```
+Never hardcode upstream brand/film catalogs here — query `resolve-da.mjs --list/--list-looks`, `check-variety.mjs --show`, and `ensure-model.mjs --list`. `scripts/brand.mjs` resolves `@pmndre/brand` with zero snapshots (`--brand-dir` -> `PINE_BRAND_DIR` -> `../brand` -> `~/.cache/pmndre-brand`).
 
-Read `.agents/skills/device-reel/SKILL.md` and run its workflow in `<repo>/reel/<slug>/` (gitignored by `/reel/`). Its commands live in `.agents/skills/device-reel/bin/` (`reel-doctor`, `reel-config`, `reel-looks`, `reel-brief-check`, `reel-contact-sheet`, `reel-render-shot`, `reel-assemble`).
+## 1. Setup `device-reel`
 
-## 2. Brief choices for Pine PRs
-
-During `device-reel`'s brief step, choose mode, devices, look, and theme to fit the feature rather than repeating one template across PRs:
-
-- **3D & 2D mix & pacing:** Use both **3D** (Blender with a curated device model from the catalog below) and crisp **2D** (`reel-assemble --stage edit`) to keep PR galleries and feeds varied. Prefer crisp **3D** (~2/3 of reels, with subtle, restrained screen reflections that never obscure the UI) for multi-pane desktop showcases, layouts, mobile/tablet, or full workflows, and reserve **2D** (~1/3 of reels) for tight micro-interactions, dense text/hovercards, or tooltips where 3D adds no value. Match duration to complexity: `6–10 s` for single-beat demos, and **`11–13 s`** for multi-step workflows (e.g. prompt -> tool call -> pane reveal -> edit -> preview -> save) so every beat reads comfortably without rushing.
-- **UI/feature-first tight framing (the star is the app/feature, NOT the device or room):** Frame close enough that the active UI feature, panel, popover, or dialog fills **~75–90%+ of the frame** and reads effortlessly even on a small mobile feed. One bezel edge/corner plus a thin sliver of OS chrome and studio backdrop is plenty of 3D hardware context — **never pull back to show the whole device, 3–4 bezel edges, monitor stand, keyboard, or large studio walls** at the expense of UI size.
-- **Devices & variety:** Match where the feature lives — Desktop, Mobile (`mobile/`), Web (`web/`), or TUI — and when several devices fit the feature, actively rotate across models, brands (Apple, Samsung, Lenovo, Dell), and form factors (16:10/16:9 laptops, 16:9 displays, tablets, modern flagship phones/foldables) rather than defaulting to the same MacBook across consecutive PRs. Avoid ultrawide monitors (`samsung-odyssey-oled-g9`, `dell-ultrasharp`) and retired phones (`google-pixel-7-pro`).
-- **Per-release studio backdrop (intra-release homogeneity, inter-release rotation):** All PR reels targeting the **same release** share one consistent studio backdrop (`look`, `surface`, `lighting`, `backdrop` — e.g. a warm textured mid-light architectural room `Y ~ 150–195` contrasting cleanly with dark UIs) so release galleries, *What's new* bento cards, and compiled social videos feel visually homogeneous. When a **new release** begins, switch to a fresh studio backdrop that clears the **per-release cooldown** (avoid washed-out or high-glare looks such as `slate-atelier`). To make Pine's own `looks/` folder discoverable by `reel-looks`, either register it once (`reel-config add looks <repo>/.agents/skills/pr-reel/looks`) or copy the chosen `.md` into `<film>/looks/`.
-- **Pine UI theme:** Prefer dark themes by default (`tokyo-night`, `catppuccin-mocha`, `dracula`, `nord`, `gruvbox-dark`, `rose-pine`, `kanagawa`, `one-dark-pro`), using light themes only when a PR specifically showcases light-mode styling, and vary themes across consecutive PRs.
-- **Generic anti-repetition cooldown (per-release backdrop + per-reel variety):** Before locking a brief, pass the target release tag (`--release <vX.Y.Z>`) to `node .agents/skills/pr-reel/scripts/check-variety.mjs --history <state-or-perf.json> --release <vX.Y.Z> --show` to inspect both `lockedByRelease` (studio backdrop already chosen for this release — reuse it!) and `blockedByParam` (blocked values across prior releases for `look`/`surface`/`lighting`/`backdrop` and across prior reels for `device`, `brand`, `formFactor`, `theme`, `mode`, `cameraMove`, or any custom key), then validate with `--release <vX.Y.Z> --candidate '<json>'` (exits non-zero on any violation). Defaults: `look` cooldown **6 releases** (`surface`/`lighting`/`backdrop` **3 releases**, locked within the same release), `device` 4 reels, `theme` 4 reels, `brand` 2 reels, `formFactor` 1 reel (alternates laptop/display without blocking desktop PRs), `polarity` allows unlimited dark themes (caps consecutive light themes at 2), `mode` never 2 consecutive `2d`, and **cooldown 3 automatically for every other parameter**.
-
-## 3. Pine app-launch and capture recipe
-
-- **Desktop:** Copy `templates/capture.ts` into `<film>/capture.ts` and adapt the seeded threads, theme, viewport/scale, and scripted beats to the brief.
-  - Run Pine desktop (`desktop/scripts/preview.ts`) against a throwaway daemon home and mock model server (`baseline/tests/mock.mjs`) — never touch the contributor's real Pine home or Chrome profile.
-  - Launch **Chrome for Testing** directly in modern headless mode (`.../Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --headless=new --use-mock-keychain --password-store=basic --user-data-dir=<tmp> --remote-debugging-port=<port>` on macOS; `chrome` on Linux) via `spawn()` so CDP captures render with the full browser engine at 2× DPI without opening a window, Dock icon, or stealing focus (set `PINE_REEL_HEADED=1` only when debugging a capture locally).
-  - Seed realistic repositories, sidebar groups, and formatted replies (never `Echo:`, placeholder stubs, startup onboarding welcome messages, or leaked temp paths like `/private/var/folders/...` / `pine-reel-home-...` in visible text or `<input>`/`<textarea>` `placeholder`/`value` attributes).
-  - **Authentic OS chrome & desktop backdrop (never hand-drawn/invented):** keep Pine framed with real OS context rather than dropping OS chrome to fullscreen. On the host OS (e.g. macOS on a Mac), extract real 256×256 PNG app icons directly from installed `.icns` bundles via `sips`, use real system wallpapers (`/System/Library/Desktop Pictures/`), and capture real background windows in an isolated throwaway browser profile (dismissing consent/watch-history interstitials; never capture personal messaging/accounts without replacing 100% of interior content) — never hand-draw rough/cartoonish Docks, widgets, or mock desktop apps in HTML/SVG. On non-host OSes (Windows, Linux, iPadOS, Android), use authentic OS reference captures/assets/icons.
-- **Mobile / Web / TUI:** Capture from the real client on a throwaway daemon home using the same privacy and isolation rules.
-
-## 4. Optional 3D device models
-
-If a 3D brief calls for a device model and the contributor has not supplied a local `.glb`, fetch any SHA-256-verified model from Pine's multi-brand catalog (14 devices: laptops, displays, phones, foldables, and tablets across Apple, Samsung, Google, Lenovo, and Dell) once into gitignored `.scratch/reel-assets/` (or override via `PINE_REEL_DEVICE_GLB` / `PINE_REEL_LAPTOP_GLB` / `--model`):
+Restore the pinned `device-reel` skill from `skills-lock.json` if missing locally:
 
 ```bash
-node .agents/skills/pr-reel/scripts/ensure-model.mjs --list
-node .agents/skills/pr-reel/scripts/ensure-model.mjs --device <id>   # defaults to macbook-pro-16
+[ -d .agents/skills/device-reel ] || npx --yes skills install --frozen-lockfile -a universal
 ```
 
-Copy the printed `credit` object into `<film>/brief.json`'s `credits`, and use the returned `screenMaterial` / `screenMesh` (and `outerScreenMaterial` for foldables) to bind the captured footage cleanly in Blender. Keep screen reflections subtle and restrained (`Emission Strength = 1` with low `Specular IOR Level ~0.05–0.12`, `Coat Weight <= 0.1`, studio lights angled away from the screen normal, and disable heavy reflective glass overlays) so 3D screens stay natural without casting a milky glare band over the UI. Models flagged `nonCommercial: true` (`CC-BY-NC` / `CC-BY-NC-SA`) are suitable for open-source PR/release demos; stick to `nonCommercial: false` models for commercial promotional assets. Build Blender scenes directly from the brief and the chosen look `.md` per `device-reel` steps 5–6.
+Work inside `<repo>/reel/<slug>/` (gitignored). `device-reel` CLIs live in `.agents/skills/device-reel/bin/`.
 
-## 5. Mandatory post-render video QA gate (before publishing)
+## 2. Brief & variety rules
 
-Never publish a Gist or edit a PR until the **final assembled `<slug>.mp4`** (not just pre-render test stills) passes all visual and technical sanity checks:
+- **3D vs 2D mix:** ~2/3 **3D** (multi-pane, layouts, mobile/tablet, full workflows) and ~1/3 **2D** (`reel-assemble --stage edit` for tight micro-interactions, dense text/hovercards).
+- **Output defaults:** `1920x1080` @ `60 fps` (`1080p60`, Cycles `24-32` samples + adaptive sampling + GPU OIDN `denoising_use_gpu = True`) encoded as **10-bit HEVC (`libx265 -tag:v hvc1 -preset slow -tune grain -crf 8`, explicit BT.709 `yuv420p10le`)**, `--audio auto` (app/TTS audio and/or `@pmndre/brand` SFX), `6-10 s` single-beat or `11-13 s` multi-step. Keep the 10-bit HEVC master for YouTube (or upscale `:flags=lanczos` at compilation time), and let `scripts/social-post.mjs` transcode to 8-bit H.264 (`-tune grain`) automatically at upload time for X and LinkedIn.
+- **UI-first framing:** Active UI fills **~75-90%+** with one bezel edge/corner, thin studio sliver (~8-12%), and authentic OS chrome — never pull back to full chassis or large walls.
+- **Direct aha-moment scenario:** Start directly in the live app at rest and trigger the feature's core interaction right away. Do **not** pad reels with Settings toggles, model-download progress, or contextual nudge banners unless the PR itself is specifically about that setup or nudge UI.
+- **Device mix:** Start every release on `mobile` (or the next mobile-compatible PR), cover `mobile`/`tablet`/`desktop`, rotate brand & form factor (`ensure-model.mjs --list`). Prefer `google-pixel-9-pro` for Pixel reels; ban ultrawides and `google-pixel-7-pro`.
+- **Pine UI theme:** Dark default, rotated across consecutive PRs; light only for light-mode PRs.
+- **Release-locked axes** (`brief.json` + `pr-reels-state.json`):
+  - `direction` + `look`: `@pmndre/brand` (`resolve-da.mjs --list` / `--list-looks`).
+  - `palette`: `"pmndre"` default (zero cross-release cooldown); opt-in MTB overrides (`--palette`, `--from-media`, `--seed`) remain available.
+  - `lighting`: off-cooldown `device-reel` rig allowed by the look's `lighting.allowedProfiles`.
+  - `camera`: off-cooldown `device-reel` optical profile (`cameraMove` stays per-reel).
+- **Variety gate (`check-variety.mjs`):** SSOT for cooldowns, look allowlists, and device mix. Run before locking `brief.json` (retired reels ignored; pass `--ignore-pr <N>` on refilms):
 
-1. **Inspect `sheet.jpg` AND at least 2 full-resolution (`1280x720`) frames extracted directly from `<slug>.mp4`** (tiny contact-sheet tiles hide glare and text defects):
-   - **No blank / all-black / all-white / uniform studio frames** — verify the device is actually in frame and facing the camera (not showing the back casing or an empty backdrop).
-   - **No distracting screen glare or washed-out contrast** — subtle glass reflection is fine, but reject and adjust lighting/shader if any reflection band or milky veil washes out contrast or hurts screencast legibility (especially on dark themes).
-   - **UI/feature fills the frame (~75–90%+) with anchored hardware context** — reject any distant wide shot where hardware bezels/chassis or studio room consume >25–30% of the frame or shrink the UI text, AND reject any tight close-up that collapses into a raw frameless 2D crop with zero bezel edge or studio backdrop strip; keep at least one bezel edge/corner + thin studio sliver (~8–12%) + OS chrome anchored in every shot.
-   - **Upright, unmirrored, legible UI text** — read real words on screen across every shot (first, middle, and last frame) to catch flipped UVs (`v` inverted), mirrored text, clipped modals/tooltips, or heavy aspect-ratio stretching.
-   - **Clean, realistic UI & authentic OS chrome** — every beat of the PR change is visible and sharp, with zero personal data, placeholder stubs, startup onboarding banners, or leaked temp paths (`/private/var/folders/...`, `/tmp/pine-reel-home-...`). Reject visibly fake or hand-drawn OS chrome (cartoonish Dock/taskbar icons, invented widgets, or mock desktop apps on a host OS where real capture is available; authentic cross-OS reference assets pass).
-2. **Basic technical sanity (`ffprobe` + size):**
-   - Confirm `1280x720`, `30 fps`, expected duration (`6–10 s` for single-beat demos, `11–13 s` for multi-step workflows), silent, and non-trivial bitrate/file size (an unusually tiny MP4 like `< 300 KB` for a 3D reel is a strong red flag for frozen or uniform/blank frames).
-   - Confirm animated `preview.gif` is `< 5 MB` (GitHub Camo limit).
+```bash
+node .agents/skills/pr-reel/scripts/check-variety.mjs \
+  --history <state-or-perf.json> --release <vX.Y.Z> [--look <slug>] --show
 
-If any check fails, fix the orientation, UVs, framing, or capture and re-render before publishing.
-
-## 6. Attach to the PR (`## Screenshots`)
-
-After `device-reel` finishes and `sheet.jpg` passes local review:
-
-1. **Choose the PR thumbnail** (shown at `210px` wide in GitHub Releases and `CHANGELOG.md` via `scripts/changelog.mjs`). Ask the contributor if not already specified, defaulting to whichever reads best for the PR:
-   - a compact 16:9 animated `preview.gif` (kept under GitHub Camo's 5 MB limit) when motion tells the story:
-     ```bash
-     ffmpeg -y -v error -i <slug>.mp4 \
-       -vf "fps=10,scale=420:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
-       -loop 0 preview.gif
-     ```
-   - or a single crisp hero frame (`poster.png` / `.jpg`) when one frame communicates the UI more clearly.
-   - Reserve `sheet.jpg` for internal cut review unless the contributor asks for it (its tiles shrink to ~70px in the release gallery).
-2. **Host** `<slug>.mp4` and the chosen thumbnail on a GitHub Gist (`gh gist create` + `git push` of the binary files) to obtain immutable raw commit URLs — unless the contributor prefers local files for manual GitHub drag-and-drop.
-3. **Update the PR body** under `## Screenshots` (or `## Evidence`) via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->` so `scripts/changelog.mjs` picks up only `pr-reel` demos in GitHub Releases and `CHANGELOG.md`:
-
-```markdown
-<!-- pr-reel -->
-[![<short description> — click to watch HD MP4](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<thumbnail>)](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4)
-<!-- /pr-reel -->
+node .agents/skills/pr-reel/scripts/check-variety.mjs \
+  --history <state-or-perf.json> --release <vX.Y.Z> \
+  --surfaces mobile,tablet,desktop --candidate '<json>'
 ```
 
-4. **Deliver** the local MP4 path, PR link, asset credits from `brief.json`, and — if useful and not skipped — a 1-sentence lowercase builder-to-builder English X post draft.
-5. **Log to the reels gallery (when maintaining a shared gallery Gist/index)**: keep entries in flat reverse-chronological order with a release marker on shipped headings only (`## 🚀 PR #<N> — ...` if released, plain `## PR #<N> — ...` if unreleased; when a PR ships, prefix its heading with `🚀 ` and recompute its TOC anchor slug because GitHub turns the stripped-emoji leading space into `#-pr-<N>--...`) and a top collapsible `<details><summary>Table of contents (N PRs)</summary>` using GFM task-list checkboxes (`- [x]` released / `- [ ]` unreleased, hiding `<li>` bullets so there is no double-dot collision, with exact GitHub anchor slugs `heading.toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, "").replace(/ /g, "-")`, release tag, `@author`, and date — since GitHub Gists lack a native TOC button), and on each entry include `- Date: YYYY-MM-DD`, `- Release:` (linking the published stable release tag once shipped, or `unreleased (<targetRelease>)` beforehand), `- Author:` (or `- Authors:` when multiple human PR/commit authors contributed, linking `[@<login>](https://github.com/<login>)`, excluding bots/AI co-authors), `- PR:`, `- Gist:`, `- HD MP4:`, `- X post:` (1-sentence lowercase English description + PR URL), `- Social:` (links to the published X and LinkedIn posts once published, preserved across re-renders), `- Prompt:` (concise beat-by-beat English scenario passed to drive `/pr-reel` — what was understood from the PR and scripted across shots), a fenced `bash` block with the complete `/pr-reel` parameters (`--pr`, `--release`, `--mode`, `--device`, `--brand`, `--form-factor`, `--theme`, `--polarity`, `--look`, `--surface`, `--lighting`, `--backdrop`, `--camera-move`, `--resolution`, `--fps`, `--duration`, `--engine`, `--samples`, `--no-raytracing`), and the clickable preview embed. Omit `<details>` on clean 1-shot reels (1 published version, no notable review round-trip); when `>= 2` versions exist, append to `<details><summary>Versions & review round-trips (N versions)</summary>` preserving every prior version (`v1`, `v2`, ...) with UTC timestamp, immutable raw MP4 link, file size, and QA reviewer sub-agent verdicts / owner critiques (or `<details><summary>Review round-trips</summary>` when a 1-version reel had a notable pre-render QA fix or post-release critique, without duplicating the `v1` MP4 link).
+## 3. End-to-end workflow
+
+1. **Resolve direction & look (`resolve-da.mjs`):**
+   ```bash
+   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction <slug> --look <slug> --apply-brief reel/<slug>/brief.json
+   eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction <slug> --look <slug> --env)"
+   ```
+   Wallpaper & compilation options: [references/compilation.md](references/compilation.md).
+
+2. **Capture Pine & fetch 3D model:**
+   Use throwaway state (Desktop `pine-driver`, headless iOS/iPadOS Simulator, headless Android Emulator, Web/TUI) and `scripts/ensure-model.mjs`. Recipes & audio: [references/capture.md](references/capture.md).
+
+3. **Render & assemble (`device-reel` — two-tier autonomous `preview` -> `max`):**
+   Follow `device-reel/SKILL.md` (`reel-brief-check`, `reel-render-shot`, `reel-contact-sheet`, `reel-assemble --camera <slug>`), wiring locked `lighting` + `configure_screen_material` and `camera` (`apply_camera_profile`). Keep PR reels **title-free** (UI from frame 0).
+   - **P1 — Fast preview (`quality: "preview"`):** after Stage A stills pass, render a crisp `1080p30` draft from the `1080p60` `shot.blend` (`reel-render-shot --percent 100 --samples 16 --step 2` + `reel-assemble --step 2` -> `1920x1080 @ 30 fps`, 10-bit HEVC `crf 8`), verify motion/audio QA, upload immediately to Cloudflare R2 (`scripts/upload-r2.mjs`) + PR `<!-- pr-reel -->` + `01-next.md`, and remove the draft `shots/<name>/graded/` PNGs (preserving `edit/`, `shot.blend`, `cuts.json`, `brief.json`, and `audio/`). Never pause for human approval.
+   - **P2 — Idle max upgrade (`quality: "max"`, drain-first & preemptible):** once no untriaged/unrendered P1 PRs remain on `origin/next`, render full `1080p60` (`reel-render-shot --percent 100 --samples 32` — `24-32` samples with GPU OIDN enabled automatically — + `reel-assemble`, resumable frame-by-frame if preempted by a new P1 PR), verify full `1080p60` QA, upload updated media to Cloudflare R2 (`scripts/upload-r2.mjs`), refresh PR + `01-next.md`, and mark `quality: "max"`. **Keep `shots/<name>/graded/*.png`, `shot.blend`, `edit/`, `cuts.json`, `audio/`, and `assets/` on disk** after P2 (delete only throwaway `test-stills/` / `sequence/`) so any encoding, audio, or card tweak re-encodes in seconds instead of re-rendering Blender.
+   - **Deferred frame pruning (`scripts/prune-reel-frames.mjs`):** never prune raw frames of unreleased reels. Once a release's social posts are published (`release-social-state.json`), keep raw frames for **2 days** when free disk space is sufficient (`>= 50 GiB`), and prune published releases immediately under disk pressure (`< 50 GiB`, oldest published first).
+
+4. **Post-render QA gate:**
+   Inspect `sheet.jpg` + **>= 2 full-res `1920x1080` frames** from `<slug>.mp4` (30 fps for P1 preview, 60 fps for P2 max), and verify `ffprobe` (`hevc`, `yuv420p10le`, `bt709`) / `preview.gif < 5 MB`. Checklist: [references/qa-and-gallery.md](references/qa-and-gallery.md).
+
+5. **Attach, log & reconcile:**
+   Host media (`<slug>.mp4`, `preview.gif`, `poster.png`, `sheet.jpg`) on Cloudflare R2 via `scripts/upload-r2.mjs`, wrap in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Evidence`, record a concise `cardTitle` (2–5 words, `<= 32` chars) + optional `cardSubtitle` (`<= 55` chars) in `pr-reels-state.json` for release intertitles, update the gallery Gist (`01-next.md`), group stacked PR chains (`scripts/group-stacked-prs.mjs`, 1 reel on the top PR unless `<!-- pr-reel-standalone -->`), and retire/refilm superseded unreleased reels before tagging. Spec: [references/qa-and-gallery.md](references/qa-and-gallery.md).
+
+## 4. Release compilation
+
+Compile PR reels with Pine intro, feature intertitles, outro, transitions, and MP4 chapters via `scripts/compile-release.mjs` (or `scripts/social-post.mjs --compile-titles`):
+
+```bash
+node .agents/skills/pr-reel/scripts/compile-release.mjs \
+  --direction <slug> --look <slug> --direction-mode full \
+  --out release-<tag>.mp4 --tag <tag> --manifest clips.json
+```
+
+Full CLI flags, wallpaper sources, opt-in palette derivation, MP4 chapters, and rolling pre-release preview (`preview-next-compilation.mjs`, drain-first + preemptible + reusable via `--compiled-video`): [references/compilation.md](references/compilation.md).
+
+## Reference files
+
+| File | Contents |
+| --- | --- |
+| [references/capture.md](references/capture.md) | Desktop, headless iOS/iPadOS & Android capture, Web/TUI, 3D models (`ensure-model.mjs`), `@pmndre/brand` SFX |
+| [references/qa-and-gallery.md](references/qa-and-gallery.md) | Visual & `ffprobe` QA gate, PR embed, Gist gallery layout, intra-release retire/refilm reconciliation |
+| [references/compilation.md](references/compilation.md) | `compile-release.mjs`, `preview-next-compilation.mjs` & `resolve-da.mjs` workflows, wallpaper sources, opt-in `derive-palette.mjs`, transitions, MP4 chapters |

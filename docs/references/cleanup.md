@@ -8,21 +8,29 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 
 | Category | Path / scope | Removal rule | Setting |
 |---|---|---|---|
-| Idle conversations | `agents/<id>/sessions/` | Days without a message. Never removes `main`, pinned, grouped, open-tab, subscribed, scheduled, route-named, or goal/swarm conversations | `cleanup.conversationDays` |
+| Idle conversations | `agents/<id>/sessions/` | Days without a message. Never removes `main`, pinned, zoned, open-tab, subscribed, scheduled, route-named, or goal/swarm conversations | `cleanup.conversationDays` |
+| Archived conversations | `agents/<id>/sessions/`, `data/peers/chats/` | Days after placing a conversation in the Archive zone before permanent removal (`0`: keep forever) | `cleanup.archiveDays` |
 | Ephemeral sessions | `data/pine.db`, `agents/<id>/sessions/_tasks/` -> `trash/<agent>/sessions/` | Days after finishing before moving standalone `_t...` runs (from `fresh: true` subscriptions, `session: "new"` schedules/routes, etc.) to Pine's trash, where they wait for `trashDays` before permanent deletion | `cleanup.ephemeralDays` |
 | Sub-agent & delegate logs | `agents/<id>/sessions/_tasks/` | Days after completion (or with parent conversation); final answer stays in thread | `cleanup.runDays` |
-| Agent temp files | `sandbox/<id>/tmp/` (`$TMPDIR`) | Days since last write; active background-command outputs stay | `cleanup.scratchDays` |
+| Agent temp files & browser downloads | `sandbox/<id>/tmp/` (`$TMPDIR`), `data/downloads/<id>/` | Days since last write; active background-command outputs stay | `cleanup.scratchDays` |
 | Agent caches | `sandbox/<id>/` (`.npm`, `.pnpm-store`, `.yarn/cache`, `.bun/install/cache`, `.cargo/registry`, `.gradle/caches`, `.m2/repository`, `.nuget/packages`, `go/pkg/mod/cache`, `.cache/*`, `Library/Caches/*`, Windows `AppData/Local/*` caches) | Oldest-modified caches removed whole until total fits cap | `cleanup.cacheMb` |
 | Swept workspace folders | Folders listed in `cleanup.folders` | Days since last write (permanent; respects `cleanup.protect`, never skill folders) | `cleanup.folders` |
-| Design workspaces | `agents/<id>/designs/` | Days since last file change; workspaces open in an active conversation stay | `cleanup.designDays` |
+| Design workspaces | `agents/<id>/designs/` and `conversations/*/designs/` | Days since last file change; workspaces open in an active conversation stay | `cleanup.designDays` |
 | Workspace tidying | Agent workspace | Released by agent + conversation consensus + main-agent `clean_workspace` + unused for `idleDays` | `cleanup.tidy`, `cleanup.idleDays`, `cleanup.reviewDays` |
 | Pine trash | `~/.pine/trash/<agent>/` (metadata in `data/trash.json`) | Days after trashing (`0`: permanent deletion immediately) | `cleanup.trashDays` |
 | Received source files | `data/sources/<name>/` | Days kept (even if source is stopped; source's own `keepDays` takes precedence; deleting source removes files at once) | `cleanup.receivedDays` |
-| Event log, tool media, reset copies, one-off tasks, answered questions | `data/pine.db`, `data/media/` | Older than event retention window | `cleanup.eventDays` |
+| Event log, tool media, reset copies, one-off tasks, answered questions | `data/pine.db`, `data/media/tool/` | Older than event retention window | `cleanup.eventDays` |
+| Image thumbnails | `data/media/thumbs/` | Cached responsive `?w=` image variants capped at 128 MB and 14 days (oldest evicted first on periodic tidy) | Fixed |
 | Daemon log | `data/pine.log` | Drops older half when size exceeds cap | `cleanup.logMb` |
 | Abandoned worktrees | `.pine/worktrees/` | Removed once merged and clean; unmerged folded after threshold | `cleanup.worktreeDays` |
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |
+| Peer chat transcripts | `data/peers/chats/` | Days without a message (pruned on periodic tidy; identity and peer config stay) | `cleanup.conversationDays` |
+| Shared conversation grants | `data/shares/shares.json` | Expired 24 h invite links and grants for deleted/moved conversations pruned on periodic tidy (caps: 10 pending links/conv, 25 grants/conv, 200 global) | Fixed |
+| Shared room backing sessions | `agents/<id>/sessions/` (`room-live-*`, `share-*~u`) | Hidden backing sessions removed at once when you leave the room or revoke a grant, and pruned on periodic tidy once idle past `ephemeralDays` | `cleanup.ephemeralDays` |
 | ACP session map | `acp/<id>/sessions.json` | Keeps 200 most recent entries (the ACP program manages `acp/<id>/home` itself; [acp.md](acp.md)) | Fixed |
+| Mobile push devices | `data/push-devices.json` | Max 32 devices; removes devices inactive for 90 days or reporting invalid tokens (`410`) | Fixed |
+| On-device neural voice packs | App-private storage (`<userData>/voices/` on Desktop, `filesDir/voice-models/` on Android, `Application Support/pine/voice-models/` on iOS) | On-demand downloads capped at 300 MB total; stale partial files pruned on startup; delete individual packs in **Settings > General > Speech voice** | Fixed |
+| On-device wake-word model | App-private storage (`<userData>/voices/wake-word/` on Desktop, `filesDir/wake-word/` on Android, `Application Support/pine/wake-word/` on iOS) | On-demand download (~5 MB on disk); stale staging folders pruned on startup; delete in **Settings > General > Wake word** | Fixed |
 
 ## Settings
 
@@ -31,6 +39,7 @@ Numeric values are whole days or megabytes. `0` means **never** (except `trashDa
 | Key | Default | Scope | Meaning |
 |---|---|---|---|
 | `cleanup.conversationDays` | `7` | Global + agent | Days inactive before removing eligible conversations (legacy alias: `limits.conversationDays`). |
+| `cleanup.archiveDays` | `7` | Global + agent | Days conversations stay in the Archive zone before automatic deletion (`0`: keep forever). |
 | `cleanup.ephemeralDays` | `1` | Global + agent | Days after finishing before moving standalone ephemeral (`_t...`) sessions to Pine's trash, where they wait for `cleanup.trashDays` before permanent deletion (`0`: keep until `cleanup.eventDays`). |
 | `cleanup.runDays` | `7` | Global + agent | Days to keep sub-agent/delegated step logs after completion. |
 | `cleanup.scratchDays` | `7` | Global + agent | Days before deleting temp files in `sandbox/<id>/tmp`. |
@@ -39,7 +48,7 @@ Numeric values are whole days or megabytes. `0` means **never** (except `trashDa
 | `cleanup.idleDays` | `14` | Global + agent | Minimum unused days before `tidy: "auto"` moves a released file to trash. |
 | `cleanup.trashDays` | `7` | Global + agent | Days trashed workspace files and ephemeral sessions stay in `~/.pine/trash/<agent>` (`0`: permanent delete immediately). |
 | `cleanup.receivedDays` | `7` | Global + agent | Days to keep files received by event sources (overridden by a source's own `keepDays`). |
-| `cleanup.designDays` | `30` | Global + agent | Days untouched design workspaces in `agents/<id>/designs` stay before removal (`0`: forever). |
+| `cleanup.designDays` | `30` | Global + agent | Days untouched design workspaces (session and agent-scoped) stay before removal (`0`: forever). |
 | `cleanup.folders` | `{}` | Agent only | Map of workspace-relative folder to days (`1`–`3650`), e.g. `{ "audio": 2 }`. Cannot target workspace root, skill folders, or a `protect` path (a protected subfolder inside a swept folder is allowed). |
 | `cleanup.protect` | `[]` | Agent only | Workspace-relative files/folders never removed by tidying, sweeps, `release_files`, or `remove`. |
 | `cleanup.reviewDays` | `7` | Global only | Days between automatic weekly workspace reviews (`0`: off). |
@@ -95,8 +104,8 @@ Calling `cleanup` with no mutating arguments reads current settings (classified 
 ## Storage inspection and CLI
 
 `storage` and `pine storage` break down disk usage into:
-- **pine itself**: `database` (`pine.db`, `-wal`, `-shm`), `log`, `media` (tool images), `snapshots` (`/undo`), `sources` (received files).
-- **Per agent**: `conversations`, `runs` (sub-agent logs), `workspace`, `designs` (`agents/<id>/designs`), `trash`, `temp` (`scratch`), `caches`, and rest of private `home`.
+- **pine itself**: `database` (`pine.db`, `-wal`, `-shm`), `log`, `media` (tool images), `thumbs` (cached responsive image thumbnails in `data/media/thumbs/`), `snapshots` (`/undo`), `sources` (received files), `peers` (direct peer chat transcripts in `data/peers/chats/`).
+- **Per agent**: `conversations`, `runs` (sub-agent logs), `workspace`, `designs` (session and agent-scoped designs), `trash`, `temp` (`scratch`), `caches`, and rest of private `home`.
 - **Abandoned worktrees**: unowned/unmerged worktrees under `.pine/worktrees/`.
 
 | Command / UI | Action |
@@ -139,9 +148,10 @@ Renaming an agent moves its trash folder and metadata; removing an agent deletes
 ## Abandoned worktrees
 
 - Removing a conversation deletes any merged, clean worktree (and clean merged sub-task worktrees) immediately. Unmerged/dirty worktrees stay and notify you once.
-- Merged and clean abandoned worktrees are removed on the next tidy pass.
-- Unmerged abandoned worktrees are folded after `cleanup.worktreeDays` (default `7`): uncommitted changes are committed to `pine/<name>` (never auto-staging untracked symlinks), the folder is removed, and the branch stays.
-- Open sub-task worktrees (`worktree` on `subagent`/`delegate`) stay without auto-committing while their parent conversation lives (manageable via `remove_worktree`); if the parent is removed first, unmerged ones follow abandoned-worktree rules.
+- Tidy removes a clean checkout as merged only if it's on `pine/<name>` and pine can [verify the merge](coding.md#a-worktree-for-a-conversation). Cleanup skips checkouts with `assume-unchanged` or `skip-worktree` flags because Git can hide edits to those files. If the folder is missing, pine keeps unmerged branches and preserves Git's worktree registration if it may hold staged changes or a detached commit.
+- After `cleanup.worktreeDays` (default `7`), pine tries to fold remaining worktrees: commit changes, skip untracked symlinks, remove the folder and keep the branch. If you checked out another branch, switch back to `pine/<name>` before folding. Pine saves a detached `HEAD` only if it can fast-forward `pine/<name>` to it. Otherwise, merge the detached commits first.
+- Folding stops before staging anything if there's an unresolved conflict, if you edited a file after staging it, or if you recreated a file after staging its deletion. Resolve conflicts and commit the versions you want to keep, then try again.
+- Open sub-task worktrees (`subagent`/`delegate`) don't auto-commit while their parent conversation exists. The agent can remove them with `remove_worktree`. Tidy can remove a clean one once its new commits have merged. If you delete the parent conversation, abandoned-worktree rules apply.
 - Foreign worktrees under `.pine/worktrees/` (from another pine instance or older version) are listed in `storage` but never auto-removed. Legacy unowned sub-agent worktrees fold on startup; merged `pine/<name>-sub` branches are deleted.
 
 ## Never removed automatically
@@ -156,7 +166,7 @@ Renaming an agent moves its trash folder and metadata; removing an agent deletes
 
 | Symptom | Fix |
 |---|---|
-| Conversation vanished | Exceeded `cleanup.conversationDays`. Pin/group important threads or raise the limit. |
+| Conversation vanished | Exceeded `cleanup.conversationDays` (or `cleanup.archiveDays` in Archive). Pin or place important threads in a custom zone, or raise the limit. |
 | Packages re-download repeatedly | Agent caches exceed `cleanup.cacheMb`; raise it for that agent. |
 | Needed workspace file was trashed | Restore via **Settings > Storage > Trash > Put back** (marks `keep` automatically). If moved manually from `~/.pine/trash/<agent>/`, call `release_files` with `keep` or note it in `MEMORY.md`. |
 | Nothing gets tidied from a workspace | Agent has not released files, or `cleanup.tidy` is `ask`/`off`. Ask main agent to run a review to see why each file stayed. |

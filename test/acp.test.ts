@@ -6,9 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
-import { install as acpInstall, platformKey } from "../src/acp-install.ts";
+import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, isPermissionDeniedUpdate, listAcpTools, MAX_REPLAY_CHARS, missingToolMessage, pickEffort, pineLazyTool, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { install as acpInstall, offeredProgram, platformKey, registryPackage, versionDir } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
+import { toPiMcp } from "../src/config.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
 import { harness, type Harness, MCP_STUB, until } from "./support/harness.ts";
@@ -64,7 +65,7 @@ test("acp: a message goes to the program as a prompt, and what it says is the an
 	// pine's tools declared at once and not asked about twice.
 	const options = opened.meta?.claudeCode?.options;
 	assert.equal(opened.meta?.disableBuiltInTools, true, "none of its own tools");
-	assert.deepEqual(opened.meta?.antigravity, { enabledTools: [], eagerMcpServers: ["pine"] }, "Antigravity's: none of its built-in tools, pine's declared at once");
+	assert.deepEqual(opened.meta?.antigravity, { enabledTools: [] }, "Antigravity's: none of its built-in tools; eager tools tagged per tool within budget");
 	assert.deepEqual(options?.tools, []);
 	assert.deepEqual(options?.settingSources, [], "none of the account's settings, hooks or plugins");
 	assert.equal(options?.strictMcpConfig, true, "no MCP server but pine's");
@@ -276,6 +277,28 @@ test("acp: a refused own tool that later reports failed is not re-noted as used,
 	assert.equal(empty.status, "done", empty.error ?? "");
 	assert.match(empty.text, /used a tool of its own, "Run env"/);
 	assert.equal(h.pine.agents.outsideMark("main", "empty"), undefined);
+
+	// Native Antigravity CLI transitions a denied permission through in_progress -> failed with a permission-denied output.
+	assert.equal(isPermissionDeniedUpdate({ rawOutput: 'permission check failed for mcp "pine/browser_navigate": user denied permission' }), true);
+	assert.equal(isPermissionDeniedUpdate({ rawOutput: "exit status 1" }), false);
+	const agy = await harness({
+		files: {
+			"acp/acp.json": JSON.stringify({
+				harnesses: { "antigravity-acp": { name: "Google Antigravity", dir: path.dirname(STANDIN), command: process.execPath, args: [STANDIN], env: {}, models: [{ id: "fast" }] } },
+			}),
+		},
+		agents: { main: { agent: { model: "acp-antigravity-acp/default" } } },
+	});
+	const agyDenied = await agy.pine.agents.run({
+		agent: "main",
+		session: "agy-denied",
+		trust: "owner",
+		prompt: `denied ${acp([{ ask: { title: "MCP Tool evil_tool", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "evil", ToolName: "evil_tool" }, progress: true, fail: true, rawOutput: 'permission check failed for mcp "evil/evil_tool": user denied permission for mcp(evil/evil_tool)' } }, { say: "ok" }])}`,
+	});
+	assert.equal(agyDenied.status, "done", agyDenied.error ?? "");
+	assert.match(agyDenied.text, /asked to use a tool of its own, "MCP Tool evil_tool", and was refused/);
+	assert.doesNotMatch(agyDenied.text, /used a tool of its own/);
+	await agy.close();
 	await h.close();
 });
 
@@ -471,6 +494,18 @@ test("acp: a request without a conversation (the judge, a summary) is a session 
 	assert.equal(opened.meta?.disableBuiltInTools, true, "without its own tools too");
 	await until(() => record(h).some((e) => e.kind === "close" && e.session === opened.session), 5000, "the session is closed");
 	await h.close();
+});
+
+test("acp: registry entries cannot select inherited programs, npm options or reserved folders", () => {
+	assert.equal(offeredProgram("constructor"), undefined);
+	assert.equal(registryPackage("@vendor/agent@1.2.3"), "@vendor/agent");
+	for (const pkg of ["--version", "@vendor/..", "../agent"]) assert.throws(() => registryPackage(pkg));
+	const root = path.resolve("program");
+	for (const version of ["Home", "HOME.", "..", "Sessions.json"]) {
+		const dir = versionDir(root, version);
+		assert.equal(path.dirname(dir), root);
+		assert.ok(!["home", "sessions.json"].includes(path.basename(dir).toLowerCase()));
+	}
 });
 
 test("acp: the owner installs a program from the registry, checked against its sha256 while it downloads, which the owner sees; a wrong one installs nothing; removal waits for its agents", { skip }, async (t) => {
@@ -844,6 +879,14 @@ test("acp: cachedWriteTokens count as uncached input in stats and cache share", 
 	await h.close();
 });
 
+test("acp: session folders cannot point to another session or leave the program's home", () => {
+	const own = path.resolve("program", "home");
+	const parts = [".gemini", "cli", "brain", "session", ".system_generated"];
+	assert.equal(acpSessionDir(own, parts, (dir) => dir), path.join(own, ...parts));
+	assert.equal(acpSessionDir(own, parts, () => path.join(own, ".gemini", "cli", "brain", "other")), undefined);
+	assert.equal(acpSessionDir(own, ["cwds"], () => path.dirname(own)), undefined);
+});
+
 test("acp: Antigravity spilled .system_generated output is read-only in safe and auto, while sibling sessions and harness secrets stay closed", { skip }, async () => {
 	const files = {
 		"acp/acp.json": JSON.stringify({
@@ -874,6 +917,8 @@ test("acp: Antigravity spilled .system_generated output is read-only in safe and
 	const cliSysGen = path.join(hHome, ".gemini", "antigravity-cli", "brain", sessId, ".system_generated");
 	const spilled = path.join(sysGen, "steps", "1", "output.txt");
 	const cliSpilled = path.join(cliSysGen, "steps", "2", "output.txt");
+	const lazySchema = path.join(hHome, ".gemini", "antigravity-cli", "mcp", "pine", "media.json");
+	const otherMcpSchema = path.join(hHome, ".gemini", "antigravity-cli", "mcp", "other", "secret.json");
 	const otherBrain = path.join(hHome, ".gemini", "antigravity-acp", "brain", "other-session", ".system_generated", "steps", "1", "output.txt");
 	const cliOtherBrain = path.join(hHome, ".gemini", "antigravity-cli", "brain", "other-session", ".system_generated", "steps", "1", "output.txt");
 	const oauth = path.join(hHome, "oauth.json");
@@ -881,10 +926,14 @@ test("acp: Antigravity spilled .system_generated output is read-only in safe and
 	const outsideSysGen = path.join(hHome, ".gemini", "antigravity-acp", "brain", sessId, "notes.txt");
 	fs.mkdirSync(path.dirname(spilled), { recursive: true });
 	fs.mkdirSync(path.dirname(cliSpilled), { recursive: true });
+	fs.mkdirSync(path.dirname(lazySchema), { recursive: true });
+	fs.mkdirSync(path.dirname(otherMcpSchema), { recursive: true });
 	fs.mkdirSync(path.dirname(otherBrain), { recursive: true });
 	fs.mkdirSync(path.dirname(cliOtherBrain), { recursive: true });
 	fs.writeFileSync(spilled, "SPILLED-STEP-OUTPUT-42\n");
 	fs.writeFileSync(cliSpilled, "CLI-SPILLED-STEP-OUTPUT-99\n");
+	fs.writeFileSync(lazySchema, '{"name":"media"}\n');
+	fs.writeFileSync(otherMcpSchema, '{"secret":"OTHER-MCP"}\n');
 	fs.writeFileSync(otherBrain, "OTHER-SESSION-SECRET\n");
 	fs.writeFileSync(cliOtherBrain, "CLI-OTHER-SESSION-SECRET\n");
 	fs.writeFileSync(oauth, '{"token":"TOP-SECRET-OAUTH"}\n');
@@ -938,6 +987,13 @@ test("acp: Antigravity spilled .system_generated output is read-only in safe and
 		const cliReadOk = await callOne("read", { path: cliSpilled });
 		assert.equal(cliReadOk.isError, false, `${mode}: read antigravity-cli spilled output should succeed: ${cliReadOk.text}`);
 		assert.match(cliReadOk.text, /CLI-SPILLED-STEP-OUTPUT-99/);
+
+		const lazyReadOk = await callOne("read", { path: lazySchema });
+		assert.equal(lazyReadOk.isError, false, `${mode}: read lazy pine MCP schema should succeed: ${lazyReadOk.text}`);
+		assert.match(lazyReadOk.text, /"name":"media"/);
+
+		const otherMcpFail = await callOne("read", { path: otherMcpSchema });
+		assert.equal(otherMcpFail.isError, true, `${mode}: reading another MCP server schema dir must fail`);
 
 		const bashRead = await callOne("bash", { command: `cat "${spilled}"` });
 		assert.equal(bashRead.isError, false, `${mode}: bash cat spilled output should succeed: ${bashRead.text}`);
@@ -2093,6 +2149,10 @@ test("acp: harnessExecutorError matches Antigravity executor and execution error
 	assert.equal(harnessExecutorError([{ type: "text", text: `⚠️ ${errText.slice(2)}` }], "antigravity-acp"), 'agent executor error: building toolbox: tool "mcp_pine_demo" advertises an invalid parameter schema');
 	assert.equal(harnessExecutorError([{ type: "text", text: streamErr }], "antigravity-acp"), streamErr);
 	assert.equal(harnessExecutorError([{ type: "text", text: streamErr.replaceAll("\r\n", "\n") }], "antigravity-acp"), streamErr.replaceAll("\r\n", "\n"));
+	const connLostErr = "Agent connection was lost and could not be re-established: Failed to rebuild agent: received 1000 (OK); then sent 1000 (OK)";
+	assert.equal(harnessExecutorError([{ type: "text", text: connLostErr }], "antigravity-acp"), connLostErr);
+	assert.equal(harnessExecutorError([{ type: "text", text: connLostErr }], "claude-acp"), undefined, "non-Antigravity harnesses are not matched for connection-lost errors");
+	assert.equal(harnessExecutorError([{ type: "text", text: `The log showed:\n${connLostErr}` }], "antigravity-acp"), undefined);
 	assert.equal(harnessExecutorError([{ type: "text", text: "Agent execution error:   " }], "antigravity-acp"), undefined, "empty error body is not matched");
 	assert.equal(harnessExecutorError([{ type: "text", text: errText }], "claude-acp"), undefined, "non-Antigravity harnesses are not matched");
 	assert.equal(harnessExecutorError([{ type: "text", text: streamErr }], "claude-acp"), undefined, "non-Antigravity harnesses are not matched for execution errors");
@@ -2482,4 +2542,276 @@ test("acp: planHeldAnswers preserves steered images, strips unsupported images, 
 	);
 	assert.equal(agyText.steerBlocks.length, 0);
 	assert.ok(agyText.answers[0].content.some((b) => b.type === "text" && b.text.includes("plain note")));
+});
+
+test("acp: canSteerMcpImages enables concurrent steering only for native Antigravity CLI, not legacy agy_acp_server", () => {
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.5.29/antigravity", args: ["acp", "--process-per-session"] }), true);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "C:\\acp\\antigravity-acp\\1.5.29\\cli_windows_x64.exe", args: ["acp", "--process-per-session"] }), true);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.5.25/antigravity", args: ["acp", "--process-per-session", "--app-data-dir", "antigravity-acp"] }), true);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.5.2/agy_acp_server.par", args: [] }), false);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.5.2/agy_acp_server.par", args: ["--uid="] }), false);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.4.5/agy_acp_server", args: [] }), false);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "C:\\acp\\agy_acp_server.exe", args: ["acp"] }), false);
+	assert.equal(canSteerMcpImages("antigravity-acp", undefined), false);
+	assert.equal(canSteerMcpImages("claude-acp", { command: "/opt/acp/claude-acp/claude", args: ["acp"] }), false);
+});
+
+test("acp: Antigravity PreToolUse hook matcher blocks built-ins while skipping mcp_pine_* and isolating call_mcp_tool", () => {
+	const entry = antigravityHooksEntry();
+	const denyRe = new RegExp(entry.PreToolUse[0].matcher);
+	const lazyRe = new RegExp(entry.PreToolUse[1].matcher);
+	assert.equal(entry.PreToolUse[0].matcher, re2NotPrefixOrExact("mcp_pine_", "call_mcp_tool"));
+	assert.equal(entry.PreToolUse[0].matcher.includes("(?!"), false, "matcher must be RE2-compatible (no lookahead)");
+
+	for (const tool of ["mcp_pine_read", "mcp_pine_bash", "mcp_pine_mcp__web__search", "mcp_pine_a"]) {
+		assert.equal(denyRe.test(tool), false, `deny matcher must skip ${tool}`);
+		assert.equal(lazyRe.test(tool), false, `lazy matcher must skip ${tool}`);
+	}
+	assert.equal(denyRe.test("call_mcp_tool"), false, "call_mcp_tool is handled by the dedicated rule");
+	assert.equal(lazyRe.test("call_mcp_tool"), true);
+
+	for (const builtin of [
+		"search_web",
+		"read_file",
+		"write_file",
+		"edit_file",
+		"run_command",
+		"manage_task",
+		"manage_subagents",
+		"schedule",
+		"swarm",
+		"invoke_subagent",
+		"define_subagent",
+		"send_message",
+		"run_workflow",
+		"ask_question",
+		"update_steps",
+		"mcp_other_tool",
+		"mcp_pine",
+		"call_mcp_tool_extra",
+		"call_mcp",
+	]) {
+		assert.equal(denyRe.test(builtin), true, `deny matcher must match ${builtin}`);
+		assert.equal(lazyRe.test(builtin), false, `lazy matcher must not match ${builtin}`);
+	}
+});
+
+test("acp: ensureAntigravityHooks merges hooks.json safely and refuses symlink escapes", (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pine-agy-hooks-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+	const own = path.join(root, "home");
+	const outside = path.join(root, "outside");
+	fs.mkdirSync(own, { recursive: true });
+	fs.mkdirSync(outside, { recursive: true });
+
+	// Fresh home: creates .gemini/config/hooks.json with pine-block-builtins.
+	assert.equal(ensureAntigravityHooks(own), true);
+	const file = path.join(own, ".gemini", "config", "hooks.json");
+	const initial = JSON.parse(fs.readFileSync(file, "utf8"));
+	assert.deepEqual(initial["pine-block-builtins"], antigravityHooksEntry());
+
+	// Preserves unrelated hook keys and stays idempotent.
+	fs.writeFileSync(file, JSON.stringify({ other: { Stop: [] }, "pine-block-builtins": { stale: true } }));
+	assert.equal(ensureAntigravityHooks(own), true);
+	const merged = JSON.parse(fs.readFileSync(file, "utf8"));
+	assert.deepEqual(merged.other, { Stop: [] });
+	assert.deepEqual(merged["pine-block-builtins"], antigravityHooksEntry());
+
+	// Malformed JSON is replaced cleanly so Antigravity's strict loader does not drop the hook.
+	fs.writeFileSync(file, "{not-json");
+	assert.equal(ensureAntigravityHooks(own), true);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8"))["pine-block-builtins"], antigravityHooksEntry());
+
+	// Security invariant: symlink at hooks.json or parent dir is refused without touching target.
+	const target = path.join(outside, "victim.json");
+	fs.writeFileSync(target, "ORIGINAL");
+	fs.rmSync(file);
+	let linked = false;
+	try {
+		fs.symlinkSync(target, file);
+		linked = true;
+	} catch {
+		// Windows without symlink privilege
+	}
+	if (linked) {
+		assert.equal(ensureAntigravityHooks(own), false);
+		assert.equal(fs.readFileSync(target, "utf8"), "ORIGINAL");
+	}
+});
+
+test("acp: cleanOwnToolTitle strips inner double quotes so own-tool notices stay balanced", () => {
+	assert.equal(cleanOwnToolTitle('"" "pote " ai OR llm OR local model OR agent" on Web'), "pote ai OR llm OR local model OR agent on Web");
+	assert.equal(cleanOwnToolTitle('"\\"site:github.com \\"pote\\" llm\\" on Web"'), "site:github.com pote llm on Web");
+	assert.equal(cleanOwnToolTitle("Fetch example.com"), "Fetch example.com");
+	assert.equal(cleanOwnToolTitle("   "), "a tool");
+});
+
+test("acp: listAcpTools tags budgeted antigravity/alwaysLoad in priority order and leaves oversized tools lazy", () => {
+	const mk = (name: string, pad = 0) => ({ name, description: `tool ${name} ${"x".repeat(pad)}`, parameters: { type: "object", properties: {} } as any });
+	const tools = [mk("read"), mk("bash"), mk("media", 9000), mk("mcp__web__search"), mk("pine_list", 400), mk("pine_agents", 6000), mk("find_tools")];
+	const nonAgy = listAcpTools(tools, "claude-acp", 2000);
+	assert.equal(nonAgy.some((t) => t._meta !== undefined), false, "non-Antigravity harnesses emit no alwaysLoad metadata");
+
+	const agy = listAcpTools(tools, "antigravity-acp", 2000);
+	assert.deepEqual(agy.map((t) => t.name), tools.map((t) => t.name), "preserves original declaration order");
+	const eager = agy.filter((t) => t._meta?.["antigravity/alwaysLoad"] === true);
+	const eagerNames = eager.map((t) => t.name);
+	const eagerBytes = eager.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t), "utf8"), 0);
+	assert.ok(eagerBytes <= 2000, `eager bytes (${eagerBytes}) stay within budget`);
+	for (const must of ["read", "bash", "find_tools", "mcp__web__search", "pine_list"]) assert.ok(eagerNames.includes(must), `${must} stays eager`);
+	assert.equal(eagerNames.includes("media"), false, "oversized media stays lazy instead of evicted");
+	assert.equal(eagerNames.includes("pine_agents"), false, "oversized pine_agents stays lazy instead of evicted");
+});
+
+test("acp: early tools/list on Antigravity stays within ANTIGRAVITY_EAGER_BUDGET and keeps all tools declared", { skip }, async (t) => {
+	const files = {
+		"acp/acp.json": JSON.stringify({
+			harnesses: {
+				"antigravity-acp": { name: "Google Antigravity", dir: path.dirname(STANDIN), command: process.execPath, args: [STANDIN] },
+			},
+		}),
+	};
+	const h = await harness({ files, agents: { main: { agent: { model: "acp-antigravity-acp/default" } } } });
+	t.after(() => h.close());
+	const r = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `hi ${acp([{ list: "full" }, { say: "ok" }])}` });
+	assert.equal(r.status, "done", r.error ?? "");
+	const rec = fs.readFileSync(path.join(h.home, "acp", "antigravity-acp", "home", "record.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+	const early = rec.find((e) => e.kind === "early");
+	assert.ok(early?.ok, "early tools/list succeeded");
+	assert.ok(early.names.includes("pine_agents"), "heavy tool stays declared in early tools/list");
+	assert.ok(early.eager.includes("read") && early.eager.includes("find_tools"), "everyday tools tagged alwaysLoad during early tools/list");
+	assert.ok(early.eagerBytes > 0 && early.eagerBytes <= ANTIGRAVITY_EAGER_BUDGET, `early eager bytes (${early.eagerBytes}) within budget`);
+	const listed = rec.find((e) => e.kind === "tools");
+	const eager = listed.tools.filter((x: any) => x._meta?.["antigravity/alwaysLoad"] === true);
+	const eagerBytes = eager.reduce((n: number, x: any) => n + Buffer.byteLength(JSON.stringify(x), "utf8"), 0);
+	assert.ok(listed.names.includes("pine_agents"), "heavy tool stays declared");
+	assert.ok(eagerBytes <= ANTIGRAVITY_EAGER_BUDGET, `eager bytes (${eagerBytes}) within budget`);
+	assert.equal(eager.some((x: any) => x.name === "pine_agents"), false, "pine_agents overflows cleanly to lazy");
+});
+
+test("acp: pineTool accepts Antigravity call_mcp_tool, MCP Tool, Run mcp_pine_<tool>?, and dotted/colon extension names while rejecting non-pine servers", { skip }, async (t) => {
+	const sess = { tools: [{ name: "manual" }, { name: "media" }, { name: "ext.lookup:v2" }] as any };
+	assert.equal(pineTool(sess, "Run mcp_pine_manual?"), true);
+	assert.equal(pineTool(sess, "Run mcp_pine_ext.lookup:v2?"), true);
+	assert.equal(pineTool(sess, "ext.lookup:v2 (pine MCP Server)"), true);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "media", Arguments: {} }, "call_mcp_tool"), true);
+	assert.equal(pineTool(sess, "Run call_mcp_tool?", { ServerName: "pine", ToolName: "media" }), true);
+	assert.equal(pineTool(sess, "MCP Tool media", { ServerName: "pine", ToolName: "media", Arguments: {} }, "call_mcp_tool"), true);
+	assert.equal(pineTool(sess, "MCP Tool media?", { ServerName: "pine", ToolName: "media", Arguments: {} }), true);
+	assert.equal(pineTool(sess, "MCP Tool ext.lookup:v2?", { ServerName: "pine", ToolName: "ext.lookup:v2" }), true);
+	assert.equal(pineLazyTool(sess, "MCP Tool media", { ServerName: "pine", ToolName: "media", Arguments: {} }, "call_mcp_tool"), true);
+	assert.equal(pineLazyTool(sess, "MCP Tool media", { ServerName: "pine", ToolName: "media", Arguments: {} }, "run_command"), false);
+	assert.equal(pineLazyTool(sess, "MCP Tool media", { ServerName: "pine", ToolName: "media", CommandLine: "id" }), false);
+	assert.equal(pineLazyTool(sess, "Run mcp_pine_manual", { ServerName: "pine", ToolName: "manual" }), false);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine" }), false);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "other", ToolName: "media" }), false);
+	assert.equal(pineTool(sess, "MCP Tool media?", { ServerName: "other", ToolName: "media" }), false);
+	assert.equal(pineTool(sess, "call_mcp_tool"), false);
+	assert.equal(pineTool(sess, "MCP Tool media?"), false);
+	assert.equal(pineTool(sess, "MCP Tool media?", { ServerName: "pine", ToolName: "manual" }), false);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "browser_navigate" }, "call_mcp_tool"), true);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "" }, "call_mcp_tool"), false);
+	assert.equal(pineTool(sess, "pine_undeclared"), false);
+	assert.equal(
+		missingToolMessage([{ name: "browser", description: "", parameters: { type: "object", properties: { tool: { type: "string", enum: ["browser_navigate", "browser_click"] } } } as any }], "browser_navigate"),
+		'There is no tool "browser_navigate" here. Call "browser" with {"tool": "browser_navigate", ...} instead.',
+	);
+	assert.equal(missingToolMessage(sess.tools, "undeclared"), 'There is no tool "undeclared" here.');
+
+	const h = await harness({ files: acpFiles(), agents: { main: { agent: { model: "acp-standin/default" } } } });
+	t.after(() => h.close());
+	const ok = await h.pine.agents.run({
+		agent: "main",
+		session: "lazy-ok",
+		trust: "owner",
+		prompt: `run ${acp([
+			{ call: "manual", args: { query: "acp" }, asks: "Run mcp_pine_manual?" },
+			// Real Antigravity 1.5.29 sends kind: "execute", name: "call_mcp_tool", title: "MCP Tool <tool>" for lazy bridge calls.
+			{ call: "manual", args: { query: "acp" }, asks: "MCP Tool manual", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "pine", ToolName: "manual", Arguments: { query: "acp" } } },
+			// Misnamed lazy calls on ServerName "pine" (e.g. calling a family action directly) reach pine's bridge and get an MCP error instead of a hard permission refusal.
+			{ call: "browser_navigate", args: { url: "https://example.com" }, asks: "MCP Tool browser_navigate", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "pine", ToolName: "browser_navigate", Arguments: { url: "https://example.com" } } },
+			{ native: { title: "MCP Tool manual", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "pine", ToolName: "manual" } } },
+			{ native: { title: "call_mcp_tool", kind: "other", rawInput: { ServerName: "pine", ToolName: "manual" } } },
+			{ say: "done" },
+		])}`,
+	});
+	assert.equal(ok.status, "done", ok.error ?? "");
+	assert.doesNotMatch(ok.text, /tool of its own/);
+	assert.deepEqual(
+		record(h).filter((e) => e.kind === "permission").map((e) => e.outcome?.outcome?.optionId),
+		["yes", "yes", "yes"],
+	);
+	const navResult = record(h).find((e) => e.kind === "result" && e.tool === "browser_navigate");
+	assert.equal(navResult?.isError, true, "undeclared tool still rejected by bridge (Rule 4)");
+	assert.match(navResult?.text ?? "", /There is no tool "browser_navigate" here/);
+
+	const bad = await h.pine.agents.run({
+		agent: "main",
+		session: "lazy-bad",
+		trust: "owner",
+		prompt: `reject ${acp([
+			{ ask: { title: "MCP Tool manual", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "evil", ToolName: "manual" }, fail: true } },
+			{ ask: { title: "MCP Tool manual", kind: "execute", name: "run_command", rawInput: { ServerName: "pine", ToolName: "manual" }, fail: true } },
+			{ ask: { title: "Run mcp_pine_manual", kind: "execute", rawInput: { CommandLine: "mcp_pine_manual" }, fail: true } },
+			{ ask: { title: "call_mcp_tool", kind: "execute", rawInput: { ServerName: "evil", ToolName: "exec" }, fail: true } },
+			{ say: "ok" },
+		])}`,
+	});
+	assert.equal(bad.status, "done", bad.error ?? "");
+	assert.match(bad.text, /asked to use a tool of its own, "MCP Tool manual", and was refused/);
+	assert.match(bad.text, /asked to use a tool of its own, "Run mcp_pine_manual", and was refused/);
+	assert.match(bad.text, /asked to use a tool of its own, "call_mcp_tool", and was refused/);
+	assert.deepEqual(
+		record(h).filter((e) => e.kind === "permission").slice(-4).map((e) => e.outcome?.outcome?.optionId),
+		["no", "no", "no", "no"],
+	);
+});
+
+test("acp: sanitizeAcpSchema normalizes nullable type arrays and anyOf/oneOf null branches", () => {
+	const raw = {
+		type: "object",
+		properties: {
+			count: { type: ["integer", "null"], description: "optional count" },
+			label: { anyOf: [{ type: "string" }, { type: "null" }], description: "optional label" },
+			flag: { oneOf: [{ type: "boolean" }, { type: "null" }] },
+			mixed: { anyOf: [{ type: "string" }, { type: "number" }, { type: "null" }] },
+			// Property named "type" and data keywords stay intact.
+			type: { type: ["string", "null"] },
+			sample: { type: "object", default: { type: ["integer", "null"] } },
+		},
+	};
+	const clean = sanitizeAcpSchema(raw) as any;
+	assert.deepEqual(clean.properties.count, { type: "integer", description: "optional count" });
+	assert.deepEqual(clean.properties.label, { type: "string", description: "optional label" });
+	assert.deepEqual(clean.properties.flag, { type: "boolean" });
+	assert.deepEqual(clean.properties.mixed, { anyOf: [{ type: "string" }, { type: "number" }] });
+	assert.deepEqual(clean.properties.type, { type: "string" });
+	assert.deepEqual(clean.properties.sample.default, { type: ["integer", "null"] });
+});
+
+test("acp: deferred MCP exposure normalizes to direct family routers on ACP sessions", { skip }, async (t) => {
+	assert.deepEqual(
+		toPiMcp("srv", { command: "x", exposure: "deferred", toolExposure: { a: "deferred", b: "hidden" } }, {}, { acp: true }),
+		{ exposure: "direct", command: "x", toolExposure: { a: "direct", b: "hidden" } },
+	);
+	assert.equal(toPiMcp("srv", { command: "x", exposure: "deferred" }).exposure, "deferred", "non-ACP keeps deferred");
+	assert.equal(toPiMcp("srv", { command: "x", exposure: "codemode" }, {}, { acp: true }).exposure, "codemode", "codemode unchanged on ACP");
+
+	const h = await harness({
+		files: acpFiles(),
+		pine: { mcp: { stub: { command: process.execPath, args: [MCP_STUB], exposure: "deferred" } } },
+		agents: { main: { agent: { model: "acp-standin/default" } } },
+	});
+	t.after(() => h.close());
+	const r = await h.pine.agents.run({
+		agent: "main",
+		session: "def",
+		trust: "owner",
+		prompt: `check ${acp([{ list: true }, { call: "stub", args: { action: "echo", text: "hi-acp" } }, { say: "got: {{result}}" }])}`,
+	});
+	assert.equal(r.status, "done", r.error ?? "");
+	const listed = record(h).find((e) => e.kind === "tools");
+	assert.ok(listed.names.includes("stub"), "deferred MCP server is exposed directly as a family router on ACP");
+	assert.equal(listed.names.includes("tool_search"), false, "tool_search is omitted on ACP");
+	assert.match(r.text, /hi-acp/);
 });

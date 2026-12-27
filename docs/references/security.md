@@ -18,7 +18,7 @@ Each agent has a mode for owner conversations. All agents (main and non-main) de
 | `auto` | Off (full user account and network; default for all agents) | Hard Red Lines, high-risk setup/admin confirms, LAN browser hosts, per-app `computer` control, explicit `permissions` `ask` rules, and `approve` lists |
 | `safe` | On (agent folders only) | Same as `auto`, plus out-of-sandbox access (`request_access`), loopback browser hosts, and non-local or agent-wide setup |
 | `manual` | On (where the OS has one) | Every mutating, outbound, or setup action unless allowed "Always here" or via a saved permission rule, plus out-of-sandbox access |
-| `bypass` | Off | None for routine calls, Hard Red Lines, LAN browser hosts, or app control; still hard-blocks pine home/code/port, cloud metadata IPs, and `deny` rules, and still confirms secret `inputs` dialogs, `remove_agent`, host code, auth, retention shortening, and shared `board_remove` |
+| `bypass` | Off | None: zero permission dialogs and no path, folder, `pineOwn`, browser-local, cloud-metadata, control-port, `bashDeny`, or `permissions` `deny` restrictions (only `question` prompts and secret-token `inputs` / interactive sign-in flows prompt you) |
 | `plan` | Same as underlying mode | None: non-`look` actions are refused without asking |
 
 ### Action matrix
@@ -31,12 +31,12 @@ Each agent has a mode for owner conversations. All agents (main and non-main) de
 | Editing files outside workspace (`~/...`), shell network access (`curl`, `git push`) | runs | runs | asks once per path / net | asks | refused |
 | Hard Red Lines (`curl \| sh`, `rm -rf /\|~`, `git push --force`/`-f`/`+ref`, `sudo`, `chmod`/`chown -R /\|~`, persistence hooks, writes to `~/.ssh`, `~/.aws`, `.git/config`, `.git/hooks`, shell rc) | runs | asks | asks | asks | refused |
 | Routine setup/admin (`create_agent`, `rename_agent`, schedules, skills, remote MCP without secrets, routine `update_agent`/`set_setting`) | runs | runs | asks (non-local/global) | asks | refused |
-| High-risk confirms (host code, trust elevation, secrets dialogs, `remove_agent`, retention shortening, shared `board_remove`) | secrets, host-code installs, auth, `remove_agent`, retention, shared `board_remove` still ask | asks | asks | asks | refused |
+| High-risk confirms (host code, trust elevation, secrets dialogs, `remove_agent`, retention shortening, shared `board_remove`) | runs (only secret `inputs` / sign-in token prompts ask) | asks | asks | asks | refused |
 | Bundled browser loopback (`127.0.0.1`, `localhost`, `::1`) | runs | runs (unless `ask`/`deny` rule) | asks once per `host:port` | asks once per `host:port` | refused |
 | Bundled browser LAN / private hosts (`.local`, `.internal`, RFC1918) | runs | asks once per `host:port` | asks once per `host:port` | asks once per `host:port` | refused |
-| Cloud metadata IPs (`169.254.169.254`, `fe80::/10`, `fd00:ec2::254`, `metadata.google.internal`) and pine's control port | blocked | blocked | blocked | blocked | blocked |
+| Cloud metadata IPs (`169.254.169.254`, `fe80::/10`, `fd00:ec2::254`, `metadata.google.internal`) and pine's control port | runs | blocked | blocked | blocked | blocked |
 | App control (`computer` MCP server) | runs | asks once per app/screen | unavailable | unavailable | look runs (after yes), act refused |
-| Matching `permissions` `deny` rule | blocked | blocked | blocked | blocked | blocked |
+| Matching `permissions` `deny` rule | runs | blocked | blocked | blocked | blocked |
 | Matching `permissions` `ask` rule, `agent.approve`, or MCP `approve: "always"` | runs | asks | asks | asks | asks if `look`, else refused |
 
 ### Setting the mode
@@ -71,20 +71,18 @@ Protected paths trigger only on actual writes. Reading `~/.ssh/config` or mentio
 
 ### Routine setup vs high-risk confirms
 
-In `auto` mode, routine setup and administration run without pausing: `create_agent`, `rename_agent`, routine `update_agent` and `set_setting` edits, `add_schedule`/`remove_schedule`, `add_skill`/`remove_skill`, `subscribe`/`unsubscribe`, remote `add_mcp_server` without secrets, `add_source` without secrets or `own: true`, `add_route` without `run_command` or `trust: "owner"`, `add_model_server`/`add_model`/`configure_model`/`remove_model`, `add_decision_model` (no key), `remove_decision_model`, `remove_route`, `remove_source`, `remove_mcp_server`, `set_conversation`/`remove_conversation`/`rename_group`/`remove_group`, and `cleanup` `now`/`remove` when `trashDays > 0`. In `safe` and `manual`, non-local or agent-wide setup still confirms.
+In `auto` mode, routine setup and administration run without pausing: `create_agent`, `rename_agent`, routine `update_agent` and `set_setting` edits, `add_schedule`/`remove_schedule`, `add_skill`/`remove_skill`, `subscribe`/`unsubscribe`, remote `add_mcp_server` without secrets, `add_source` without secrets or `own: true`, `add_route` without `run_command` or `trust: "owner"`, `add_model_server`/`add_model`/`configure_model`/`remove_model`, `add_decision_model` (no key), `remove_decision_model`, `remove_route`, `remove_source`, `remove_mcp_server`, `set_conversation`/`remove_conversation`, and `cleanup` `now`/`remove` when `trashDays > 0`. In `safe` and `manual`, non-local or agent-wide setup still confirms.
 
 High-risk setup and admin actions split into two tiers:
 
 | Tier | Tools and actions |
 |---|---|
-| **Always confirms (every mode, `bypass` included)** | Secret `inputs` dialogs (`add_source`, `add_mcp_server`, `add_decision_model`, `add_model_server`), host-code installs/updates/removals (`add_extension`, `update_extension`, `remove_extension`, `add_source_type`, `remove_source_type`), authentication (`sign_in`, `sign_out`, `sign_in_mcp_server`), `remove_agent`, `cleanup` shortening retention or dropping protection, `clean_workspace` (`tidy: "ask"`, `ask: true`, or `days < idleDays`), and shared `board_remove` (`agent`/`global` boards) |
-| **Confirms in `auto`, `safe`, and `manual` (skipped in `bypass`)** | Local-command `add_mcp_server` (`command`), `add_route` with `run_command` or `trust: "owner"`, `add_source` with `own: true`, widening `set_setting` (e.g. `defaults.mode` to `bypass`/`auto`, `defaults.browser` to `chrome`), `update_agent` setting `mode: "bypass"`, `cleanup` `remove` when `trashDays: 0`, Hard Red Lines (`critical`), LAN browser hosts, per-app `computer` control, explicit `permissions` `ask` rules, `agent.approve`, and MCP `approve: "always"` |
+| **Always prompts (including `bypass`, only to collect secrets/answers)** | Secret `inputs` dialogs (`add_source`, `add_mcp_server`, `add_decision_model`, `add_model_server`, keyed `sign_in`), interactive `sign_in` OAuth/token prompts, and the `question` tool |
+| **Confirms in `auto`, `safe`, and `manual` (skipped in `bypass`)** | Host-code installs/updates/removals (`add_extension`, `update_extension`, `remove_extension`, `add_source_type`, `remove_source_type`), `sign_out`, `remove_agent`, `cleanup` shortening retention or dropping protection, `clean_workspace` (`tidy: "ask"`, `ask: true`, or `days < idleDays`), shared `board_remove` (`agent`/`global` boards), local-command `add_mcp_server` (`command`), `add_route` with `run_command` or `trust: "owner"`, `add_source` with `own: true`, widening `set_setting` (e.g. `defaults.mode` to `bypass`/`auto`, `defaults.browser` to `chrome`), `update_agent` setting `mode: "bypass"`, `cleanup` `remove` when `trashDays: 0`, Hard Red Lines (`critical`), LAN browser hosts, per-app `computer` control, explicit `permissions` `ask` rules, `agent.approve`, and MCP `approve: "always"` |
 
 ### Bypass mode
 
-In `bypass` mode, routine tool approvals, Hard Red Lines, LAN browser hosts, and app control never pause. These boundaries remain enforced even in `bypass`:
-- **Hard-blocked**: Pine's home directory, Pine's own code, Pine's control port, cloud metadata IPs, and explicit `permissions` `deny` rules.
-- **Still confirms**: the "Always confirms" actions in the table above (secret `inputs` dialogs, host-code installs/updates/removals, auth, `remove_agent`, shortening `cleanup` retention, `clean_workspace` ask/early sweeps, and shared `board_remove`).
+In `bypass` mode, owner conversations have **zero permission dialogs** and skip all path, folder, `pineOwn`, `bashDeny`, browser-local, cloud-metadata, control-port, and `permissions` `deny` blocks—including opening and editing pine's own code (`PINE_ROOT`), pine's home (`~/.pine`), and other agents' workspaces. Only prompts that genuinely need input from you (`question` tool and secret-token `inputs` / interactive sign-in flows) still appear. Unattended external (`~u`) runs stay strictly locked in `safe` mode regardless of the agent's mode.
 
 ## Saved permissions
 
@@ -96,14 +94,14 @@ Persistent ordered permission rules live in the `permissions` array of `pine.jso
 
 Pine evaluates global rules top to bottom, then the agent's rules top to bottom. **The last matching rule wins.**
 
-- `allow` skips prompting for matching calls (can't override Pine home, Pine code, Pine's control port, or cloud metadata hard-blocks).
-- `ask` prompts you even in `auto` mode (respecting "Always here" within that conversation).
-- `deny` blocks matching calls in every mode, including `bypass`.
+- `allow` skips prompting for matching calls (outside `bypass`, can't override Pine home, Pine code, Pine's control port, or cloud metadata hard-blocks).
+- `ask` prompts you even in `auto` mode (respecting "Always here" within that conversation; skipped in `bypass`).
+- `deny` blocks matching calls in `auto`, `safe`, `manual`, and `plan` (skipped in `bypass`).
 
 | `action` | What `target` matches (`*` = any chars, `?` = one char) |
 |---|---|
 | `bash` | Shell command string (case-sensitive; trailing ` *` also matches the bare command, so `"git push *"` matches both `"git push"` and `"git push origin main"`) |
-| `browser:local` | Local or LAN `host:port` (case-insensitive, e.g. `"192.168.1.10:8080"`, `"localhost:3000"`) |
+| `browser:local` | Local, LAN, or private-resolving DNS `host:port` (case-insensitive, e.g. `"192.168.1.10:8080"`, `"localhost:3000"`, `"dashboard.example-tailnet.ts.net:443"`, `"*.ts.net:443"`) |
 | `computer` | App name or `"screen"` (case-insensitive, e.g. `"Safari"`, `"screen"`) |
 | `send` | Event source name (case-insensitive) |
 | `mcp:<server>` | MCP tool name suffix or `"*"` |
@@ -131,14 +129,14 @@ Every tool call passes through `coreExtension()` (`src/agents.ts`) and is classi
 
 ### Exact `tool_call` gate order
 
-1. **`bash` pre-checks**: `bashDeny` regex match; `find /` whole-disk walk in sandbox; cap `timeout` at `bashTimeoutSec`; `background: true` checks (refused for untrusted runs, max 8 per conversation); no shell in `safe` without an OS sandbox; `pineOwn` check for unsandboxed `bash` (blocks pine home except read-only `received`/ACP output folders, writes to pine code, invoking `pine`/`pine.js`, or targeting pine's control port).
+1. **`bash` pre-checks**: outside `bypass`, `bashDeny` regex match; `find /` whole-disk walk in sandbox; cap `timeout` at `bashTimeoutSec`; `background: true` checks (refused for untrusted runs, max 8 per conversation); no shell in `safe` without an OS sandbox; outside `bypass`, `pineOwn` check for unsandboxed `bash` (blocks pine home except read-only `received`/ACP output folders, writes to pine code, invoking `pine`/`pine.js`, or targeting pine's control port).
 2. **`plan` mode**: `classify()` runs first; anything other than `look` is blocked without asking.
-3. **Path checks and automatic access prompts** (`safe` and `manual`):
+3. **Path checks and automatic access prompts** (`safe`, `manual`, `auto`; skipped in `bypass`):
    - File tools run `checkPath`; if blocked only because the path is outside sandbox roots and `security.askAccess` is on, pine prompts via `request_access` before the call.
    - Sandboxed `bash` scans named paths (`reaches`) before running when `security.askAccess` is on; prompts for out-of-sandbox paths and reminds the agent when `~`/`$HOME` meant the owner's home instead of `sandbox/<id>/`.
-4. **Bundled `browser` local-address gate**: hard-blocks cloud metadata IPs and pine's control port in every mode; checks `browser:local` `permissions` rules (`deny` blocks, `allow` skips prompting); auto-allows loopback (`127.0.0.1`, `localhost`, `::1`) in `auto` unless a rule sets `ask`/`deny`; prompts once per `host:port` for LAN/private hosts outside `bypass` (offering "Always allow").
-5. **Bundled `computer` app-control gate**: requires unsandboxed mode (`auto`/`bypass`); checks `computer` `permissions` rules (`deny` blocks, `allow` skips prompting); prompts once per named app or `"screen"` outside `bypass`, with "Always allow" to persist and "Always here" for all apps in the conversation.
-6. **Classification and permission-rule gate**: evaluates global then agent `permissions` rules (`deny` hard-blocks in every mode) -> `bypass` skips -> `allow` rule skips -> `agent.approve` glob or MCP `approve: "always"` always asks (no "Always here" or "Always allow") -> `ask` rule asks -> `critical` (Hard Red Lines) asks unless remembered for that critical reason -> `readOnly` or remembered "Always here" skips -> `manual` asks (unless just granted in step 3 or 4).
+4. **Bundled `browser` local-address gate**: outside `bypass`, hard-blocks cloud metadata IPs and pine's control port and checks `browser:local` `permissions` rules (`deny` blocks, `allow` skips prompting) for local targets and explicitly matched private-resolving hostnames; auto-allows loopback (`127.0.0.1`, `localhost`, `::1`) in `auto` unless a rule sets `ask`/`deny`; prompts once per `host:port` for LAN/private hosts and `ask`-matched private DNS hostnames outside `bypass` (offering "Always allow"). In `bypass`, auto-allows local targets without blocking or prompting.
+5. **Bundled `computer` app-control gate**: requires unsandboxed mode (`auto`/`bypass`); outside `bypass`, checks `computer` `permissions` rules (`deny` blocks, `allow` skips prompting) and prompts once per named app or `"screen"`, with "Always allow" to persist and "Always here" for all apps in the conversation. In `bypass`, auto-allows every app and screen capture.
+6. **Classification and permission-rule gate**: in `bypass`, skips immediately; otherwise evaluates global then agent `permissions` rules (`deny` blocks) -> `allow` rule skips -> `agent.approve` glob or MCP `approve: "always"` always asks (no "Always here" or "Always allow") -> `ask` rule asks -> `critical` (Hard Red Lines) asks unless remembered for that critical reason -> `readOnly` or remembered "Always here" skips -> `manual` asks (unless just granted in step 3 or 4).
 
 ### Automatic access prompts (`request_access`)
 
@@ -196,7 +194,7 @@ An untrusted-triggered task runs in a separate `<session>~u` session, always OS-
 
 | Aspect | macOS (`sandbox-exec`) | Linux (`bwrap`) | Windows |
 |---|---|---|---|
-| Mechanism | Seatbelt profile; GPU/Neural Engine allowed for local compute | Mount/PID/IPC/net namespaces + `--cap-drop ALL` + seccomp `AF_UNIX` filter when network is off (blocks 32-bit syscalls) | **No native OS sandbox** (AppContainer can't run Git's bash/git). Use **pine in WSL** (`Settings > Environments`) for `safe` mode |
+| Mechanism | Seatbelt profile; GPU/Neural Engine allowed for local compute | Mount/PID/IPC/net namespaces + `--cap-drop ALL` + seccomp `AF_UNIX` filter when network is off (blocks 32-bit syscalls) | **No native OS sandbox** (AppContainer can't run Git's bash/git). Use **pine in WSL** (`Settings > Pair`) for `safe` mode |
 | Home / pine home | Denied | Empty read-only `--tmpfs` with own paths bind-mounted | Daemon `checkPath`/`pineOwn` only; explicit `safe` and untrusted runs get no `bash`; `command` sources disabled |
 | Restricted instruction/git-hook protection | Denied at any depth by profile regex | Existing files mounted RO; post-command `Guard` removes newly created ones up to depth 6 / 20,000 dirs (past cap, file tools refuse writes) | Case-folded daemon checks (`realish` resolves short names); PowerShell profiles and Startup folder are `critical` paths; `pine check` audits NTFS ACLs via `icacls` |
 | Sockets with network granted | IP allowed; Unix sockets blocked outside own writable dirs (excludes `/tmp`) | `/run/user`, `/tmp/.X11-unix`, `/tmp/.ICE-unix`, and `/run` sockets closed; sockets in `/tmp` reachable | Full host access |
@@ -210,11 +208,12 @@ An untrusted-triggered task runs in a separate `<session>~u` session, always OS-
 
 ### 4. Browser network boundaries
 
-The bundled browser blocks private and local addresses by default through its guard proxy, with three rules:
+The bundled browser blocks private and local addresses by default through its guard proxy, with four rules:
 
 - **Loopback auto-allow**: `127.0.0.1`, `localhost`, and `::1` open without prompting in `auto` mode unless a `browser:local` rule sets `ask` or `deny`. In `safe` and `manual`, loopback prompts once per `host:port`.
-- **LAN and private hosts**: Non-loopback private IPs and `.local`/`.internal` hosts prompt once per `host:port` outside `bypass`, offering **Always allow** to save a `browser:local` rule.
-- **Cloud metadata hard-block**: Link-local and cloud metadata endpoints (`169.254.169.254`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control port stay blocked in every mode, including `bypass` and even with `allowPrivate`.
+- **LAN and local hosts**: Non-loopback private IPs and `.local`/`.internal` hosts prompt once per `host:port` outside `bypass`, offering **Always allow** to save a `browser:local` rule.
+- **Private-resolving DNS hostnames**: Hostnames like `*.ts.net`, `*.home.arpa`, or intranet DNS stay blocked by default, but can be permitted per `host:port` (or domain glob) via an explicit `browser:local` rule (`allow` or `ask`) or by opening the URL directly in the Pine app's browser bar. Catch-all wildcards (`*`, `*:*`, `*:443`) never match public-looking hostnames. The guard proxy still resolves DNS first for every allowed hostname, rejects any resolved IP that points to cloud metadata, pine's control port, or loopback (unless the hostname itself is loopback), and connects to the vetted IP directly to prevent DNS rebinding.
+- **Cloud metadata and control-port hard-block**: Outside `bypass`, link-local and cloud metadata endpoints (`169.254.169.254`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control port stay blocked even with `allowPrivate`.
 
 ### 5. Approvals
 
@@ -235,6 +234,7 @@ Approvals are delivered with structured facts via TUI/Desktop dialogs (batched p
 - **Secrets**: Stored in `.env` and interpolated into config, never exported to `process.env`. Values of 8+ chars (plus bot/control tokens) are replaced with `[redacted]` in events, logs, and outgoing messages. Secret prompts collect input directly via approval `inputs` so models never see them.
 - **Cleanup**: Rule-based deletions run inside folder-scoped `helperArgv()` sandboxes; workspace tidying requires agent release (`release_files`), conversation consensus, main-agent `clean_workspace`, and `idleDays` ([cleanup.md](cleanup.md)).
 - **Autonomous work**: Schedules count as owner turns (`add_schedule` confirms in `safe`/`manual` for `global` or side-chat `agent` scope). `/goal` and `/swarm` are owner-only control-API loops whose continuation prompts contain only owner words + pine boilerplate, capped by `limits.goalRounds` / `limits.swarmRounds`. Background commands (`background: true`) run in the conversation's sandbox (owner turns only, max 8) and are daemon-tracked. `/undo` is owner-only, restores from daemon-owned `data/snapshots` without running repo hooks or following symlinks, and never widens grants.
+- **Pine-to-Pine peers**: Every peer connection completes a mutual Ed25519 challenge-response (`data/peers/identity.json`, mode `600`); daemon bearer tokens never cross the wire. Pairing, permissions, and revocation are owner-only (`pine peer`, **Settings > Pair**, `/peers/*`). Single-use invites (`pine://peer#...`) keep the 128-bit secret in the URL fragment, expire in 10 min, and verify in constant time; Bonjour LAN discovery advertises only `Pine <shortId>` with a 4-digit SAS toast (1 s inert **Allow**, 3-refusal 10-min auto-pause). Incoming `untrusted` requests run in `~u` sandbox with `agent.untrusted`, rolling hourly rate limits, and optional entry approval (`approval: "ask"`); `files` handovers use `handover.ts` only when `files: true` on both sides. Outgoing `delegate("<agent>@<peer>")` classifies as `send` (and taints on return) for `untrusted` peers or `tell` for `owner` peers, and `delegates: ["*"]` stays strictly local for non-main agents ([peers.md](peers.md)).
 
 ## Recommended agent split
 

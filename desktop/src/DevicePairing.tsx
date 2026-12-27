@@ -18,17 +18,20 @@ import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { createToastManager, Toast, ToastContent, ToastDescription, ToastPortal, ToastProvider, ToastTitle, ToastViewport, toast, useToastManager } from "@/components/ui/toast";
 import { QrCode } from "@/components/qr-code";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { useAccessState } from "./access-state.ts";
 import { type AccessState, bridge } from "./bridge.ts";
 import { computerWord } from "./machines.ts";
 import { store, useModel } from "./model.ts";
 import { errText } from "./text.ts";
 
-/** The pairing the dialog shows: the link and when it stops working, and whether a device has asked with it. */
+/** The pairing the dialog shows: the link and when it stops working, and whether the app state has caught up or a device has asked with it. */
 export interface Opened {
 	link: string;
 	expires: string;
 	asked?: boolean;
+	seen?: boolean;
 }
 
 /** What a device asking looks like: its name, as plain text, and the four digits its screen shows. */
@@ -40,8 +43,8 @@ const left = (ms: number) => {
 	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-/** Whether the dialog's code no longer works: its time is over, or the device that used it went away without an answer. */
-export const isStale = (opened: Opened, state: AccessState | undefined, now: number) => now >= Date.parse(opened.expires) || Boolean(opened.asked && !state?.request && state?.pairing?.link !== opened.link);
+/** Whether the dialog's code no longer works: its time is over, or the pairing ended (used, cancelled, or replaced). */
+export const isStale = (opened: Opened, state: AccessState | undefined, now: number) => now >= Date.parse(opened.expires) || Boolean((opened.asked || opened.seen) && !state?.request && state?.pairing?.link !== opened.link);
 
 /** The warning that a pairing goes through a test service, not the usual one: the service's address in full. */
 function TestServiceWarning({ address }: { address: string }) {
@@ -57,27 +60,37 @@ function TestServiceWarning({ address }: { address: string }) {
 }
 
 /**
- * Add a device: the QR code of the pairing link while it works, and a new one once it does not. Closing it
- * cancels the pairing. `testService`: the pairing is that test service's, which the dialog says first.
+ * Add a device: the QR code of the pairing link while it works, and a new one once it does not.
+ * Closing the dialog dismisses the UI while the pairing stays open until it expires, is used, or is
+ * cancelled explicitly. `testService`: the pairing is that test service's, which the dialog says first.
  */
-export function AddDeviceDialog({ opened, stale, now, testService, onClose, onNew, onCopy }: { opened?: Opened; stale: boolean; now: number; testService?: string; onClose: () => void; onNew: () => void; onCopy: () => void }) {
+export function AddDeviceDialog({ opened, stale, now, testService, onClose, onCancel, onNew, onCopy }: { opened?: Opened; stale: boolean; now: number; testService?: string; onClose: () => void; onCancel: () => void; onNew: () => void; onCopy: () => void }) {
 	return (
 		<Dialog open={Boolean(opened)} onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className="sm:max-w-sm">
+			<DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-sm">
 				<div data-slot="pairing-dialog" className="contents">
-					<DialogHeader>
+					<DialogHeader className="shrink-0">
 						<DialogTitle>Add a device</DialogTitle>
 						<DialogDescription>{stale ? "This code no longer works. It was already used, or the two minutes ran out." : "Scan the code with the device's camera, or send yourself the link and open it in the device's browser."}</DialogDescription>
 					</DialogHeader>
-					{testService && opened && !stale ? <TestServiceWarning address={testService} /> : null}
 					{opened && !stale ? (
-						<>
-							<QrCode value={opened.link} label="QR code for the pairing link" className="mx-auto w-full max-w-56 rounded-lg" />
-							<p className="text-center text-sm text-muted-foreground">Works once, for <span data-slot="pairing-time" className="font-mono tabular-nums">{left(Date.parse(opened.expires) - now)}</span> more.</p>
-						</>
+						<ScrollArea className="flex min-h-24 flex-1 flex-col">
+							<ScrollContent className="flex flex-col gap-4">
+								{testService ? <TestServiceWarning address={testService} /> : null}
+								<QrCode value={opened.link} label="QR code for the pairing link" className="mx-auto w-full max-w-56 rounded-lg" />
+								<p className="text-center text-sm text-muted-foreground">Works once, for <span data-slot="pairing-time" className="font-mono tabular-nums">{left(Date.parse(opened.expires) - now)}</span> more.</p>
+							</ScrollContent>
+						</ScrollArea>
 					) : null}
-					<DialogFooter>
-						{opened && !stale ? <Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button> : <Button data-action="new-code" onClick={onNew}><RotateCwIcon data-icon="inline-start" />New code</Button>}
+					<DialogFooter className="shrink-0">
+						{opened && !stale ? (
+							<>
+								<Button variant="ghost" data-action="cancel-code" onClick={onCancel}>Cancel code</Button>
+								<Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button>
+							</>
+						) : (
+							<Button data-action="new-code" onClick={onNew}><RotateCwIcon data-icon="inline-start" />New code</Button>
+						)}
 					</DialogFooter>
 				</div>
 			</DialogContent>
@@ -148,7 +161,7 @@ function QuestionBody({ request, testService, answer }: { request: Request; test
 			</div>
 			{testService ? null : <p data-slot="pairing-code" className="text-center font-mono text-3xl font-semibold tracking-widest tabular-nums select-text">{request.code}</p>}
 			<div className="flex justify-end gap-2">
-				<Button variant="outline" size="sm" data-slot="pairing-refuse" onClick={() => answer(false, request)}>Refuse</Button>
+				<Button variant="destructive" size="sm" data-slot="pairing-refuse" onClick={() => answer(false, request)}>Refuse</Button>
 				<AllowButton key={request.id} disabled={Boolean(testService) && digits.length !== 4} onAllow={() => void allow()} />
 			</div>
 		</>
@@ -218,19 +231,19 @@ function usePausedNotice(state: AccessState | undefined, platform: string, resum
 export function DevicePairing() {
 	const s = useModel(store);
 	const has = typeof bridge.onAccess === "function";
-	const [state, answered] = useAccessState({
-		on: has,
-		told: (next) => {
-			if (next.request && store.devicePairing && !store.devicePairing.asked) {
-				store.devicePairing = { ...store.devicePairing, asked: true };
-				store.touch();
-			}
-		},
-	});
+	const [state, answered] = useAccessState({ on: has });
 	const [now, setNow] = useState(Date.now);
 	const opened = s.devicePairing;
 	useInterval(() => setNow(Date.now()), opened ? 1000 : null);
 	useEffect(() => setNow(Date.now()), [opened?.link]);
+	useEffect(() => {
+		if (!opened) return;
+		const matched = state?.pairing?.link === opened.link;
+		if ((matched && !opened.seen) || (state?.request && !opened.asked)) {
+			store.devicePairing = { ...opened, ...(matched ? { seen: true } : {}), ...(state?.request ? { asked: true } : {}) };
+			store.touch();
+		}
+	}, [opened?.link, opened?.seen, opened?.asked, state?.pairing?.link, state?.request]);
 	usePausedNotice(state, s.platform, () => void store.attempt(() => answered(bridge.setAccess!({ visible: true }))));
 	if (!has) return null;
 
@@ -250,7 +263,8 @@ export function DevicePairing() {
 				now={now}
 				testService={state?.testService}
 				onClose={() => s.closePairing()}
-				onNew={() => void s.addDevice()}
+				onCancel={() => s.cancelPairing()}
+				onNew={() => void s.addDevice(true)}
 				onCopy={() => void bridge.copyPairingLink!().then(() => store.flash("Link copied.", "good", 3000), (e: unknown) => store.flash(errText(e), "bad"))}
 			/>
 			<PairingQuestion request={state?.request} testService={state?.testService} answer={answer} />

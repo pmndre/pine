@@ -46,7 +46,7 @@ test("state: the plugin's connection and stored machines, with no local machine 
 	assert.equal(s.home, "box:~/.pine");
 	assert.equal(s.updates, false);
 	assert.deepEqual(s.versions, { app: "1.2.3", electron: "none" });
-	assert.deepEqual(s.prefs, { keepRunning: false, hosts: ["me@box"], use: "me@box", notify: true, updates: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" });
+	assert.deepEqual(s.prefs, { keepRunning: false, hosts: ["me@box"], use: "me@box", notify: true, updates: false, worktreeByDefault: true, sidebarLayout: "curved" });
 });
 
 test("mediaBase: the address on the app's origin that the plugin answers", () => {
@@ -199,7 +199,7 @@ test("machines: use, add and forget go to the plugin, and the prefs come back wi
 	assert.equal(added.notify, true);
 	await b.use("pi");
 	const forgotten = await b.forgetHost("me@box");
-	assert.deepEqual(forgotten, { keepRunning: false, hosts: ["pi"], use: "pi", notify: true, updates: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" });
+	assert.deepEqual(forgotten, { keepRunning: false, hosts: ["pi"], use: "pi", notify: true, updates: false, worktreeByDefault: true, sidebarLayout: "curved" });
 	assert.deepEqual(
 		calls.filter(([m]) => m !== "state" && m !== "loadPrefs" && m !== "systemBars"),
 		[
@@ -311,8 +311,6 @@ test("what only the desktop app has refuses or does nothing, as the preview's st
 	assert.equal(await b.init(), 1);
 	assert.equal(await b.browserInstall(), 1);
 	assert.deepEqual(await b.command("install"), { state: "unavailable", text: "" });
-	await assert.rejects(b.voiceStart("en"));
-	assert.equal(await b.voiceStop(), undefined);
 	await assert.rejects(b.termOpen("t", undefined, 80, 24));
 	assert.equal(await b.termWrite("t", "ls"), undefined);
 	assert.deepEqual(await b.termRun("t", "ls"), { reports: false });
@@ -323,8 +321,74 @@ test("what only the desktop app has refuses or does nothing, as the preview's st
 	assert.equal(await b.reveal("/x"), undefined);
 	assert.equal(await b.notify("t", "b"), undefined);
 	assert.equal(await b.badge(3), undefined);
-	for (const off of [b.onInitLine, b.onVoice, b.onTermData, b.onTermExit, b.onTermRun].map((on) => on(() => {}))) off();
+	for (const off of [b.onInitLine, b.onTermData, b.onTermExit, b.onTermRun].map((on) => on(() => {}))) off();
 	assert.deepEqual(calls, []);
+});
+
+test("voice: forwards start/stop to the native plugin and cleans control characters from voice events", async () => {
+	const { plugin, calls, emit } = fakePlugin();
+	const b = mobileBridge(plugin, "android");
+	const got: unknown[] = [];
+	const off = b.onVoice((ev: unknown) => got.push(ev));
+	await b.voiceStart(" fr-FR ");
+	await b.voiceStart("   ");
+	await b.voiceStop();
+	await b.voiceStop(true);
+	emit("voice", { type: "ready" });
+	emit("voice", { type: "bars", bars: Array.from({ length: 24 }, (_, i) => (i === 0 ? -5 : i === 1 ? 300 : i)) });
+	emit("voice", { type: "bars", bars: [1, 2, 3] });
+	emit("voice", { type: "partial", text: "bonjour\x00\n  pine\x1f" });
+	emit("voice", { type: "model", state: "downloading" });
+	emit("voice", { type: "done", text: "bonjour\t\x07pine", error: "" });
+	emit("voice", { type: "unknown" });
+	off();
+	assert.deepEqual(calls, [
+		["addListener", "voice"],
+		["voiceStart", { language: "fr-FR" }],
+		["voiceStart", {}],
+		["voiceStop", {}],
+		["voiceStop", { cancel: true }],
+	]);
+	assert.deepEqual(got, [
+		{ type: "ready" },
+		{ type: "bars", bars: Array.from({ length: 24 }, (_, i) => (i === 0 ? 0 : i === 1 ? 255 : i)) },
+		{ type: "partial", text: "bonjour pine" },
+		{ type: "model", state: "downloading" },
+		{ type: "done", text: "bonjour pine" },
+	]);
+});
+
+test("speech: forwards speak/speakStop/speechSession to the native plugin and cleans control characters from speech events", async () => {
+	const { plugin, calls, emit } = fakePlugin();
+	const b = mobileBridge(plugin, "android");
+	const got: unknown[] = [];
+	const off = b.onSpeech((ev: unknown) => got.push(ev));
+	await b.speak("hello\x00 world", { id: "u1", language: " fr-FR ", flush: true });
+	await b.speak("   ");
+	await b.speakStop();
+	await b.speechSession!({ active: true, title: "Fix\x00 bug", subtitle: " dev " });
+	await b.speechSession!({ active: false });
+	emit("speech", { type: "start", id: "u1\x07" });
+	emit("speech", { type: "pulse", id: "u1\x00" });
+	emit("speech", { type: "bars", id: "u1", bars: Array.from({ length: 24 }, () => 128) });
+	emit("speech", { type: "done", id: "u1", error: "tts\x1f  failed" });
+	emit("speech", { type: "remoteStop" });
+	emit("speech", { type: "unknown" });
+	off();
+	assert.deepEqual(calls, [
+		["addListener", "speech"],
+		["speak", { text: "hello world", id: "u1", language: "fr-FR", flush: true }],
+		["speakStop"],
+		["speechSession", { active: true, title: "Fix bug", subtitle: "dev" }],
+		["speechSession", { active: false }],
+	]);
+	assert.deepEqual(got, [
+		{ type: "start", id: "u1" },
+		{ type: "pulse", id: "u1" },
+		{ type: "bars", id: "u1", bars: Array.from({ length: 24 }, () => 128) },
+		{ type: "done", id: "u1", error: "tts failed" },
+		{ type: "remoteStop" },
+	]);
 });
 
 test("prefs: each value checked as the desktop's main process checks it, then stored whole", async () => {
@@ -338,23 +402,19 @@ test("prefs: each value checked as the desktop's main process checks it, then st
 	assert.deepEqual(after.hosts, ["me@box"]);
 	assert.equal(after.use, "me@box");
 	const saved = calls.find(([m]) => m === "savePrefs")?.[1] as { prefs: Record<string, unknown> };
-	assert.deepEqual(Object.keys(saved.prefs).sort(), ["keepRunning", "look", "notify", "questionCards", "sidebarLayout", "updates", "worktreeByDefault"], "machines are the plugin's own, not saved with the page's prefs");
-	assert.equal(after.questionCards, true, "the questions' card is on unless turned off");
+	assert.deepEqual(Object.keys(saved.prefs).sort(), ["keepRunning", "look", "notify", "sidebarLayout", "updates", "worktreeByDefault"], "machines are the plugin's own, not saved with the page's prefs");
 	assert.equal(after.worktreeByDefault, true, "worktree by default is on unless turned off");
 	assert.equal(after.sidebarLayout, "curved", "sidebar layout defaults to curved");
-	const off = await b.prefs({ questionCards: false, worktreeByDefault: false, sidebarLayout: "flush" });
-	assert.equal(off.questionCards, false);
+	const off = await b.prefs({ worktreeByDefault: false, sidebarLayout: "flush" });
 	assert.equal(off.worktreeByDefault, false);
 	assert.equal(off.sidebarLayout, "flush");
-	assert.equal((calls.filter(([m]) => m === "savePrefs").at(-1)?.[1] as { prefs: Record<string, unknown> }).prefs.questionCards, false);
 	assert.equal((calls.filter(([m]) => m === "savePrefs").at(-1)?.[1] as { prefs: Record<string, unknown> }).prefs.worktreeByDefault, false);
 	assert.equal((calls.filter(([m]) => m === "savePrefs").at(-1)?.[1] as { prefs: Record<string, unknown> }).prefs.sidebarLayout, "flush");
-	const on = await b.prefs({ questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" });
-	assert.equal(on.questionCards, true);
+	const on = await b.prefs({ worktreeByDefault: true, sidebarLayout: "curved" });
 	assert.equal(on.worktreeByDefault, true);
 	assert.equal(on.sidebarLayout, "curved");
 
-	const refused = await b.prefs({ notify: "yes", updates: 1, keepRunning: null, questionCards: "no", worktreeByDefault: "no", sidebarLayout: "wide", home: "/etc", hosts: ["evil"], use: "evil", extra: 1 });
+	const refused = await b.prefs({ notify: "yes", updates: 1, keepRunning: null, worktreeByDefault: "no", sidebarLayout: "wide", home: "/etc", hosts: ["evil"], use: "evil", extra: 1 });
 	assert.deepEqual(refused, on, "nothing that is not a value the desktop accepts changes, and no machine is set this way");
 
 	const reset = await b.prefs({ look: undefined });

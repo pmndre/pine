@@ -279,10 +279,10 @@ test("permissions: global + agent ordered rules (last match wins) across bash, s
 	assert.equal(fs.readFileSync(path.join(h.workspace("main"), "allowed.txt"), "utf8"), "yes");
 	assert.ok(!/not allowed|not approved/.test(rOkWrite));
 
-	// Explicit deny rules hold even in bypass mode.
+	// Bypass mode skips explicit deny rules as well.
 	h.pine.agents.setSessionMode("main", "rules", "bypass");
-	const [rBypassDeny] = await run(call("bash", { command: "echo still-denied" }));
-	assert.match(rBypassDeny, /not allowed by permission rules/);
+	const [rBypassDeny] = await run(call("bash", { command: "echo now-bypassed" }));
+	assert.ok(rBypassDeny.includes("now-bypassed"), rBypassDeny);
 });
 
 test("permissions: POST /approvals/:id with persist: true writes to agent.json and survives daemon restart", async (t) => {
@@ -546,7 +546,7 @@ test("auto mode: Hard Red Lines prompt while reversible and benign commands run 
 	for (const out of benignResults) assert.ok(!/not approved|not allowed/i.test(out), out);
 });
 
-test("browser local policy: cloud metadata hard-blocked even in bypass, loopback auto-allowed in auto, LAN prompts with persist offer", async (t) => {
+test("browser local policy: cloud metadata and control port hard-blocked in auto, auto-allowed in bypass, loopback auto-allowed in auto, LAN prompts with persist offer", async (t) => {
 	// Executable does not exist; we test the daemon's gate and browser-local allowlist without launching a browser.
 	const h = await harness({
 		pine: {
@@ -570,16 +570,22 @@ test("browser local policy: cloud metadata hard-blocked even in bypass, loopback
 	const allowFile = (session: string) =>
 		path.join(h.pine.cfg.dataDir, "browser-local", `${encodeURIComponent(`main:${session}`)}.json`);
 
-	// Cloud metadata URLs are hard-blocked in auto AND in bypass mode, with zero prompts.
+	// Cloud metadata URLs and pine's control port are hard-blocked in auto mode, with zero prompts.
 	await open("http://169.254.169.254/latest/meta-data/", "meta");
 	assert.match(h.toolResults().at(-1)!, /cloud metadata/);
+	await open("http://metadata.google.internal/computeMetadata/v1/", "meta");
+	assert.match(h.toolResults().at(-1)!, /cloud metadata/);
+	await open(`http://127.0.0.1:${h.pine.http!.port}/status`, "meta");
+	assert.match(h.toolResults().at(-1)!, /pine's own control port/);
+	// In bypass mode, local/metadata/control-port targets auto-allow with zero prompts.
 	h.pine.agents.setSessionMode("main", "meta-bypass", "bypass");
 	await open("http://169.254.169.254/latest/meta-data/", "meta-bypass");
-	assert.match(h.toolResults().at(-1)!, /cloud metadata/);
+	assert.ok(!/cloud metadata|not approved/.test(h.toolResults().at(-1)!));
 	await open("http://metadata.google.internal/computeMetadata/v1/", "meta-bypass");
-	assert.match(h.toolResults().at(-1)!, /cloud metadata/);
+	assert.ok(!/cloud metadata|not approved/.test(h.toolResults().at(-1)!));
 	await open(`http://127.0.0.1:${h.pine.http!.port}/status`, "meta-bypass");
-	assert.match(h.toolResults().at(-1)!, /pine's own control port/);
+	assert.ok(!/pine's own control port|not approved/.test(h.toolResults().at(-1)!));
+	assert.deepEqual(json(allowFile("meta-bypass")), ["169.254.169.254:80", "metadata.google.internal:80", `127.0.0.1:${h.pine.http!.port}`]);
 	assert.equal(asked.length, 0);
 
 	// Loopback is auto-allowed in auto mode with zero prompts.
@@ -665,9 +671,11 @@ test("untrusted (~u) runs stay strictly OS-sandboxed with capability-by-registra
 	assert.ok(extSession.tainted, "~u session carries taint mark");
 	assert.equal(asked.length, 0, "untrusted runs never prompt the owner");
 
-	// Capability-by-registration: only explicitly listed untrusted tools are offered.
+	// Capability-by-registration: only explicitly listed untrusted tools are offered
+	// (without an OS sandbox, pine strips bash from untrusted runs).
 	const offered = h.toolsOffered(h.mock.state.requests.at(-1));
-	for (const allowed of ["read", "bash", "write"]) assert.ok(offered.includes(allowed), `expected ${allowed} offered`);
+	for (const allowed of sandboxAvailable() ? ["read", "bash", "write"] : ["read", "write"]) assert.ok(offered.includes(allowed), `expected ${allowed} offered`);
+	if (!sandboxAvailable()) assert.ok(!offered.includes("bash"), "bash must be stripped from untrusted runs without a sandbox");
 	for (const withheld of ["send", "delegate", "ask_conversation", "add_mcp_server", "create_agent", "request_access", "mcp__feed__lookup"]) {
 		assert.ok(!offered.includes(withheld), `unlisted tool ${withheld} must not be registered`);
 	}

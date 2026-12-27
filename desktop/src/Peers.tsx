@@ -1,0 +1,440 @@
+// Peer detail sheet, pending invites list, and pairing dialog used by Settings > Pair.
+// Paired computers are always your own machines with full access — no guest mode or per-peer permission toggles.
+import {
+	CopyIcon,
+	LaptopIcon,
+	RefreshCwIcon,
+	Trash2Icon,
+} from "lucide-react";
+import { Fragment, useEffect, useId, useState } from "react";
+import { useInterval } from "usehooks-ts";
+import { ConfirmButton } from "@/components/confirm-dialog";
+import { QrCode } from "@/components/qr-code";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { ItemGroup, ItemSeparator } from "@/components/ui/item";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { toast } from "@/components/ui/toast";
+import { api, type PeerInvite, type PeerSummary } from "./api.ts";
+import { isPeerHost } from "./machines.ts";
+import { CONTROL, Control, DialogFields, Failed, FLUSH_LIST, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
+import { errText } from "./text.ts";
+
+function ttlLeft(expiresAt: number, now: number): string {
+	const s = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** Derive a valid unique peer alias (`[a-z0-9-]`) from an SSH host or machine display name. */
+export function peerAliasFromHost(host: string, displayName?: string, existing?: Iterable<string>): string {
+	const raw = (displayName && displayName !== host ? displayName : host)
+		.replace(/^[^@]+@/, "")
+		.replace(/:\d+$/, "")
+		.replace(/\.local$/i, "");
+	const base = raw.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "peer";
+	const taken = new Set(existing ?? []);
+	if (!taken.has(base)) return base;
+	for (let i = 2; i < 100; i++) {
+		const candidate = `${base.slice(0, 25)}-${i}`;
+		if (!taken.has(candidate)) return candidate;
+	}
+	return base;
+}
+
+export function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[]; onRevoke: (id: string) => Promise<void> }) {
+	const [now, setNow] = useState(() => Date.now());
+	useInterval(() => setNow(Date.now()), 1000);
+	return (
+		<ItemGroup className={FLUSH_LIST}>
+			{invites.map((inv, idx) => (
+				<Fragment key={inv.id}>
+					{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+					<SettingsItem
+						variant="default"
+						title={inv.name}
+						description={
+							<>
+								Expires in <span className="font-mono tabular-nums">{ttlLeft(inv.expiresAt, now)}</span>
+							</>
+						}
+						actions={
+							<Button variant="ghost" size="sm" onClick={() => void onRevoke(inv.id)}>
+								Revoke
+							</Button>
+						}
+					/>
+				</Fragment>
+			))}
+		</ItemGroup>
+	);
+}
+
+export function PeerDetailView({
+	peer,
+	onBack,
+	onChanged,
+	onRemoved,
+	backLabel = "Pair",
+	switchHost,
+	isActive = false,
+	onForgetHost,
+}: {
+	peer: PeerSummary;
+	localAgents?: string[];
+	onBack: () => void;
+	onChanged: (nextName?: string) => void;
+	onRemoved: () => void;
+	onOpenChat?: (agentId: string) => void;
+	backLabel?: string;
+	computer?: string;
+	switchHost?: string;
+	isActive?: boolean;
+	onForgetHost?: (host: string) => Promise<void>;
+}) {
+	const [alias, setAlias] = useState(peer.name);
+	const [saving, setSaving] = useState(false);
+	const [refreshing, setRefreshing] = useState(false);
+	const [error, setError] = useState<string>();
+	const field = useId();
+
+	useEffect(() => {
+		setAlias(peer.name);
+	}, [peer]);
+
+	const save = async () => {
+		const nextName = alias.trim();
+		if (!nextName || nextName === peer.name) return;
+		setSaving(true);
+		setError(undefined);
+		try {
+			const res = await api.peersUpdate({ name: peer.name, rename: nextName });
+			toast.add({ title: `Renamed to ${res.peer.name}` });
+			onChanged(res.peer.name);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const refresh = async () => {
+		const wasOffline = !peer.online;
+		setRefreshing(true);
+		setError(undefined);
+		try {
+			await api.peersRefresh(peer.name);
+			onChanged();
+			toast.add({ title: wasOffline ? `Connected to ${peer.name}` : "Agents refreshed" });
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setRefreshing(false);
+		}
+	};
+
+	const remove = async () => {
+		await api.peersRemove(peer.name);
+		if (switchHost && !isPeerHost(switchHost) && onForgetHost) {
+			await onForgetHost(switchHost).catch(() => {});
+		}
+		toast.add({ title: `Unpaired ${peer.name}` });
+		onRemoved();
+	};
+
+	const dirty = alias.trim().length > 0 && alias.trim() !== peer.name;
+
+	const transportLine =
+		peer.transport === "ssh"
+			? `SSH (${peer.sshHost ?? ""})`
+			: "Direct P2P";
+	const agentLine =
+		peer.remoteAgents.length > 0
+			? ` · ${peer.remoteAgents.length} agent${peer.remoteAgents.length === 1 ? "" : "s"}`
+			: "";
+
+	return (
+		<Page
+			back={{ label: backLabel, onClick: onBack }}
+			title={
+				<span className="flex items-center gap-2.5">
+					<span className="relative flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+						<LaptopIcon className="size-4" />
+						<span
+							aria-label={peer.online ? "Online" : "Offline"}
+							className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${peer.online ? "bg-add" : "bg-muted-foreground/40"}`}
+						/>
+					</span>
+					<span>{peer.name}</span>
+					{isActive ? <Badge variant="secondary">Active</Badge> : null}
+				</span>
+			}
+			lead={`${peer.online ? "Online" : "Offline"} · ${transportLine}${agentLine} · ID ${peer.shortId}`}
+			actions={
+				<Button variant="outline" size="sm" disabled={refreshing} onClick={() => void refresh()}>
+					<RefreshCwIcon data-icon="inline-start" className={refreshing ? "animate-spin" : undefined} />
+					{peer.online ? "Refresh" : "Reconnect"}
+				</Button>
+			}
+		>
+			{error ? <Failed error={error} /> : null}
+
+			<Section>
+				<SettingsRows>
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-alias`}>Name</FieldLabel>
+							<FieldDescription>Used in agent addresses like dev@{alias || peer.name}.</FieldDescription>
+						</FieldContent>
+						<Control>
+							<div className="flex items-center gap-2">
+								<Input
+									id={`${field}-alias`}
+									className={CONTROL}
+									value={alias}
+									onChange={(e) => setAlias(e.target.value)}
+									onKeyDown={(e) => e.key === "Enter" && dirty && !saving && void save()}
+								/>
+								{dirty ? (
+									<Button size="sm" disabled={saving} onClick={() => void save()}>
+										Save
+									</Button>
+								) : null}
+							</div>
+						</Control>
+					</Field>
+				</SettingsRows>
+			</Section>
+
+			<Section>
+				<Field orientation="responsive">
+					<FieldContent className="min-w-0">
+						<FieldTitle>Unpair &amp; forget</FieldTitle>
+						<FieldDescription>
+							Disconnects {peer.name} immediately and removes it from this computer.
+						</FieldDescription>
+					</FieldContent>
+					<Control>
+						<ConfirmButton
+							variant="destructive"
+							label={<><Trash2Icon data-icon="inline-start" />Unpair &amp; forget</>}
+							title={`Unpair ${peer.name}?`}
+							description={`Disconnects ${peer.name} immediately and removes it from your paired computers.`}
+							confirmLabel="Unpair & forget"
+							onConfirm={() => void remove()}
+						/>
+					</Control>
+				</Field>
+			</Section>
+		</Page>
+	);
+}
+
+/**
+ * Lean `+ Pair` -> Computer dialog for Settings > Pair:
+ * - Connect: paste an invite link (`pine://peer#…`) or an SSH address (`user@host`) in one smart input
+ * - Invite: generate a single-use QR + link for pairing another of your own computers
+ */
+export function PairDialog({
+	open,
+	onOpenChange,
+	initialTab = "connect",
+	onAddSsh,
+	onPaired,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	initialTab?: "connect" | "invite";
+	computer?: string;
+	localAgents?: string[];
+	onAddSsh: (sshHost: string) => Promise<void>;
+	onPaired: () => void;
+}) {
+	const [tab, setTab] = useState<string>(initialTab);
+	const [target, setTarget] = useState("");
+	const [inviteName, setInviteName] = useState("");
+	const [created, setCreated] = useState<(PeerInvite & { link: string }) | undefined>();
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string>();
+	const [now, setNow] = useState(() => Date.now());
+	const field = useId();
+
+	useInterval(() => setNow(Date.now()), open && created ? 1000 : null);
+
+	useEffect(() => {
+		if (!open) {
+			setTarget("");
+			setInviteName("");
+			setCreated(undefined);
+			setError(undefined);
+			setBusy(false);
+		} else {
+			setTab(initialTab);
+		}
+	}, [open, initialTab]);
+
+	const isInviteLink = (v: string) => /^(pine:\/\/|https?:\/\/)/i.test(v) || v.includes("#peer=");
+
+	const connectTarget = async () => {
+		const raw = target.trim();
+		if (!raw) return;
+		setBusy(true);
+		setError(undefined);
+		try {
+			if (isInviteLink(raw)) {
+				const res = await api.peersJoin({
+					link: raw,
+					trust: "owner",
+					approval: "auto",
+					rateLimit: 0,
+					files: true,
+					agents: ["*"],
+				});
+				toast.add({ title: `Paired ${res.peer.name}` });
+				onPaired();
+			} else {
+				await onAddSsh(raw);
+			}
+			onOpenChange(false);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const generateInvite = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const res = await api.peersInvite({
+				name: inviteName.trim(),
+				trust: "owner",
+				approval: "auto",
+				rateLimit: 0,
+				files: true,
+				agents: ["*"],
+			});
+			setCreated(res.invite);
+			onPaired();
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const copyInvite = async () => {
+		if (!created) return;
+		await navigator.clipboard.writeText(created.link);
+		toast.add({ title: "Invite link copied" });
+	};
+
+	return (
+		<Dialog open={open} onOpenChange={onOpenChange}>
+			<DialogContent className="sm:max-w-lg">
+				<DialogHeader>
+					<DialogTitle>Pair a computer</DialogTitle>
+					<DialogDescription>
+						Connect another of your computers with a link or SSH, or create a single-use invite for this one.
+					</DialogDescription>
+				</DialogHeader>
+
+				<Tabs value={tab} onValueChange={(v) => { setTab(v); setError(undefined); }} className="flex min-h-0 flex-1 flex-col gap-3">
+					<TabsList className="w-full shrink-0 gap-1">
+						<TabsTrigger value="connect" className="flex-1">Join or SSH</TabsTrigger>
+						<TabsTrigger value="invite" className="flex-1">Create invite</TabsTrigger>
+					</TabsList>
+
+					<TabsContent value="connect" className="flex min-h-0 flex-1 flex-col gap-4">
+						<DialogFields>
+							{error ? <FieldError>{error}</FieldError> : null}
+
+							<Field>
+								<FieldLabel htmlFor={`${field}-target`}>Invite link or SSH address</FieldLabel>
+								<Input
+									id={`${field}-target`}
+									placeholder="pine://peer#… or user@mac-studio.local"
+									className="font-mono text-xs"
+									value={target}
+									onChange={(e) => setTarget(e.target.value)}
+									onKeyDown={(e) => e.key === "Enter" && target.trim() && !busy && void connectTarget()}
+								/>
+								<FieldDescription>
+									Paste a <span className="font-mono">pine://peer#…</span> invite link, or an SSH address (<span className="font-mono">user@host</span>).
+								</FieldDescription>
+							</Field>
+						</DialogFields>
+						<DialogFooter className="shrink-0">
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+							<Button disabled={busy || !target.trim()} onClick={() => void connectTarget()}>
+								{busy ? <Spinner data-icon="inline-start" /> : null}
+								Connect
+							</Button>
+						</DialogFooter>
+					</TabsContent>
+
+					<TabsContent value="invite" className="flex min-h-0 flex-1 flex-col gap-4">
+						{created ? (
+							<>
+								<DialogFields>
+									<div className="flex flex-col items-center gap-4 py-2">
+										<QrCode value={created.link} label="Invite QR code" className="w-full max-w-52 rounded-lg" />
+										<InputGroup>
+											<InputGroupInput readOnly value={created.link} aria-label="Invite link" className="font-mono text-xs" />
+											<InputGroupAddon align="inline-end">
+												<InputGroupButton size="icon-xs" aria-label="Copy invite link" onClick={() => void copyInvite()}>
+													<CopyIcon />
+												</InputGroupButton>
+											</InputGroupAddon>
+										</InputGroup>
+										<p className="text-xs text-muted-foreground">
+											Single-use · expires in <span className="font-mono tabular-nums">{ttlLeft(created.expiresAt, now)}</span>
+										</p>
+									</div>
+								</DialogFields>
+								<DialogFooter className="shrink-0">
+									<Button variant="outline" onClick={() => onOpenChange(false)}>Done</Button>
+									<Button onClick={() => void copyInvite()}>
+										<CopyIcon data-icon="inline-start" />
+										Copy link
+									</Button>
+								</DialogFooter>
+							</>
+						) : (
+							<>
+								<DialogFields>
+									{error ? <FieldError>{error}</FieldError> : null}
+									<Field>
+										<FieldLabel htmlFor={`${field}-inv-name`}>Name in your list</FieldLabel>
+										<Input
+											id={`${field}-inv-name`}
+											placeholder="mac-studio, work-laptop…"
+											value={inviteName}
+											onChange={(e) => setInviteName(e.target.value)}
+											onKeyDown={(e) => e.key === "Enter" && inviteName.trim() && !busy && void generateInvite()}
+										/>
+										<FieldDescription>
+											How the paired computer appears in your Devices list and agent addresses (e.g.{" "}
+											<span className="font-mono">dev@mac-studio</span>).
+										</FieldDescription>
+									</Field>
+								</DialogFields>
+								<DialogFooter className="shrink-0">
+									<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+									<Button disabled={busy || !inviteName.trim()} onClick={() => void generateInvite()}>
+										Create invite
+									</Button>
+								</DialogFooter>
+							</>
+						)}
+					</TabsContent>
+				</Tabs>
+			</DialogContent>
+		</Dialog>
+	);
+}

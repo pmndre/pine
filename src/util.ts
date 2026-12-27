@@ -3,9 +3,24 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { attachedFiles } from "./attached.ts";
+import { stripDesignRefsNote } from "./design.ts";
 import { stripReferencesNote } from "./references.ts";
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Run once at a deadline and return a function that cancels the wait. */
+export function runAt(at: number, fn: () => void, unref = false): () => void {
+	let timer: NodeJS.Timeout;
+	const arm = () => {
+		// Node treats a delay over about 24 days as 1 ms. Wait in pieces instead.
+		const wait = Math.min(2 ** 31 - 1, Math.max(0, at - Date.now()));
+		timer = setTimeout(() => Date.now() < at ? arm() : fn(), wait);
+		if (unref) timer.unref();
+	};
+	arm();
+	return () => clearTimeout(timer);
+}
 
 export function expandHome(p: string): string {
 	return p === "~" || p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\")) ? path.join(os.homedir(), p.slice(1)) : p;
@@ -39,6 +54,7 @@ export function resolvePath(p: string, base: string): string {
 /** MQTT-style topic match: `+` is one level, a trailing `#` is the rest (including nothing). */
 export function topicMatches(pattern: string, topic: string): boolean {
 	if (pattern === "#" || pattern === topic) return true;
+	if (!/[+#]/.test(pattern)) return false;
 	const p = pattern.split("/");
 	const t = topic.split("/");
 	for (let i = 0; i < p.length; i++) {
@@ -173,8 +189,12 @@ export const safeName = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, "_").slice(
  */
 export function cleanName(s: string): string {
 	const text = s.replace(/[\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
-	const chars = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((x) => x.segment);
-	return chars.length > 80 ? chars.slice(0, 80).join("").trimEnd() : text;
+	if (text.length <= 80) return text;
+	let count = 0;
+	for (const { index } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+		if (count++ === 80) return text.slice(0, index).trimEnd();
+	}
+	return text;
 }
 
 /** A key for a name whose plain key another name has: the name made safe, and a short hash of it. */
@@ -392,8 +412,10 @@ export function foldsIn(markdown: string, live = false): Fold[] {
 	};
 	let depth = 0;
 	let first: RegExpExecArray | undefined;
+	let span = 0;
 	for (const tag of markdown.matchAll(/<(\/?)details((?:\s[^<>]*)?)>/gi)) {
-		if (code.some(([a, z]) => tag.index >= a && tag.index < z)) continue;
+		while (span < code.length && code[span][1] <= tag.index) span++;
+		if (span < code.length && code[span][0] <= tag.index) continue;
 		if (!tag[1]) {
 			if (depth++ === 0) first = tag;
 		} else if (depth > 0 && --depth === 0) fold(first!, tag.index, tag.index + tag[0].length);
@@ -429,14 +451,23 @@ export function unfolded(markdown: string, depth = 0): string {
 export const AUTO_SESSION = /^s[0-9a-z]{6,10}$/;
 
 /**
+ * Strips the bracketed suffixes that submit() appends to an owner prompt (conversation references,
+ * Design references/annotations, file-mention pointers, attached file notices) so undo, editing,
+ * and auto-titling see only what the owner typed.
+ */
+export function stripPromptSuffixes(text: string): string {
+	return stripReferencesNote(stripDesignRefsNote(text))
+		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
+		.replace(/(?:\n\n)?\[files attached by your owner, [^\]]*\]$/, "");
+}
+
+/**
  * Short one-line topic derived from a conversation's first owner prompt. Strips the attachment,
  * file-mention and conversation-reference annotations that submit() appends so only what the owner actually wrote becomes the title.
  */
 export function promptTopic(text: string): string | undefined {
-	const stripped = stripReferencesNote(text)
-		.replace(/\n\n\[your owner points at [^\]]+\]$/s, "")
-		.replace(/(?:\n\n)?\[files attached by your owner, [^\]]+\]$/s, "");
-	const line = stripped.replace(/\s+/g, " ").trim();
+	// A message that is only files is called by them.
+	const line = stripPromptSuffixes(text).replace(/\s+/g, " ").trim() || attachedFiles(text).join(", ");
 	if (!line) return undefined;
 	return line.length > 48 ? `${line.slice(0, 47)}…` : line;
 }

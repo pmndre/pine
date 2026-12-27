@@ -2,17 +2,17 @@ import { ClockIcon, FolderIcon, type LucideIcon, MailIcon, RadarIcon, RssIcon, S
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import { SidebarGroup, SidebarMenu } from "@/components/ui/sidebar";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
-import { StatusMark } from "@/components/status-mark";
 import { api, type Route, type Schedule, type SourceInfo } from "../api.ts";
 import { type Automation, automationKey, type AutomationSection, automationSections, EVERY, KIND_LABEL, sourceFailing, subscriber } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
+import { EMPTY_TILE_STATUS } from "../standing.ts";
 import { ago, oneLine, shortAgo, until } from "../text.ts";
 import { changed, goTo, LISTS, openThing, routeSaid, sourcePlace, whenShort } from "../things.ts";
 import { useLoad } from "../use-load.ts";
 import { AddButton, AddMenu, oneAgent } from "./add-menu.tsx";
-import { ConversationsSkeleton, EntryRows, LensEmpty } from "./rows.tsx";
+import { ConversationsSkeleton, EntryRows, LensEmpty, LensRow, type MenuPoint } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 const SOURCE_ICON: Record<string, LucideIcon> = {
@@ -85,17 +85,8 @@ function routeTarget(r: Route): string | undefined {
 	return r.agent ?? r.run?.agent ?? (r.set ? "state" : r.ask ? (r.publish?.topic ?? "decide") : r.call ? (r.publish?.topic ?? "ask") : r.publish?.topic);
 }
 
-function AutomationRow({ kind, name, icon: Icon, to, about, trail, failed, onOpen, onMenu }: { kind: string; name: string; icon: LucideIcon; to?: string; about: string; trail?: string; failed?: boolean; onOpen: () => void; onMenu?: () => void }) {
-	return (
-		<SidebarMenuItem data-automation={kind} data-name={name} onContextMenu={onMenu ? (e) => (e.preventDefault(), onMenu()) : undefined}>
-			<SidebarMenuButton className={trail || failed ? "pr-16" : undefined} title={about} onClick={onOpen}>
-				<Icon className="text-faint" />
-				<span className="truncate">{name}</span>
-				<span className="min-w-0 flex-1 truncate text-muted-foreground">{to ? `→ ${to}` : null}</span>
-			</SidebarMenuButton>
-			{failed ? <SidebarMenuBadge><StatusMark standing="failed" /></SidebarMenuBadge> : trail ? <SidebarMenuBadge>{trail}</SidebarMenuBadge> : null}
-		</SidebarMenuItem>
-	);
+function AutomationRow({ kind, name, to, failed, trail, ...props }: { kind: string; name: string; icon: LucideIcon; to?: string; about: string; trail?: string; failed?: boolean; onOpen: () => void; onMenu: (where?: MenuPoint) => void }) {
+	return <LensRow {...props} data-automation={kind} data-name={name} title={name} sub={to ? `→ ${to}` : undefined} trail={failed ? undefined : trail} standing={failed ? "failed" : undefined} />;
 }
 
 export function AutomationsBody() {
@@ -147,7 +138,7 @@ function AutomationsBodyLoaded() {
 			changed();
 		}
 	};
-	const menuFor = async (a: Automation) => {
+	const menuFor = async (a: Automation, where?: MenuPoint) => {
 		if (a.kind === "source") {
 			const x = a.source;
 			const items: MenuEntry[] = [
@@ -156,7 +147,7 @@ function AutomationsBodyLoaded() {
 				{ id: "sep", label: "", separator: true },
 				{ id: "remove", label: "Remove Source…", danger: true },
 			];
-			const picked = await contextMenu(items);
+			const picked = await contextMenu(items, where);
 			if (picked === "open") openSource(x);
 			else if (picked === "events") void s.openEvents(`${x.topic}/#`);
 			else if (picked === "remove") await removeOne("source", x.name, () => api.removeSource(x.name, x.scope === "global" ? undefined : x.scope));
@@ -171,7 +162,7 @@ function AutomationsBodyLoaded() {
 				{ id: "sep", label: "", separator: true },
 				{ id: "remove", label: "Remove Schedule…", danger: true },
 			];
-			const picked = await contextMenu(items);
+			const picked = await contextMenu(items, where);
 			if (picked === "edit") openThing({ kind: "schedule", schedule: x });
 			else if (picked === "chat") void s.openTab(x.scope, x.session ?? "main");
 			else if (picked === "remove") await removeOne("schedule", x.name, () => api.removeSchedule(x.name, x.scope === "global" ? undefined : x.scope));
@@ -186,7 +177,7 @@ function AutomationsBodyLoaded() {
 			{ id: "sep", label: "", separator: true },
 			{ id: "remove", label: "Remove Route…", danger: true },
 		];
-		const picked = await contextMenu(items);
+		const picked = await contextMenu(items, where);
 		if (picked === "edit") openThing({ kind: "route", route: r });
 		else if (picked === "events" && r.on[0]) void s.openEvents(r.on[0]);
 		else if (picked === "chat" && r.agent) void s.openTab(r.agent, r.session ?? "main");
@@ -210,13 +201,13 @@ function AutomationsBodyLoaded() {
 					trail={trail}
 					failed={failing}
 					onOpen={() => openSource(x)}
-					onMenu={() => void menuFor(a)}
+					onMenu={(where) => void menuFor(a, where)}
 				/>
 			);
 		}
 		if (a.kind === "schedule") {
 			const x = a.schedule;
-			const trail = x.next ? until(x.next) : x.start ? "at start" : undefined;
+			const trail = x.paused ? "paused" : x.next ? until(x.next) : x.start ? "at start" : undefined;
 			return (
 				<AutomationRow
 					key={automationKey(a)}
@@ -227,7 +218,7 @@ function AutomationsBodyLoaded() {
 					about={`${x.name}: ${whenShort(x)}${x.task ? ` · ${oneLine(x.task)}` : ""}`}
 					trail={trail}
 					onOpen={() => openThing({ kind: "schedule", schedule: x })}
-					onMenu={() => void menuFor(a)}
+					onMenu={(where) => void menuFor(a, where)}
 				/>
 			);
 		}
@@ -242,7 +233,7 @@ function AutomationsBodyLoaded() {
 				to={routeTarget(r)}
 				about={`when ${said.when}: ${said.then}`}
 				onOpen={() => openThing({ kind: "route", route: r })}
-				onMenu={() => void menuFor(a)}
+				onMenu={(where) => void menuFor(a, where)}
 			/>
 		);
 	};
@@ -255,11 +246,14 @@ function AutomationsBodyLoaded() {
 	const q = s.searchQuery.trim();
 	const searching = q.length > 0;
 	const scoped = s.scope.length > 0;
-	const renderSection = (section: AutomationSection, depth = 0) => (
-		<LensSection key={section.key} nested={depth > 0} name={section.key} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={section.items.some((a) => a.kind === "source" && sourceFailing(a.source)) ? "failed" : undefined}>
-			{section.children?.length ? section.children.map((child) => renderSection(child, depth + 1)) : <SidebarMenu>{section.items.map((a) => row(a))}</SidebarMenu>}
-		</LensSection>
-	);
+	const renderSection = (section: AutomationSection, depth = 0) => {
+		const failed = section.items.filter((a) => a.kind === "source" && sourceFailing(a.source)).length;
+		return (
+			<LensSection key={section.key} nested={depth > 0} name={section.key} agent={section.agent} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} status={{ ...EMPTY_TILE_STATUS, failed }} /> : undefined} standing={failed > 0 ? "failed" : undefined}>
+				{section.children?.length ? section.children.map((child) => renderSection(child, depth + 1)) : <SidebarMenu>{section.items.map((a) => row(a))}</SidebarMenu>}
+			</LensSection>
+		);
+	};
 
 	return (
 		<div data-slot="lens-list" data-lens="automations" data-group-by={s.groupBys("automations").join(",")} className="flex flex-col">

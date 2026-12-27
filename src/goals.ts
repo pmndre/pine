@@ -1,4 +1,5 @@
 import type { AgentManager } from "./agents.ts";
+import type { Slot } from "./limiter.ts";
 import type { Task } from "./types.ts";
 import { errText, type Logger } from "./util.ts";
 
@@ -225,7 +226,7 @@ export abstract class LoopStore<T extends LoopItem, M extends LoopManager> {
 	}
 }
 
-type Manager = LoopManager & Pick<AgentManager, "limiterOf" | "models" | "resolveModel" | "modelFor" | "sessionModel" | "callSlot">;
+type Manager = LoopManager & Pick<AgentManager, "limiterOf" | "models" | "resolveModel" | "modelFor" | "sessionModel" | "callSlot" | "openQuestions" | "shutdownSignal">;
 
 export class Goals extends LoopStore<Goal, Manager> {
 	protected readonly kind = "goal" as const;
@@ -326,6 +327,27 @@ export class Goals extends LoopStore<Goal, Manager> {
 	}
 
 	/**
+	 * The agent called `question` in a conversation with an active goal: block the goal right away
+	 * so it stops waiting for the owner's answer instead of continuing. Returns whether a goal was
+	 * paused (or was already paused by an earlier `question` call in the same turn).
+	 */
+	asked(task: Task, sameTurn = false): boolean {
+		if (task.parent !== undefined || task.meta.trust !== "owner" || task.session.endsWith("~u") || task.session.startsWith("_t")) return false;
+		const goal = this.m.kv.get<Goal>(this.id(task.agent, task.session));
+		if (!goal) return false;
+		const reason = (task.meta.asked ?? []).map((a) => a.question).join(" / ").slice(0, 400) || undefined;
+		if (goal.status === "active") {
+			this.stop(goal, "blocked", `stopped after ${goal.round} round${goal.round === 1 ? "" : "s"}: ${goal.agent} asked you something. Answer it, then /goal resume`, reason);
+			return true;
+		}
+		if (sameTurn && goal.status === "blocked") {
+			this.m.kv.set(this.id(goal.agent, goal.session), { ...goal, reason });
+			return true;
+		}
+		return false;
+	}
+
+	/**
 	 * A task ended. If it was the round of an active goal, the judge is asked; when the owner
 	 * stopped it, or it failed, the goal waits. Called by `AgentManager.finish` for every task.
 	 */
@@ -338,8 +360,10 @@ export class Goals extends LoopStore<Goal, Manager> {
 		if (task.status === "cancelled" || (stopping && task.status === "failed")) return void this.halt(goal, "paused", stopping ? "paused: pine was stopped while it was working. /goal resume goes on" : "paused: you stopped the agent. /goal resume goes on");
 		if (task.id !== goal.task) return;
 		if (task.status !== "done") return void this.halt(goal, "paused", `paused: round ${goal.round} failed (${String(task.error ?? task.status).slice(0, 200)}). /goal resume tries again`);
-		// The agent asked its owner with `question`: it waits for their answer, which no judge can give.
-		if (task.meta.asked?.length) return void this.stop(goal, "blocked", `stopped after ${goal.round} round${goal.round === 1 ? "" : "s"}: ${goal.agent} asked you something. Answer it, then /goal resume`, task.meta.asked.map((a) => a.question).join(" / ").slice(0, 400));
+		// The agent asked its owner with `question` (in this round, or an open question still unanswered):
+		// wait for the owner's answer, which no judge can give.
+		const asked = task.meta.asked?.length ? task.meta.asked : this.m.openQuestions(goal.agent, goal.session).flatMap((turn) => turn.asked);
+		if (asked.length) return void this.stop(goal, "blocked", `stopped after ${goal.round} round${goal.round === 1 ? "" : "s"}: ${goal.agent} asked you something. Answer it, then /goal resume`, asked.map((a) => a.question).join(" / ").slice(0, 400));
 		void this.judge(goal, task).catch((e) => this.log.warn(`goal of ${goal.agent}/${goal.session}: could not go on`, errText(e)));
 	}
 
@@ -347,10 +371,13 @@ export class Goals extends LoopStore<Goal, Manager> {
 		const id = this.id(goal.agent, goal.session);
 		const tools = task.meta.stats?.tools.length ?? 0;
 		const said = await this.ask(goal, task.result ?? "", tools);
+		if (this.m.shutdownSignal.aborted) return;
 		// The owner may have paused, cleared or replaced the goal while the judge read.
 		const now = this.m.kv.get<Goal>(id);
 		if (!now || now.status !== "active" || now.task !== task.id) return;
 		const rounds = `${now.round} round${now.round === 1 ? "" : "s"}`;
+		const open = this.m.openQuestions(now.agent, now.session).flatMap((turn) => turn.asked);
+		if (open.length) return void this.stop(now, "blocked", `stopped after ${rounds}: ${now.agent} asked you something. Answer it, then /goal resume`, open.map((a) => a.question).join(" / ").slice(0, 400));
 		if (!said) return void this.stop(now, "paused", "paused: the check whether it is met gave no verdict, and that is not a reason to go on. /goal resume goes on");
 		if (said.verdict === "met") return void this.stop(now, "met", `met after ${rounds}`, said.reason);
 		if (said.verdict === "blocked") return void this.stop(now, "blocked", `stopped after ${rounds}: ${now.agent} needs something from you. Answer it, then /goal resume`, said.reason);
@@ -376,21 +403,23 @@ export class Goals extends LoopStore<Goal, Manager> {
 		const id = this.id(goal.agent, goal.session);
 		const stop = new AbortController();
 		this.judging.set(id, stop);
-		const { system, user } = judgePrompt(goal.objective, answer, tools);
-		// The model server has as many places as pine has slots; the judge takes one like any other call.
-		const own = this.m.sessionModel(agent.id, goal.session);
-		const slot = await this.m.limiterOf(cfg.defaults.judge ?? own ?? agent.model ?? cfg.defaults.model).acquire(10);
+		const signal = AbortSignal.any([stop.signal, this.m.shutdownSignal]);
+		let slot: Slot | undefined;
 		try {
-			if (stop.signal.aborted) return undefined;
+			const { system, user } = judgePrompt(goal.objective, answer, tools);
+			const own = this.m.sessionModel(agent.id, goal.session);
+			slot = await this.m.limiterOf(cfg.defaults.judge ?? own ?? agent.model ?? cfg.defaults.model).acquire(10, signal);
+			signal.throwIfAborted();
 			// A model of its own where one is set: a second, small model keeps the judge from pushing the agent's conversation out of a model server's cache.
 			const model = cfg.defaults.judge ? this.m.resolveModel(cfg.defaults.judge) : own ? this.m.resolveModel(own) : this.m.modelFor(agent);
 			// On a llama.cpp server the judge is given a slot of its own, like a new conversation: left to the server, its
 			// call could land in the slot of the conversation it judges, which would then be read again from its first word.
-			const place = await this.m.callSlot(model, `${agent.id}:~judge`);
+			const place = await this.m.callSlot(model, `${agent.id}:~judge-${goal.task}`, signal);
 			let msg: any;
 			try {
+				signal.throwIfAborted();
 				msg = await this.m.models.completeSimple(model, { systemPrompt: system, messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }] } as any, {
-					signal: AbortSignal.any([stop.signal, AbortSignal.timeout(cfg.limits.goalJudgeMs)]),
+					signal: AbortSignal.any([signal, AbortSignal.timeout(cfg.limits.goalJudgeMs)]),
 					sessionId: "pine-goal",
 					onPayload: (payload: any) => (place.slot === undefined ? undefined : { ...payload, id_slot: place.slot }),
 				} as any);
@@ -403,10 +432,10 @@ export class Goals extends LoopStore<Goal, Manager> {
 			if (!said) this.log.warn(`goal of ${goal.agent}/${goal.session}: the judge gave no verdict`, text.slice(0, 200));
 			return said;
 		} catch (e) {
-			this.log.warn(`goal of ${goal.agent}/${goal.session}: the judge did not finish`, errText(e));
+			if (!signal.aborted) this.log.warn(`goal of ${goal.agent}/${goal.session}: the judge did not finish`, errText(e));
 			return undefined;
 		} finally {
-			slot.release();
+			slot?.release();
 			if (this.judging.get(id) === stop) this.judging.delete(id);
 		}
 	}

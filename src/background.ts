@@ -4,6 +4,7 @@
 // decided in src/agents.ts.
 import { execFile } from "node:child_process";
 import os from "node:os";
+import { type BoardProgress, normalizeProgress } from "./boards.ts";
 import type { AgentConfig, PineConfig } from "./config.ts";
 import type { Background } from "./programs.ts";
 import { sandboxExec } from "./sandbox-fs.ts";
@@ -21,12 +22,15 @@ export function startedText(job: Background): string {
 
 /** Added to what the shell tool says when a command ran into the time limit and was stopped. */
 export const TIMEOUT_HINT = "The command was stopped. If it needs longer, run it again with background: true. pine then tells you when it has ended.";
+/** Added to what the shell tool says when a command timed out in a run that cannot use background: true. */
+export const TIMEOUT_HINT_FOREGROUND = "The foreground command was stopped; background jobs it started are still running. If it needs longer, pass a larger timeout (seconds) or run it detached (nohup CMD > /tmp/name.log 2>&1 &).";
 
 /** Why a run may not start a command in the background, or undefined when it may. `session` is the conversation's, not a sub-agent's own. */
-export function backgroundRefused(owner: boolean, session: string): string | undefined {
+export function backgroundRefused(owner: boolean, session: string, unattended = false): string | undefined {
 	if (!owner) return "This run was started by an event from outside, and such a run cannot put commands into the background. Run the command without background.";
 	// A run of its own (a task another agent handed over, a sub-agent of one) has no conversation that could be told.
 	if (session.startsWith("_t")) return "This is a single run, not a conversation: nobody could be told when the command ends. Run the command without background, and wait for it.";
+	if (unattended) return "This run is unattended, so nobody can be woken later when a background command ends. Run the command without background, or start a detached daemon with nohup CMD > /tmp/name.log 2>&1 &.";
 	return undefined;
 }
 
@@ -56,6 +60,7 @@ export function quoted(output: string, lines: number): string {
 		.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
 		.split("\n")
 		.map((l) => l.trimEnd())
+		.filter((l) => !/^\s*PINE_PROGRESS(?:\s|$)/.test(l))
 		.filter((l, i, all) => l || (i > 0 && all[i - 1]));
 	while (clean.length && !clean.at(-1)) clean.pop();
 	return clean
@@ -92,6 +97,64 @@ export function endedReport(ended: Background[], tails: Map<string, string>, lef
 export const endedLabel = (ended: Background[]) => (ended.length === 1 ? `background: command ${ended[0].id} ended` : `background: ${ended.length} commands ended`);
 
 const TAIL_BYTES = 8000;
+
+/** Parsed progress event emitted by a running background process (zero LLM tokens). */
+export interface ParsedBackgroundProgress {
+	/** Normalized progress, or `null` when explicitly cleared (OSC 9;4;0, `null`, `clear`, or `{"clear": true}`). */
+	progress: BoardProgress | null;
+	/** Optional explicit target board task ID (`{"task": 42, ...}`). */
+	task?: number;
+}
+
+function parseProgressPayload(raw: string, now: number): ParsedBackgroundProgress | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (trimmed === "clear" || trimmed === "null") return { progress: null };
+	if (!trimmed.startsWith("{")) return undefined;
+	try {
+		const obj = JSON.parse(trimmed) as Record<string, unknown>;
+		if (!obj || typeof obj !== "object" || Array.isArray(obj)) return undefined;
+		const task = typeof obj.task === "number" && Number.isInteger(obj.task) && obj.task > 0 ? obj.task : undefined;
+		if (obj.clear === true) return { progress: null, ...(task !== undefined ? { task } : {}) };
+		return { progress: normalizeProgress(obj, now), ...(task !== undefined ? { task } : {}) };
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Parse a background command's stdout/stderr chunk for live progress signals, in order of appearance:
+ * - Standard OSC `9;4` terminal progress (`\x1b]9;4;<state>[;<0..100>]\x07` or `ST`)
+ * - Structured `PINE_PROGRESS <json|clear|null>` lines
+ * Returns the latest valid update found, or `undefined` if none.
+ */
+export function parseProgressStream(text: string, now = Date.now()): ParsedBackgroundProgress | undefined {
+	if (!text) return undefined;
+	let latest: ParsedBackgroundProgress | undefined;
+	const tokenRe = /\x1b\]9;4;(\d+)(?:;([^;\x07\x1b]*))?(?:\x07|\x1b\\)|(?:^|[\r\n])[ \t]*PINE_PROGRESS[ \t]+([^\r\n]+)/g;
+	let m: RegExpExecArray | null;
+	while ((m = tokenRe.exec(text)) !== null) {
+		if (m[1] !== undefined) {
+			const state = Number(m[1]);
+			const rawPct = m[2]?.trim();
+			const pct = rawPct !== undefined && rawPct !== "" && /^\d+(?:\.\d+)?$/.test(rawPct) ? Math.max(0, Math.min(100, Math.round(Number(rawPct)))) : undefined;
+			if (state === 0) {
+				latest = { progress: null };
+			} else if (state === 1 && pct !== undefined) {
+				latest = { progress: normalizeProgress({ current: pct, total: 100, unit: "%" }, now) };
+			} else if (state === 2 && pct !== undefined) {
+				latest = { progress: normalizeProgress({ current: pct, total: 100, unit: "%", label: "error" }, now) };
+			} else if (state === 4 && pct !== undefined) {
+				latest = { progress: normalizeProgress({ current: pct, total: 100, unit: "%", label: "paused" }, now) };
+			}
+			// state === 3 is indeterminate; keep any richer numeric progress already present.
+		} else if (m[3] !== undefined) {
+			const parsed = parseProgressPayload(m[3], now);
+			if (parsed) latest = parsed;
+		}
+	}
+	return latest;
+}
 
 /**
  * The end of a background command's output. The file lies in the agent's folder, where the

@@ -96,6 +96,18 @@ export const SingleSecretInput: Story = {
 	},
 };
 
+export const LongFieldNames: Story = {
+	...SingleSecretInput,
+	args: {
+		...SingleSecretInput.args,
+		items: [{
+			id: secretApproval.id,
+			kind: "token",
+			req: { ...secretApproval, inputs: [{ name: "KEY", label: "SURVEY_STATION_".repeat(6) + "KEY" }, { name: "USER", label: "User name", secret: false }] },
+		}],
+	},
+};
+
 /** "Save and allow" with nothing typed marks the input invalid without deciding. */
 export const SecretInputMissing: Story = {
 	...SingleSecretInput,
@@ -136,6 +148,50 @@ export const LongLineApproval: Story = {
 			},
 		],
 		expandedId: "a3",
+		folded: false,
+		showAll: false,
+		onToggleRow: noop,
+		onFold: noop,
+		onShowAll: noop,
+		onDecide: noop,
+	},
+};
+
+/** Multi-line command uses stock CodeBlock Show More instead of nesting a second vertical scrollbar. */
+export const LongCommandApproval: Story = {
+	args: {
+		items: [
+			{
+				id: "a5",
+				kind: "approval",
+				req: {
+					...bashApproval,
+					id: "a5",
+					critical: true,
+					summary: "",
+					details: {
+						headline: "Run shell command",
+						code: [
+							'echo "=== PR #429 files ==="',
+							"ls -lh /Users/abernier/code/pmndre/pine/.pine/worktrees/pr-reels/pr-429/",
+							'echo "=== git status ==="',
+							"git -C /Users/abernier/code/pmndre/pine status --short",
+							'echo "=== recent commits ==="',
+							"git -C /Users/abernier/code/pmndre/pine log -n 5 --oneline",
+							'echo "=== disk usage ==="',
+							"du -sh /Users/abernier/code/pmndre/pine/.pine/worktrees/*",
+							'echo "=== clean stale artifacts ==="',
+							"rm -rf /tmp/pr-429-preview-cache",
+							'echo "=== verify build ==="',
+							"npm --prefix /Users/abernier/code/pmndre/pine run check",
+							'echo "=== done ==="',
+						].join("\n"),
+					},
+					why: "this is a critical action: it removes files on disk",
+				},
+			},
+		],
+		expandedId: "a5",
 		folded: false,
 		showAll: false,
 		onToggleRow: noop,

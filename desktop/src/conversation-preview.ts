@@ -1,4 +1,7 @@
+import { attachedFiles, attachmentName } from "../../src/attached.ts";
 import { stripReferencesNote } from "../../src/references.ts";
+import { isOwnerQuestionReply } from "./questions.ts";
+import { silent } from "../../src/silent.ts";
 import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
 import type { ActiveSubtask, Tab } from "./model.ts";
 import { ago, baseName, childKind, isConversationTurn, oneLine, short } from "./text.ts";
@@ -49,6 +52,16 @@ export interface PreviewMetadata {
 	messageCount?: number;
 }
 
+/** Unsent composer draft summary shown at the bottom of a conversation hover preview. */
+export interface PreviewDraft {
+	text: string;
+	attachments?: number;
+	quotes?: number;
+	references?: number;
+	designRefs?: number;
+	stashes?: number;
+}
+
 /** Optional compact header shown when the preview is not anchored to a sidebar row or tab (inline ConversationChip). */
 export interface PreviewHeader {
 	title: string;
@@ -77,8 +90,6 @@ const ATTENTION_PRIORITY: Record<PreviewAttentionItem["kind"], number> = {
 	running: 3,
 	subtask: 4,
 };
-
-const isSilent = (text?: string) => (text ?? "").trim() === "NO_REPLY";
 
 /** Slices a transcript to 1st message + hidden count + last `maxVisible - 1` messages. */
 export function slicePreviewMessages(messages: readonly PreviewMessage[], maxVisible = PREVIEW_MAX_MESSAGES, totalOverride?: number): PreviewSlice {
@@ -135,20 +146,9 @@ export function sortAttentionItems(items: readonly PreviewAttentionItem[]): Prev
 		.map((entry) => entry.item);
 }
 
-function cleanAttachmentName(rawPath: string): string {
-	const trimmed = rawPath.trim();
-	const base = trimmed.split(/[\\/]/).pop() ?? "";
-	return /(?:^|[\\/])inbox[\\/]/.test(trimmed) ? base.replace(/^[0-9a-z]{7,}-/, "") : base;
-}
-
-function extractAttachedFiles(prompt: string): string[] {
-	const m = prompt.match(/\[files attached by your owner, saved in your workspace: ([^\]]+)\]\s*$/);
-	return m ? (m[1].split(";")[0] ?? "").split(",").map(cleanAttachmentName).filter(Boolean) : [];
-}
-
 function cleanPreviewText(raw: string): string {
 	return stripReferencesNote(raw)
-		.replace(/\s*\[(?:your owner points at|files attached by your owner,)[\s\S]*$/, "")
+		.replace(/\[(?:your owner points at|files attached by your owner,)[\s\S]*$/, "")
 		.trim();
 }
 
@@ -168,7 +168,7 @@ function liveStepFromEvents(events: readonly PineEvent[] | undefined): string | 
 			if (tool) return subject ? `${tool}: ${short(subject, 48)}` : p.phase === "start" ? `Running ${tool}…` : tool;
 		}
 		if (kind === "thinking") return "Thinking…";
-		if (kind === "text") return "Writing response…";
+		if (kind === "delta" || kind === "text") return "Writing response…";
 	}
 	return undefined;
 }
@@ -192,12 +192,12 @@ export function buildPreviewFromHistory(
 		if (Array.isArray(t.meta?.images)) {
 			t.meta.images.forEach((img, idx) => {
 				const rawPath = typeof img === "object" && img !== null && "path" in img && typeof (img as { path?: unknown }).path === "string" ? (img as { path: string }).path : "";
-				const label = (rawPath && cleanAttachmentName(rawPath)) || `image-${idx + 1}`;
+				const label = (rawPath && attachmentName(rawPath)) || `image-${idx + 1}`;
 				seen.add(label);
 				attachments.push({ kind: "image", label });
 			});
 		}
-		for (const file of extractAttachedFiles(String(t.prompt ?? ""))) {
+		for (const file of attachedFiles(String(t.prompt ?? ""))) {
 			if (!seen.has(file)) {
 				seen.add(file);
 				attachments.push({ kind: "file", label: file });
@@ -214,20 +214,27 @@ export function buildPreviewFromHistory(
 		}
 
 		if (t.meta?.steered !== undefined) continue;
-		if (t.status === "done" && typeof t.result === "string" && t.result.trim() && !isSilent(t.result) && !t.result.startsWith("steered into task #")) {
+		if (t.status === "done" && typeof t.result === "string" && t.result.trim() && !silent(t.result) && !t.result.startsWith("steered into task #")) {
 			const finishedAt = t.finished ?? t.created;
 			messages.push({ id: `a:${t.id}`, role: "assistant", text: t.result.trim(), ...(finishedAt !== undefined ? { at: finishedAt } : {}) });
 			last = finishedAt ?? last;
 		}
 	}
 
-	const latest = turns.filter((t) => t.meta?.steered === undefined).at(-1);
+	const latest = turns.findLast((t) => t.meta?.steered === undefined);
 	const failed = latest?.status === "failed" ? { taskId: latest.id, error: latest.error?.trim() || "Turn failed" } : undefined;
+	const askedTurn = turns.findLast((t) => t.meta?.steered === undefined && Boolean(t.meta?.asked?.length));
 	let openQuestions: AskedQuestion[] | undefined;
-	if (latest?.meta?.asked?.length) {
-		const latestSteeredAt = turns.reduce((max, t) => (t.meta?.steered === latest.id && t.created > max ? t.created : max), -Infinity);
-		const unanswered = latest.meta.asked.filter((q) => Boolean(q) && (q.when ?? 0) > latestSteeredAt);
-		if (unanswered.length) openQuestions = unanswered;
+	if (askedTurn?.meta?.asked?.length) {
+		const answeredAfter = turns.some((t) => t.id > askedTurn.id && t.meta?.steered === undefined && isOwnerQuestionReply(t));
+		if (!answeredAfter) {
+			const latestSteeredAt = turns.reduce(
+				(max, t) => (t.id > askedTurn.id && t.meta?.steered !== undefined && isOwnerQuestionReply(t) && t.created > max ? t.created : max),
+				-Infinity,
+			);
+			const unanswered = askedTurn.meta.asked.filter((q) => Boolean(q) && (q.when ?? 0) > latestSteeredAt);
+			if (unanswered.length) openQuestions = unanswered;
+		}
 	}
 	const runningStep = latest?.status === "running" ? liveStepFromEvents(liveEvents) : undefined;
 
@@ -260,7 +267,7 @@ export function buildPreviewFromTab(tab: Tab, openQuestions?: readonly AskedQues
 				messages.push({ id: `u:${it.id}`, role: "owner", text, ...(attachments.length ? { attachments } : {}), ...(it.at !== undefined ? { at: it.at } : {}) });
 			}
 			failed = undefined;
-		} else if (it.t === "answer" && it.text.trim() && !isSilent(it.text)) {
+		} else if (it.t === "answer" && it.text.trim() && !silent(it.text)) {
 			messages.push({ id: `a:${it.id}`, role: "assistant", text: it.text.trim(), ...(it.at !== undefined ? { at: it.at } : {}) });
 			failed = undefined;
 		} else if (it.t === "note" && it.tone === "bad" && it.text.startsWith("Failed")) {
@@ -392,7 +399,7 @@ export function buildPreviewMetadata({
 			}
 		: undefined;
 	const model = conv?.model && conv.model !== defaultModel ? shortModelName(conv.model) : undefined;
-	const contextLabel = hideContextLabel || branch ? undefined : conv?.group?.trim() || (conv?.folder ? baseName(conv.folder) : undefined);
+	const contextLabel = hideContextLabel || branch ? undefined : conv?.folder ? baseName(conv.folder) : undefined;
 	return {
 		...(branch ? { branch } : {}),
 		...(base ? { base } : {}),

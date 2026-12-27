@@ -2,7 +2,7 @@
 // the web bridge at the top by message (protocol.ts), which holds the SSH connection and the
 // daemon's token; the page holds neither. What only the desktop app can do refuses or does
 // nothing here, as the preview's stand-in does (desktop/src/preview-bridge.ts), without asking.
-import type { AppState, PageBridge } from "../../desktop/src/bridge.ts";
+import type { AppState, OutgoingShare, PageBridge, ShareOutcome } from "../../desktop/src/bridge.ts";
 import type { Ask, BridgeEvent, MessageSource, Method, Target } from "./protocol.ts";
 
 /** Where the page's media addresses start: they are never loaded as they are, but handed to `media` (page-media.ts). */
@@ -36,10 +36,11 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 	const ask = <T = any>(method: Method, ...args: unknown[]): Promise<T> =>
 		new Promise((resolve, reject) => {
 			const id = next++;
-			waiting.set(id, { resolve, reject });
 			// Trailing arguments left out are not sent as `undefined`: the bridge counts them.
 			while (args.length && args[args.length - 1] === undefined) args.pop();
+			// Delivery is asynchronous, but a failed structured clone throws synchronously.
 			parent.postMessage({ pine: "call", id, method, args } satisfies Ask, "*");
+			waiting.set(id, { resolve, reject });
 		});
 	const on = (event: BridgeEvent) => (fn: (value: any) => void) => {
 		let set = heard.get(event);
@@ -54,9 +55,11 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		onEvents: on("events"),
 		onConnection: on("connection"),
 		onFocus: on("focus"),
-		onMenu: never,
+		onGuestShare: on("guestShare"),
+		onMenu: on("menu"),
 		onInitLine: never,
 		onVoice: never,
+		onSpeech: never,
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -94,6 +97,15 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		openApp: () => ask("openApp"),
 		saveText: (name: string, text: string) => ask("saveText", name, text),
 		download: (url: string, body: unknown, suggestedName?: string) => ask("download", url, body, suggestedName),
+		share: (item: OutgoingShare) => ask<ShareOutcome>("share", item),
+		guestSharePost: (text: string, name?: string, media?: string[]) =>
+			ask<{ ok: boolean; taskId: number; ts: number }>("guestSharePost", text, name, media),
+		guestShareUpload: (dataBase64: string) =>
+			ask<{ ok: boolean; file: string; ref: string; urlToken: string; mime: string }>("guestShareUpload", dataBase64),
+		guestShareAsk: (agent: string, text: string, name?: string, grantId?: string) =>
+			ask<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>("guestShareAsk", agent, text, name, grantId),
+		guestShareTyping: (active: boolean, name?: string) => void ask("guestShareTyping", active, name).catch(() => undefined),
+		guestShareSeen: (taskId: number, name?: string) => void ask("guestShareSeen", taskId, name).catch(() => undefined),
 		// What only the desktop app has, refused or done nothing.
 		reveal: async () => {},
 		notify: async () => {},
@@ -109,6 +121,10 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 			throw new Error("Voice input needs a Mac: it uses the speech recognition macOS has on the device.");
 		},
 		voiceStop: async () => {},
+		speak: async () => {
+			throw new Error("Voice playback is in the Pine app only.");
+		},
+		speakStop: async () => {},
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {

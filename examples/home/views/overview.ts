@@ -191,6 +191,11 @@ export class Recent {
 	 */
 	dots = new Map<string, { p: number; at: number }>();
 
+	prune(now: number): void {
+		for (const [id, at] of this.hot) if (now - at >= 1500) this.hot.delete(id);
+		for (const [id, note] of this.notes) if (now - note.at >= 4000) this.notes.delete(id);
+	}
+
 	hear(h: ViewHappening, at: number): void {
 		const note = (agent: string | undefined, text: string) => agent && this.notes.set(agent, { text, at });
 		switch (h.k) {
@@ -344,17 +349,41 @@ export const FAILED = "failed";
 /** A task's row in a board's card. */
 export const ROW = 17;
 
+/** Compact numeric progress line for a board task (`42/100 · 42% · ETA 18s`). Numbers only. */
+function taskProgressText(p: NonNullable<ViewTask["progress"]>): string {
+	const count = p.total !== undefined ? `${p.current}/${p.total}` : `${p.current}`;
+	const pct = p.total !== undefined && p.total > 0 ? `${Math.max(0, Math.min(100, Math.round((p.current / p.total) * 100)))}%` : "";
+	let eta = "";
+	if (p.etaSec !== undefined) {
+		const s = Math.max(0, Math.round(p.etaSec));
+		if (s < 60) eta = `ETA ${s}s`;
+		else {
+			const m = Math.floor(s / 60);
+			const rem = s % 60;
+			if (m < 60) eta = rem ? `ETA ${m}m ${rem}s` : `ETA ${m}m`;
+			else {
+				const h = Math.floor(m / 60);
+				const mins = m % 60;
+				eta = mins ? `ETA ${h}h ${mins}m` : `ETA ${h}h`;
+			}
+		}
+	}
+	return [count, pct, eta].filter(Boolean).join(" · ");
+}
+
 /** How a task stands, for its row: what its worker is doing and for how long, or what it waits for. */
 function rowOf(t: ViewTask, s: ViewState, now: number): { text: string; flags: string } {
 	const w = t.worker !== undefined ? s.work.find((x) => x.id === t.worker) : undefined;
 	const time = t.since !== undefined ? span(Math.max(0, now - t.since)) : "";
 	const ago = time ? (time === "now" ? "just now" : `${time} ago`) : "";
+	const prog = t.progress ? taskProgressText(t.progress) : "";
+	const takenBase = w ? sentenceOf(w, s) : t.agent ? `${t.agent} · running` : "In progress";
 	const text =
-		t.state === "taken" ? `${w ? sentenceOf(w, s) : "In progress"}${time && time !== "now" ? ` · ${time}` : ""}`
-		: t.state === "blocked" ? `Waiting for an answer${time && time !== "now" ? ` · ${time}` : ""}`
+		t.state === "taken" ? [takenBase, prog, time && time !== "now" ? time : ""].filter(Boolean).join(" · ")
+		: t.state === "blocked" ? ["Waiting for an answer", prog, time && time !== "now" ? time : ""].filter(Boolean).join(" · ")
 		: t.state === "waiting" ? `After task ${t.after.join(" and ")}`
 		: t.state === "open" ? `To do${t.by ? ` · from ${t.by}` : ""}`
-		: `${t.state === "done" ? "Done" : "Failed"}${ago ? ` ${ago}` : ""}`;
+		: [ `${t.state === "done" ? "Done" : "Failed"}${ago ? ` ${ago}` : ""}`, t.state === "failed" ? prog : "" ].filter(Boolean).join(" · ");
 	return { text, flags: [t.asked === "answered" ? "answered" : "", t.notes ? plural(t.notes, "note") : "", t.outside ? "outside content" : ""].filter(Boolean).join(" · ") };
 }
 /** A board's tasks as rows: in the order they were posted, each task that comes after another standing in under it. */
@@ -2124,6 +2153,7 @@ export default defineView((host: ViewHost) => {
 		try {
 			const s = host.state();
 			const now = Date.now();
+			recent.prune(now);
 			const view = size();
 			// A frame can be measured before it is laid out, and a size of a pixel or two then aims the camera at
 			// nothing, where it would stay: a panel that is not laid out yet is looked at again in a moment instead.
@@ -2222,7 +2252,7 @@ export default defineView((host: ViewHost) => {
 						].filter(Boolean)),
 			);
 			// Every frame while the camera or a box moves or a hand is on it, often while dots run, once a second at rest, seldom while the window is behind.
-			const moving = running.length > 0 || [...recent.hot.values()].some((t) => now - t < 1500) || live.length > 0;
+			const moving = running.length > 0 || recent.hot.size > 0 || live.length > 0;
 			wait = !s.focused ? 2000 : panning || gliding || drag || now - handled < 250 ? 0 : moving || now - touched < 1200 ? 40 : 1000;
 		} catch (e) {
 			window.clearTimeout(timer);

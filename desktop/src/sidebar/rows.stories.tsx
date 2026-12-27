@@ -3,7 +3,7 @@ import { expect, waitFor } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "../api.ts";
 import { type Entry, freshLensViews } from "../lenses.ts";
-import { store, useModel } from "../model.ts";
+import { store, Tab, useModel } from "../model.ts";
 import { EntryRows } from "./rows.tsx";
 
 // Conversation rows as a lens lists them: what each calls for or is (status, star, branch, conversation), its title on
@@ -107,13 +107,13 @@ export const OneAgent: Story = {
 	},
 };
 
-/** Worktree rows with inline ahead/behind and +added/−removed git status plus a live turn elapsed timer, aligned in one column regardless of timestamp width. */
+/** Worktree rows with inline ahead/behind and +added/−removed git status plus a live turn elapsed timer, with room for both timestamps without colliding. */
 export const WithGitStatus: Story = {
 	beforeEach: () => {
 		store.scope = ["scout"];
 		store.lensViews = { ...freshLensViews(), all: { group: ["folder"], filters: [] } };
 		store.busy = new Map([["scout:manifest v3 perms", new Set([7])]]);
-		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 84_000]]);
+		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 21 * MINUTE - 20_000]]);
 		store.gitWorktrees = new Map([
 			["main:a conversation whose title is far too long to fit on one line", { branch: "pine/long-title", base: "main", ahead: 0, behind: 0, dirty: 0, merged: true }],
 			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "main", ahead: 3, behind: 1, dirty: 45, added: 214, removed: 1820 }],
@@ -123,9 +123,6 @@ export const WithGitStatus: Story = {
 		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-git]")).toHaveLength(2));
 		const gitEls = [...canvasElement.querySelectorAll("[data-slot=row-git]")];
 		await expect(gitEls.some((el) => el.textContent?.includes("+214") && el.textContent?.includes("−1.8k"))).toBe(true);
-		// Every git indicator aligns its right edge to the exact same vertical column regardless of timestamp width ("46 min" vs "1:24").
-		const gitRights = gitEls.map((el) => Math.round(el.getBoundingClientRect().right));
-		await expect(new Set(gitRights).size).toBe(1);
 		for (const gitEl of gitEls) {
 			const row = gitEl.closest("[data-slot=sidebar-menu-item]")!;
 			const titleRect = row.querySelector("[data-slot=row-title]")!.getBoundingClientRect();
@@ -137,7 +134,7 @@ export const WithGitStatus: Story = {
 	},
 };
 
-/** Worktree rows with PR `#number`, CI dot, stack `index/size`, and merged PR replacement aligned beside the time column at 320px. */
+/** Worktree rows with PR `#number`, CI dot, stack `index/size`, and merged PR replacement beside the time column at 320px. */
 export const WithPrAndStack: Story = {
 	args: { width: 320 },
 	beforeEach: () => {
@@ -164,12 +161,31 @@ export const WithPrAndStack: Story = {
 		await expect(activeEl.textContent).toContain("↓1");
 		await expect(getComputedStyle(activeEl.querySelector("[data-slot=git-diff]")!).display).toBe("none");
 		await expect(activeEl.querySelector("[data-slot=git-ci]")).not.toBeNull();
-		const gitRights = gitEls.map((el) => Math.round(el.getBoundingClientRect().right));
-		await expect(new Set(gitRights).size).toBe(1);
+		for (const gitEl of gitEls) {
+			const row = gitEl.closest("[data-slot=sidebar-menu-item]")!;
+			const gitRect = gitEl.getBoundingClientRect();
+			const timeRect = row.querySelector("[data-slot=row-time]")!.getBoundingClientRect();
+			await expect(gitRect.right).toBeLessThanOrEqual(timeRect.left);
+		}
 	},
 };
 
-/** At 256px (`w-64`, 240px row), deferred diff (`@[340px]`) stays hidden when PR/stack is present while stack `index/size` (`@[232px]`) and `#number` (`@[212px]`) stay visible without starving `row-title`. */
+/** A long timer and a second agent leave room for a CI dot rather than the full pull request. */
+export const CompactRunningWorktree: Story = {
+	args: { width: 240 },
+	beforeEach: () => {
+		const key = "scout:manifest v3 perms";
+		store.busy = new Map([[key, new Set([7])]]);
+		store.busySince = new Map([[key, Date.now() - 609 * MINUTE]]);
+		store.gitWorktrees = new Map([[key, {
+			branch: "pine/mv3-perms", base: "main", ahead: 2, behind: 11, dirty: 1, added: 1214, removed: 2350,
+			pr: { number: 12345, state: "open", ci: "pass", url: "https://github.com/org/zen-ext/pull/12345" },
+			stack: { index: 2, size: 3, root: "main", parent: "pine/mv3-base" },
+		}]]);
+	},
+};
+
+/** With a short time and no agent avatar, the PR and stack still fit beside the title at 256px. */
 export const WithPrAndStackDeferredDiff: Story = {
 	beforeEach: () => {
 		store.scope = ["scout"];
@@ -195,8 +211,8 @@ export const WithSubtasks: Story = {
 		store.busy = new Map([["books:vat 2026", new Set([1])]]);
 		store.busySince = new Map([["books:vat 2026", Date.now() - 42_000]]);
 		store.subtasks = new Map([
-			[10, { task: 10, agent: "books", kind: "subagent", label: "reconcile Q1 receipts", started: Date.now() - 18_000, origin: { agent: "books", session: "vat 2026" } }],
-			[11, { task: 11, agent: "scout", kind: "delegate", label: "check VAT filing deadline", started: Date.now() - 9_000, origin: { agent: "books", session: "vat 2026" } }],
+			[10, { task: 10, agent: "books", kind: "subagent", label: "reconcile Q1 receipts", model: "anthropic/claude-opus-4-6", thinking: "high", started: Date.now() - 18_000, origin: { agent: "books", session: "vat 2026" } }],
+			[11, { task: 11, agent: "scout", kind: "delegate", label: "check VAT filing deadline", model: "openai/gpt-5-mini", thinking: "low", started: Date.now() - 9_000, origin: { agent: "books", session: "vat 2026" } }],
 		]);
 	},
 	play: async ({ canvasElement }) => {
@@ -207,6 +223,8 @@ export const WithSubtasks: Story = {
 		await expect(parent.nextElementSibling).toBe(sub1);
 		await expect(sub1.nextElementSibling).toBe(sub2);
 		await expect(sub2.textContent).toContain("scout · check VAT filing deadline");
+		await expect(sub1.querySelector<HTMLElement>("[role=option]")?.title).toContain("anthropic/claude-opus-4-6 · reasoning high");
+		await expect(sub2.querySelector<HTMLElement>("[role=option]")?.title).toContain("openai/gpt-5-mini · reasoning low");
 		// First subtask keeps a straight vertical rail; last subtask closes with the compact curved tail.
 		await expect(sub1.className).toContain("border-l");
 		await expect(sub1.className).not.toContain("before:rounded-bl-");
@@ -215,14 +233,51 @@ export const WithSubtasks: Story = {
 	},
 };
 
+/** Unsent drafts on both an idle conversation (leading sky-blue pencil + `Draft` pill) and a running conversation (keeps the live pulse while showing the inline pencil `Draft` pill). */
+export const WithDrafts: Story = {
+	beforeEach: () => {
+		const { tabs } = store;
+		const idleDraft = new Tab("chat", "scout", "manifest v3 perms");
+		idleDraft.draft = "Check whether host_permissions needs activeTab fallback";
+		idleDraft.syncDraftState();
+		const busyDraft = new Tab("chat", "books", "vat 2026");
+		busyDraft.draft = "Also verify Q1 reverse-charge totals";
+		busyDraft.syncDraftState();
+		store.tabs = [...tabs, idleDraft, busyDraft];
+		store.touch();
+		return () => {
+			store.tabs = tabs;
+			store.touch();
+		};
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-draft]")).toHaveLength(2));
+		const idleRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="manifest v3 perms"]')!;
+		const busyRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="vat 2026"]')!;
+		await expect(idleRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "draft");
+		await expect(busyRow.querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "working");
+	},
+};
+
 export const RenamedInPlace: Story = {
+	beforeEach: () => {
+		const { tabs, active, dock, focus, conversations } = store;
+		store.tabs = [];
+		store.active = undefined;
+		store.conversations = new Map(AGENTS.map(({ id }) => [id, ENTRIES.filter((e) => e.agent === id).map((e) => e.c)]));
+		window.pine.setShareTargets = async () => {};
+		return () => {
+			delete window.pine.setShareTargets;
+			Object.assign(store, { tabs, active, dock, focus, conversations });
+		};
+	},
 	play: async ({ canvasElement, userEvent }) => {
-		const row = await waitFor(() => {
+		const row = () => waitFor(() => {
 			const found = canvasElement.querySelector<HTMLElement>('[data-sidebar=menu-button][data-session="the okapi invoice"]');
 			if (!found) throw new Error("the row is not drawn yet");
 			return found;
 		});
-		await userEvent.dblClick(row);
+		await userEvent.dblClick(await row());
 		const field = await waitFor(() => {
 			const found = canvasElement.querySelector<HTMLInputElement>("[data-field=rename-conversation]");
 			if (!found) throw new Error("the name is not editable yet");
@@ -234,5 +289,7 @@ export const RenamedInPlace: Story = {
 		await userEvent.keyboard("{Escape}");
 		await waitFor(() => expect(canvasElement.querySelector("[data-field=rename-conversation]")).toBeNull());
 		await expect(canvasElement.querySelector('[data-sidebar=menu-button][data-session="the okapi invoice"]')).not.toBeNull();
+		// Reopen the field for the snapshot.
+		await userEvent.dblClick(await row());
 	},
 };

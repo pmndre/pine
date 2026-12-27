@@ -19,6 +19,14 @@ export const Paused: Story = {
 	args: { agent: "inbox", count: 1, paused: true, onToggle: () => {} },
 };
 
+export const Disabled: Story = {
+	args: { agent: "inbox", count: 1, paused: true, disabled: true, onToggle: () => {} },
+};
+
+export const SchedulesOnly: Story = {
+	args: { agent: "models", schedules: 2, paused: false, onToggle: () => {} },
+};
+
 export const Interactive: Story = {
 	args: { agent: "pine_gh", count: 2, paused: false, onToggle: () => {} },
 	render: (args) => {

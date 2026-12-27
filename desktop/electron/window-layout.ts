@@ -51,6 +51,8 @@ export interface WindowLayout {
 	activeItem?: ActiveTabRef;
 	noTab?: boolean;
 	sidebar: boolean;
+	/** Whether the narrow favorites icon rail beside the sidebar is open. */
+	favoritesRail?: boolean;
 	code: boolean;
 	/** Which view of the side panel is open ("files", "changes", "terminal", "browser", ...). */
 	codeView?: CodeViewName;
@@ -74,7 +76,7 @@ export interface WindowLayout {
 	pinned?: string[];
 	/** The names the owner gave folders in the side bar, by folder. */
 	named?: Record<string, string>;
-	/** The colors the owner gave sidebar collapsible sections (folders, groups, agents), by section key (`#rrggbb`). */
+	/** The colors the owner gave sidebar collapsible sections (folders, zones, agents), by section key (`#rrggbb`). */
 	colored?: Record<string, string>;
 	/** How each lens's list is grouped, where the owner chose: a lens to a group-by, both checked by the page. */
 	grouped?: Record<string, string>;
@@ -86,6 +88,35 @@ export interface WindowLayout {
 	shown?: string[];
 	/** When true, pinned conversations appear only in the Pinned zone and are hidden from the list below. */
 	pinnedOnlyHere?: boolean;
+	/** Default `onlyHere` for newly created custom zones, updated when toggling the global "Only show in zones" master control (default true). */
+	onlyShowInZones?: boolean;
+	/** Whether the populated Archive zone is shown at rest in the sidebar (default true; the drag-reveal drop target stays active when false). */
+	showArchive?: boolean;
+	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
+	showEphemeral?: boolean;
+	/** Per-zone view overrides ("pinned", "archive", or custom zone ids) when "Global defaults" is unchecked. */
+	zoneViews?: Record<string, ZoneViewSaved>;
+	/** Pinned shortcuts shown in the favorites icon rail (agents, folders, and saved sidebar views). */
+	favorites?: SidebarFavorite[];
+}
+
+export const SIDEBAR_FAVORITE_ICONS = ["message", "inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"] as const;
+export type SidebarFavoriteIcon = (typeof SIDEBAR_FAVORITE_ICONS)[number];
+
+/** One pinned shortcut on the sidebar's favorites icon rail. */
+export type SidebarFavorite =
+	| { id: string; kind: "ask"; label?: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string }
+	| { id: string; kind: "agent"; agent: string; label?: string }
+	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
+	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+
+/** Per-zone view overrides persisted per window/environment; absent means Global defaults is on. */
+export interface ZoneViewSaved {
+	global?: boolean;
+	group?: string;
+	sort?: string;
+	filters?: string[];
+	layout?: "flush" | "tree" | "curved";
 }
 
 /** The sidebar lenses, in tab order ("all" is Agents: the agents and their conversations). Single source of truth for both Electron main and renderer. */
@@ -105,7 +136,7 @@ export type NonChatTab = (typeof NON_CHAT_TABS)[number];
 export const isNonChatTab = (value: unknown): value is NonChatTab => typeof value === "string" && (NON_CHAT_TABS as readonly string[]).includes(value);
 
 /** Side panel views that can be persisted across restarts. */
-export const CODE_VIEWS = ["agent", "files", "changes", "base", "turn", "output", "running", "board", "terminal", "browser", "design"] as const;
+export const CODE_VIEWS = ["agent", "participants", "files", "changes", "base", "turn", "running", "board", "terminal", "browser", "design"] as const;
 
 export type CodeViewName = (typeof CODE_VIEWS)[number];
 
@@ -145,10 +176,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "zoneViews" | "favorites">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere">;
+export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "zoneViews" | "favorites">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -340,6 +371,153 @@ function cleanScroll(raw: unknown): Record<string, number> | undefined {
 	return Object.keys(out).length ? out : undefined;
 }
 
+const isSidebarLayout = (v: unknown): v is "flush" | "tree" | "curved" => v === "flush" || v === "tree" || v === "curved";
+
+function cleanZoneViews(raw: unknown): Record<string, ZoneViewSaved> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, ZoneViewSaved> = {};
+	for (const [id, entry] of Object.entries(raw as Record<string, unknown>)) {
+		if (!id || id.length > 80 || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+		const r = entry as Record<string, unknown>;
+		if (r.global === true) continue;
+		const group = typeof r.group === "string" && r.group.trim() && r.group.length <= 80 ? r.group.trim() : undefined;
+		const sort = typeof r.sort === "string" && r.sort.trim() && r.sort.length <= 80 ? r.sort.trim() : undefined;
+		const filters = Array.isArray(r.filters)
+			? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 40))].slice(0, 12)
+			: undefined;
+		const layout = isSidebarLayout(r.layout) ? r.layout : undefined;
+		if (r.global !== false && !group && !sort && !filters?.length && !layout) continue;
+		out[id] = {
+			global: false,
+			...(group ? { group } : {}),
+			...(sort ? { sort } : {}),
+			...(filters?.length ? { filters } : {}),
+			...(layout ? { layout } : {}),
+		};
+		if (Object.keys(out).length >= 50) break;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
+function cloneZoneViews(views?: Record<string, ZoneViewSaved>): Record<string, ZoneViewSaved> | undefined {
+	if (!views || !Object.keys(views).length) return undefined;
+	return Object.fromEntries(
+		Object.entries(views).map(([id, v]) => [
+			id,
+			{
+				...(v.global === false ? { global: false } : {}),
+				...(v.group ? { group: v.group } : {}),
+				...(v.sort ? { sort: v.sort } : {}),
+				...(v.filters?.length ? { filters: [...v.filters] } : {}),
+				...(v.layout ? { layout: v.layout } : {}),
+			},
+		]),
+	);
+}
+
+const FAV_HEX = /^#[0-9a-f]{6}$/i;
+const FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
+const FAV_FILTERS = new Set(["unread", "working", "drafts", "pinned", "active", "needs", "errors"]);
+const favGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/**
+ * Custom text or emoji for a favorites tile: one or two graphemes, each a letter, digit, or emoji,
+ * with no space or control character (matches `isInitials` in `src/config.ts` and `isAgentInitials`).
+ */
+export function isFavoriteInitials(v: unknown): v is string {
+	if (typeof v !== "string" || !v || v.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(v)) return false;
+	const parts = [...favGraphemes.segment(v)].map((g) => g.segment);
+	return parts.length <= 2 && parts.every((g) => /^[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(g));
+}
+
+function cleanFolderCode(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(trimmed)) return undefined;
+	return [...favGraphemes.segment(trimmed)].slice(0, 3).map((g) => g.segment).join("") || undefined;
+}
+
+/** Sanitizes a list of pinned sidebar favorites (undefined when omitted so defaults can seed; `[]` when explicitly emptied). */
+export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const seen = new Set<string>();
+	const out: SidebarFavorite[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+		const r = item as Record<string, unknown>;
+		const id = typeof r.id === "string" && r.id.trim() && r.id.length <= 80 && !r.id.includes("\0") ? r.id.trim() : undefined;
+		if (!id || seen.has(id)) continue;
+		const label = typeof r.label === "string" && r.label.trim() && !r.label.includes("\0") ? r.label.trim().slice(0, 60) : undefined;
+		if (r.kind === "ask") {
+			const icon = typeof r.icon === "string" && (SIDEBAR_FAVORITE_ICONS as readonly string[]).includes(r.icon) ? (r.icon as SidebarFavoriteIcon) : undefined;
+			const initials = typeof r.initials === "string" && isFavoriteInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "ask",
+				...(label ? { label } : {}),
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+			});
+		} else if (r.kind === "agent") {
+			const agent = typeof r.agent === "string" && r.agent.trim() && r.agent.length <= 80 && !r.agent.includes("\0") ? r.agent.trim() : undefined;
+			if (!agent) continue;
+			seen.add(id);
+			out.push({ id, kind: "agent", agent, ...(label ? { label } : {}) });
+		} else if (r.kind === "folder") {
+			const folder = typeof r.folder === "string" && r.folder.trim() && r.folder.length <= 400 && !r.folder.includes("\0") ? r.folder.trim() : undefined;
+			if (!folder) continue;
+			const code = cleanFolderCode(r.code);
+			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({ id, kind: "folder", folder, ...(label ? { label } : {}), ...(code ? { code } : {}), ...(color ? { color } : {}) });
+		} else if (r.kind === "view") {
+			const lens = isLens(r.lens) ? r.lens : undefined;
+			if (!lens || !label) continue;
+			const icon = typeof r.icon === "string" && (SIDEBAR_FAVORITE_ICONS as readonly string[]).includes(r.icon) ? (r.icon as SidebarFavoriteIcon) : undefined;
+			const initials = typeof r.initials === "string" && isFavoriteInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
+			const scope = Array.isArray(r.scope)
+				? [...new Set(r.scope.filter((x): x is string => typeof x === "string" && x.trim().length > 0 && x.length <= 80 && !x.includes("\0")))].slice(0, 20)
+				: undefined;
+			const folder = typeof r.folder === "string" && r.folder.trim() && r.folder.length <= 400 && !r.folder.includes("\0") ? r.folder.trim() : undefined;
+			const group = Array.isArray(r.group)
+				? [...new Set(r.group.filter((x): x is string => typeof x === "string" && FAV_GROUPS.has(x)))].slice(0, 4)
+				: undefined;
+			const filters = Array.isArray(r.filters)
+				? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && FAV_FILTERS.has(x)))].slice(0, 8)
+				: undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "view",
+				label,
+				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
+				lens,
+				...(scope?.length ? { scope } : {}),
+				...(folder ? { folder } : {}),
+				...(group?.length ? { group } : {}),
+				...(filters?.length ? { filters } : {}),
+			});
+		}
+		if (out.length >= 40) break;
+	}
+	return out;
+}
+
+function cloneFavorites(list?: SidebarFavorite[]): SidebarFavorite[] | undefined {
+	if (!list) return undefined;
+	return list.map((f) =>
+		f.kind === "view"
+			? { ...f, ...(f.scope ? { scope: [...f.scope] } : {}), ...(f.group ? { group: [...f.group] } : {}), ...(f.filters ? { filters: [...f.filters] } : {}) }
+			: { ...f },
+	);
+}
+
 /** Sanitizes a `WindowLayout` from disk or IPC. */
 export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
@@ -364,6 +542,8 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const sorted = cleanGrouped(r.sorted);
 	const filtered = cleanFiltered(r.filtered);
 	const shown = cleanShown(r.shown);
+	const zoneViews = cleanZoneViews(r.zoneViews);
+	const favorites = cleanFavorites(r.favorites);
 	return {
 		...(host ? { host } : {}),
 		tabs,
@@ -371,6 +551,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(activeItem ? { activeItem } : {}),
 		...(r.noTab === true ? { noTab: true } : {}),
 		sidebar: r.sidebar !== false,
+		...(r.favoritesRail === true ? { favoritesRail: true } : {}),
 		code: r.code === true,
 		...(codeView ? { codeView } : {}),
 		...(changesRange ? { changesRange } : {}),
@@ -392,6 +573,11 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
+		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(r.showArchive === false ? { showArchive: false } : {}),
+		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(zoneViews ? { zoneViews } : {}),
+		...(favorites !== undefined ? { favorites } : {}),
 	};
 }
 
@@ -410,8 +596,11 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const sorted = cleanGrouped(r.sorted);
 	const filtered = cleanFiltered(r.filtered);
 	const shown = cleanShown(r.shown);
+	const zoneViews = cleanZoneViews(r.zoneViews);
+	const favorites = cleanFavorites(r.favorites);
 	return {
 		sidebar: r.sidebar !== false,
+		...(r.favoritesRail === true ? { favoritesRail: true } : {}),
 		aside: r.aside === true,
 		view: r.view === true,
 		...(codeView ? { codeView } : {}),
@@ -428,6 +617,11 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
+		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(r.showArchive === false ? { showArchive: false } : {}),
+		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(zoneViews ? { zoneViews } : {}),
+		...(favorites !== undefined ? { favorites } : {}),
 	};
 }
 
@@ -435,6 +629,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 export function chromeOf(layout: WindowLayout): ChromeLayout {
 	return {
 		sidebar: layout.sidebar,
+		...(layout.favoritesRail ? { favoritesRail: true } : {}),
 		aside: layout.aside,
 		view: layout.view,
 		...(layout.codeView ? { codeView: layout.codeView } : {}),
@@ -451,6 +646,11 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([lens, on]) => [lens, [...on]])) } : {}),
 		...(layout.shown ? { shown: [...layout.shown] } : {}),
 		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(layout.showArchive === false ? { showArchive: false } : {}),
+		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
+		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
 	};
 }
 
@@ -467,6 +667,11 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([key, on]) => [key, [...on]])) } : {}),
 		...(layout.shown?.length ? { shown: [...layout.shown] } : {}),
 		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(layout.showArchive === false ? { showArchive: false } : {}),
+		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
+		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
 	};
 }
 
@@ -474,6 +679,7 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 export function withEnvSidebar(chrome: ChromeLayout, sidebar?: EnvSidebar): ChromeLayout {
 	const next: ChromeLayout = {
 		sidebar: chrome.sidebar,
+		...(chrome.favoritesRail ? { favoritesRail: true } : {}),
 		aside: chrome.aside,
 		view: chrome.view,
 		...(chrome.codeView ? { codeView: chrome.codeView } : {}),
@@ -497,6 +703,8 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 	const sorted = cleanGrouped(r.sorted);
 	const filtered = cleanFiltered(r.filtered);
 	const shown = cleanShown(r.shown);
+	const zoneViews = cleanZoneViews(r.zoneViews);
+	const favorites = cleanFavorites(r.favorites);
 	return {
 		folded: cleanFolded(r.folded),
 		...(lens ? { lens } : {}),
@@ -508,6 +716,11 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
+		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(r.showArchive === false ? { showArchive: false } : {}),
+		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(zoneViews ? { zoneViews } : {}),
+		...(favorites !== undefined ? { favorites } : {}),
 	};
 }
 
