@@ -549,15 +549,58 @@ function parseRegistryEntryList(raw: unknown, baseUrl: string): { entries: ArdEn
 	return { entries: parsed.entries, warnings: parsed.warnings };
 }
 
-/** Fetch an initial page of entries from an ARD v1.0 dynamic registry (`GET <base>/agents?pageSize=N`). */
+/**
+ * Fetch an initial page of entries from an ARD v1.0 dynamic registry (`GET <base>/agents`).
+ * Prefers ARD §5.3.4 typed listings (`agent-skills+md` + `mcp-server-card+json`) so registries
+ * like Hugging Face Discover surface curated skills and real MCP-enabled Spaces instead of
+ * newly-created static HTML Spaces whose synthesized `SKILL.md` returns upstream HTTP 502;
+ * falls back to unfiltered `GET <base>/agents?pageSize=N` when a registry does not support
+ * typed filters.
+ */
 export async function fetchArdRegistryAgents(
 	registryUrl: string,
 	options: { pageSize?: number; fetcher?: ArdFetcher } = {},
 ): Promise<{ entries: ArdEntry[]; warnings: string[] }> {
 	const safeBase = assertSafeArdUrl(registryUrl, "ARD registry URL").replace(/\/+$/, "");
 	const pageSize = Math.max(1, Math.min(100, Math.floor(options.pageSize ?? 50)));
-	const endpoint = assertSafeArdUrl(`${safeBase}/agents?pageSize=${pageSize}`, "ARD registry /agents URL");
 	const fetcher = options.fetcher ?? fetchArdUrl;
+
+	const fetchPage = async (url: string): Promise<{ entries: ArdEntry[]; warnings: string[] } | undefined> => {
+		const endpoint = assertSafeArdUrl(url, "ARD registry /agents URL");
+		const res = await fetcher(endpoint);
+		if (res.status < 200 || res.status >= 300) return undefined;
+		try {
+			return parseRegistryEntryList(JSON.parse(res.body), res.url);
+		} catch {
+			return undefined;
+		}
+	};
+
+	const byId = new Map<string, ArdEntry>();
+	const warnings: string[] = [];
+	const half = Math.max(10, Math.floor(pageSize / 2));
+
+	// Try ARD §5.3.4 typed filters first (curated skills + remote MCP server cards).
+	for (const mediaType of [MEDIA_AGENT_SKILLS_MD, MEDIA_MCP_SERVER_CARD]) {
+		const filtered = await fetchPage(
+			`${safeBase}/agents?filter=${encodeURIComponent(`type:${mediaType}`)}&pageSize=${half}`,
+		);
+		if (!filtered) continue;
+		// Only keep entries whose type actually matches the filter (some registries ignore unknown filter syntax).
+		const matched = filtered.entries.filter((e) => e.type.toLowerCase() === mediaType);
+		if (matched.length === 0) continue;
+		warnings.push(...filtered.warnings);
+		for (const entry of matched) {
+			if (!byId.has(entry.identifier)) byId.set(entry.identifier, entry);
+		}
+	}
+
+	if (byId.size > 0) {
+		return { entries: [...byId.values()].slice(0, pageSize), warnings };
+	}
+
+	// Fallback: unfiltered GET <base>/agents?pageSize=N
+	const endpoint = assertSafeArdUrl(`${safeBase}/agents?pageSize=${pageSize}`, "ARD registry /agents URL");
 	const res = await fetcher(endpoint);
 	if (res.status < 200 || res.status >= 300) {
 		throw new Error(`ARD registry ${safeBase}/agents returned HTTP ${res.status}`);
