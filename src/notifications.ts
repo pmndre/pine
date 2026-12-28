@@ -60,7 +60,7 @@ export interface FormattedNotification {
 }
 
 // Control characters (C0/C1) and Unicode bidi/directionality marks that could spoof notification text.
-const BIDI_OR_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069\u061C]/g;
+const BIDI_OR_CONTROL = /[^@-^H\u000B^L^N-^_\u007F-^_\u200E\u200F\u202A-\u202E\u2066-\u2069\u061C]/g;
 
 /** Strips control and bidi characters, collapses whitespace to one line, and truncates cleanly. */
 export function cleanText(raw: string, max: number): string {
@@ -230,6 +230,39 @@ export function formatDoneNotification(agent: string, status: string, text?: str
 		title: `${who} stopped with an error`,
 		body: cleanText(error ?? "", 200) || "Stopped with an error.",
 		options: ctx ? { subtitle: ctx } : {},
+	};
+}
+
+/** What a schedule's event says of a run that comes late (src/timers.ts). */
+export interface LateSchedule {
+	name: string;
+	/** When it was due. */
+	due: number;
+	why: "asleep" | "off";
+	/** The conversation it wakes. Nothing for a schedule for all agents. */
+	agent?: string;
+	session?: string;
+}
+
+/** Reads a late run out of a `timer/#` event's payload. Nothing for one that is on time or wakes nobody. */
+export function lateSchedule(payload: unknown): LateSchedule | undefined {
+	const p = payload as { name?: unknown; scheduled?: unknown; late?: unknown; missed?: { why?: unknown; agent?: unknown; session?: unknown } } | null;
+	if (!p || typeof p !== "object" || p.late !== true || typeof p.name !== "string" || !p.missed || typeof p.missed !== "object") return undefined;
+	const due = Date.parse(String(p.scheduled));
+	if (!Number.isFinite(due)) return undefined;
+	const { why, agent, session } = p.missed;
+	return { name: p.name, due, why: why === "off" ? "off" : "asleep", ...(typeof agent === "string" ? { agent, session: typeof session === "string" ? session : "main" } : {}) };
+}
+
+/** Builds notification text for a schedule that was missed and runs now. */
+export function formatLateScheduleNotification(late: LateSchedule, now = Date.now()): FormattedNotification {
+	const due = new Date(late.due);
+	const time = due.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+	const when = due.toDateString() === new Date(now).toDateString() ? time : `${due.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+	return {
+		title: `Missed schedule: ${cleanText(late.name, 40)}`,
+		body: `It was due at ${when}, but ${late.why === "off" ? "Pine wasn't running" : "this computer was asleep"}. Running it now.`,
+		options: late.agent ? { subtitle: cleanText(late.agent, 40) } : {},
 	};
 }
 
