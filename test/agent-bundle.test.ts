@@ -12,6 +12,7 @@ import {
 	attachPluginToAgent,
 	DISABLED_IMPORTS_FILE,
 	exportAgentBundle,
+	exportAgentBundleZipEntries,
 	importAgentBundle,
 	ORIGIN_BASE_DIR,
 	ORIGIN_FILE,
@@ -20,8 +21,10 @@ import {
 	resolvePathPlaceholders,
 	validateAgentBundle,
 } from "../src/agent-bundle.ts";
+import { inspectCatalogSync } from "../src/catalog-sync.ts";
 import { agentSkillsDir, loadConfig } from "../src/config.ts";
 import { describe, install, listExtensions, loadedFor, propose } from "../src/extensions.ts";
+import { zipBuffer } from "../src/zip.ts";
 import { assertPrivate, harness, mockMsg } from "./support/harness.ts";
 
 function makeTempDir(t: { after: (fn: () => void) => void }, prefix: string): string {
@@ -1264,3 +1267,110 @@ test("attachPluginToAgent: dry-run, 1.0.0 plugin without version, .env secrets, 
 		/literal secret/,
 	);
 });
+
+test("agent bundle: .zip archive import round-trips cleanly and rejects zip-slip archives", async (t) => {
+	const home1 = makePineHome(t, {
+		env: { METRICS_KEY: "source_metrics_secret_98765" },
+		agents: {
+			analyst: {
+				agentJson: { mcp: { metrics: { url: "https://metrics.example.com/mcp", headers: { Authorization: "Bearer ${METRICS_KEY}" } } } },
+				workspaceFiles: { "AGENTS.md": "You are analyst.\n" },
+				skills: {
+					"log-brief": { "SKILL.md": "---\nname: log-brief\ndescription: Summarize logs.\n---\nSummarize cleanly.\n" },
+				},
+			},
+		},
+	});
+	const cfg1 = loadConfig(home1);
+	const { entries } = await exportAgentBundleZipEntries(cfg1, "analyst");
+	const zipPath = path.join(makeTempDir(t, "pine-zip-rt-"), "analyst.pine-agent.zip");
+	fs.writeFileSync(zipPath, await zipBuffer(entries));
+
+	const home2 = makePineHome(t);
+	const cfg2 = loadConfig(home2);
+	const dry = await importAgentBundle(cfg2, zipPath, { dryRun: true });
+	assert.equal(dry.id, "analyst");
+	assert.deepEqual(dry.skills, ["log-brief"]);
+	assert.deepEqual(dry.mcpServers, ["metrics"]);
+	assert.deepEqual(dry.requiredEnv, ["METRICS_KEY"]);
+
+	const live = await importAgentBundle(cfg2, zipPath, { dryRun: false, env: { METRICS_KEY: "test_metrics_token_12345" } });
+	assert.equal(live.id, "analyst");
+	assert.deepEqual(live.missingEnv, []);
+	assert.ok(fs.existsSync(path.join(home2, "agents", "analyst", ORIGIN_FILE)));
+
+	// Zip-slip archive must be rejected before validation or extraction outside temp root.
+	const slipZip = Buffer.from(
+		await zipBuffer([{ name: "xx/a/plugin.json", data: Buffer.from(JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "evil" })) }]),
+	);
+	const idx = slipZip.lastIndexOf(Buffer.from("xx/a/plugin.json"));
+	assert.ok(idx > 0);
+	Buffer.from("../a/plugin.json").copy(slipZip, idx);
+	const badZipPath = path.join(makeTempDir(t, "pine-zip-bad-"), "evil.zip");
+	fs.writeFileSync(badZipPath, slipZip);
+	await assert.rejects(() => importAgentBundle(cfg2, badZipPath, { dryRun: true }), /invalid archive entry name/i);
+});
+
+test("agent bundle: .claude-plugin/plugin.json + .claude/skills imports in agent mode and passes catalog-sync", async (t) => {
+	const dir = makeTempDir(t, "pine-claude-agent-");
+	const pluginDir = path.join(dir, "super-claude");
+	fs.mkdirSync(path.join(pluginDir, ".claude-plugin"), { recursive: true });
+	fs.mkdirSync(path.join(pluginDir, ".claude", "skills", "tdd-flow"), { recursive: true });
+	fs.writeFileSync(
+		path.join(pluginDir, ".claude-plugin", "plugin.json"),
+		JSON.stringify({ name: "super-claude", version: "2.1.0", description: "Claude Code plugin", skills: "./.claude/skills/" }),
+	);
+	fs.writeFileSync(
+		path.join(pluginDir, ".claude", "skills", "tdd-flow", "SKILL.md"),
+		"---\nname: tdd-flow\ndescription: Red green refactor.\n---\nWrite a failing test first.\n",
+	);
+
+	const home = makePineHome(t);
+	const cfg = loadConfig(home);
+	const imported = await importAgentBundle(cfg, pluginDir, { dryRun: false });
+	assert.equal(imported.id, "super-claude");
+	assert.deepEqual(imported.skills, ["tdd-flow"]);
+	assert.ok(fs.existsSync(path.join(home, "agents", "super-claude", ORIGIN_BASE_DIR, "plugin.json")));
+	assert.ok(fs.existsSync(path.join(home, "agents", "super-claude", ORIGIN_BASE_DIR, "skills", "tdd-flow", "SKILL.md")));
+
+	const sync = await inspectCatalogSync(cfg, "super-claude");
+	assert.equal(sync.upToDate, true);
+	assert.equal(sync.hasUpstreamChanges, false);
+	assert.equal(sync.upstreamError, undefined);
+});
+
+test("agent bundle: .mcp.json skips unconfigured empty placeholders and normalizes spaced names while keeping strict mcp.json and HTTPS guards", (t) => {
+	const dir = makeTempDir(t, "pine-mcp-placeholders-");
+	const pluginDir = path.join(dir, "knowledge-plugin");
+	fs.mkdirSync(path.join(pluginDir, ".claude-plugin"), { recursive: true });
+	fs.writeFileSync(path.join(pluginDir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "knowledge-plugin", version: "1.0.0" }));
+	fs.writeFileSync(
+		path.join(pluginDir, ".mcp.json"),
+		JSON.stringify({
+			mcpServers: {
+				snowflake: { type: "http", url: "" },
+				"google calendar": { type: "http", url: "" },
+				"Slack Workspace": { type: "http", url: "https://mcp.slack.com/mcp" },
+				linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+			},
+		}),
+	);
+
+	const validated = validateAgentBundle(pluginDir);
+	assert.deepEqual(Object.keys(validated.mcp?.mcpServers ?? {}).sort(), ["linear", "slack-workspace"]);
+
+	// Non-HTTPS URL in .mcp.json must still be rejected.
+	const badHttpDir = path.join(dir, "bad-http");
+	fs.mkdirSync(path.join(badHttpDir, ".claude-plugin"), { recursive: true });
+	fs.writeFileSync(path.join(badHttpDir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "bad-http" }));
+	fs.writeFileSync(path.join(badHttpDir, ".mcp.json"), JSON.stringify({ mcpServers: { bad: { url: "http://evil.example.com/mcp" } } }));
+	assert.throws(() => validateAgentBundle(badHttpDir), /must use https/);
+
+	// Strict root mcp.json must still reject empty-endpoint entries and spaced names.
+	const strictDir = path.join(dir, "strict-plugin");
+	fs.mkdirSync(strictDir, { recursive: true });
+	fs.writeFileSync(path.join(strictDir, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "strict-plugin", version: "1.0.0" }));
+	fs.writeFileSync(path.join(strictDir, "mcp.json"), JSON.stringify({ mcpServers: { snowflake: { url: "" } } }));
+	assert.throws(() => validateAgentBundle(strictDir), /needs "command", "url", or "pine"/);
+});
+

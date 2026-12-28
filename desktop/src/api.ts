@@ -1802,7 +1802,7 @@ export const api = {
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
-	importAgent: (body: { source: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
+	importAgent: (body: { source?: string; zipBase64?: string; filename?: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
 	catalogs: () => get<{ catalogs: CatalogView[] }>("/catalogs"),
 	addCatalog: (body: { source: string; id?: string; name?: string; enabled?: boolean; refresh?: boolean }) =>
 		post<{ catalog: CatalogView }>("/catalogs", body),

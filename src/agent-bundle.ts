@@ -18,7 +18,7 @@ import { setEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
 import { isInside, realish } from "./security.ts";
 import { errText, expandHome } from "./util.ts";
-import { cleanZipName, type ZipEntry } from "./zip.ts";
+import { cleanZipName, extractZipToDir, type ZipEntry } from "./zip.ts";
 
 export { AGENT_PLUGIN_SCHEMA, AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMAS };
 export const PINE_EXTENSION_KEY = "dev.pmndre.pine";
@@ -229,7 +229,7 @@ export interface ImportAgentOptions {
 	/** Called with accepted secret values before reload/logging so live redaction covers them immediately. */
 	onSecrets?: (values: string[]) => void;
 	/** Provenance metadata recorded in `<agentDir>/origin.json` (synthesized from source + manifest when omitted). */
-	provenance?: BundleProvenance;
+	provenance?: Partial<BundleProvenance>;
 	/** Optional bundle validation overrides (e.g. inline marketplace skills). */
 	validateOptions?: ValidateAgentBundleOptions;
 }
@@ -539,40 +539,58 @@ function validateMcpJson(raw: unknown, allowFlatServers = false): McpJsonFile {
 	}
 	if (servers === undefined) return { ...raw, mcpServers: {} };
 	if (!isPlainObject(servers)) throw new Error("mcp.json: mcpServers must be an object");
+	const normalized: Record<string, McpServerConfig> = {};
 	for (const [name, entry] of Object.entries(servers)) {
-		if (!MCP_NAME_RE.test(name) || Object.hasOwn(Object.prototype, name)) {
-			throw new Error(`mcp.json: invalid MCP server name "${name}"`);
-		}
 		if (!isPlainObject(entry)) throw new Error(`mcp.json: mcpServers.${name} must be an object`);
-		if (!entry.command && !entry.url && !entry.pine) {
+		const emptyCommand = entry.command === undefined || (typeof entry.command === "string" && !entry.command.trim());
+		const emptyUrl = entry.url === undefined || (typeof entry.url === "string" && !entry.url.trim());
+		if (emptyCommand && emptyUrl && !entry.pine) {
+			// Third-party `.mcp.json` files (e.g. Anthropic knowledge-work-plugins) frequently list
+			// unconfigured placeholder connectors (`{ "type": "http", "url": "" }`) alongside active ones.
+			if (allowFlatServers) continue;
 			throw new Error(`mcp.json: mcpServers.${name} needs "command", "url", or "pine"`);
 		}
+		let serverName = name;
+		if (allowFlatServers && !MCP_NAME_RE.test(serverName)) {
+			const slug = serverName
+				.trim()
+				.toLowerCase()
+				.replace(/[^a-z0-9._-]+/g, "-")
+				.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+			if (slug && MCP_NAME_RE.test(slug) && !Object.hasOwn(Object.prototype, slug) && !Object.hasOwn(normalized, slug)) {
+				serverName = slug;
+			}
+		}
+		if (!MCP_NAME_RE.test(serverName) || Object.hasOwn(Object.prototype, serverName)) {
+			throw new Error(`mcp.json: invalid MCP server name "${name}"`);
+		}
 		if (entry.args !== undefined && (!Array.isArray(entry.args) || entry.args.some((a) => typeof a !== "string"))) {
-			throw new Error(`mcp.json: mcpServers.${name}.args must be an array of strings`);
+			throw new Error(`mcp.json: mcpServers.${serverName}.args must be an array of strings`);
 		}
 		if (entry.env !== undefined && (!isPlainObject(entry.env) || Object.values(entry.env).some((v) => typeof v !== "string"))) {
-			throw new Error(`mcp.json: mcpServers.${name}.env must be an object of strings`);
+			throw new Error(`mcp.json: mcpServers.${serverName}.env must be an object of strings`);
 		}
 		if (entry.headers !== undefined && (!isPlainObject(entry.headers) || Object.values(entry.headers).some((v) => typeof v !== "string"))) {
-			throw new Error(`mcp.json: mcpServers.${name}.headers must be an object of strings`);
+			throw new Error(`mcp.json: mcpServers.${serverName}.headers must be an object of strings`);
 		}
 		if (typeof entry.url === "string") {
 			let parsed: URL;
 			try {
 				parsed = new URL(entry.url);
 			} catch {
-				throw new Error(`mcp.json: mcpServers.${name}.url is not a valid URL`);
+				throw new Error(`mcp.json: mcpServers.${serverName}.url is not a valid URL`);
 			}
 			if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname))) {
-				throw new Error(`mcp.json: mcpServers.${name}.url must use https (or localhost http)`);
+				throw new Error(`mcp.json: mcpServers.${serverName}.url must use https (or localhost http)`);
 			}
 		}
 		if (typeof entry.cwd === "string" && !entry.cwd.startsWith("${")) {
-			assertRelativePath(entry.cwd, `mcp.json: mcpServers.${name}.cwd`);
+			assertRelativePath(entry.cwd, `mcp.json: mcpServers.${serverName}.cwd`);
 		}
-		assertNoPluginRootEscape(entry, `mcp.json: mcpServers.${name}`);
+		assertNoPluginRootEscape(entry, `mcp.json: mcpServers.${serverName}`);
+		normalized[serverName] = entry as McpServerConfig;
 	}
-	return { ...raw, mcpServers: servers as Record<string, McpServerConfig> };
+	return { ...raw, mcpServers: normalized };
 }
 
 const PLUGIN_MANIFEST_PATHS = [
@@ -1661,6 +1679,74 @@ export function relocateCatalogFilesOnRename(
  * Validates the manifest and paths, installs skills so `loadedFor()` loads them, imports `mcp.json`,
  * keeps `sources`/`routes`/`schedules` disabled/paused by default, and reports missing `.env` keys.
  */
+export const MAX_IMPORT_ZIP_BYTES = 50 * 1024 * 1024;
+
+/** Return root `plugin.json` bytes if present, or synthesize an Agent Plugins 1.1.0 `plugin.json` from the validated manifest. */
+export function readOrSynthesizePluginJson(bundleRoot: string, manifest: AgentPluginManifest): Buffer {
+	const rootPlugin = resolveConfined(bundleRoot, "plugin.json", "plugin.json");
+	if (fs.existsSync(rootPlugin) && fs.lstatSync(rootPlugin).isFile()) {
+		return fs.readFileSync(rootPlugin);
+	}
+	const synthesized: AgentPluginManifest = {
+		...manifest,
+		$schema: isAgentPluginSchema(manifest.$schema) ? manifest.$schema : AGENT_PLUGIN_SCHEMA,
+		name: manifest.name,
+	};
+	return Buffer.from(`${JSON.stringify(synthesized, null, 2)}\n`, "utf8");
+}
+
+/** Return the bundle's `mcp.json` or `.mcp.json` bytes when present. */
+export function readBundleMcpJson(bundleRoot: string): Buffer | undefined {
+	for (const candidate of MCP_JSON_PATHS) {
+		const p = resolveConfined(bundleRoot, candidate.rel, candidate.rel);
+		if (fs.existsSync(p) && fs.lstatSync(p).isFile()) return fs.readFileSync(p);
+	}
+	return undefined;
+}
+
+/** Copy every validated skill directory (including `.claude/skills/` and marketplace `skillDirs`) into `dstSkillsDir/<slug>` without symlinks. */
+export function stageValidatedSkills(bundleRoot: string, validated: ValidatedAgentBundle, dstSkillsDir: string): boolean {
+	const bundleReal = realish(bundleRoot);
+	const seen = new Set<string>();
+	let copied = false;
+	for (const sk of validated.skills) {
+		const slug = path.basename(sk.dir);
+		if (!NAME_RE.test(slug)) continue;
+		assertRelativePath(slug, "skill");
+		if (seen.has(slug)) continue;
+		seen.add(slug);
+		copyTreeNoSymlinks(sk.dir, path.join(dstSkillsDir, slug), bundleReal);
+		copied = true;
+	}
+	return copied;
+}
+
+function stageBundleSource(source: string): { bundleRoot: string; cleanupDir?: string; clonedDir?: string } {
+	if (isGitSource(source)) {
+		const dir = cloneGitBundle(source);
+		return { bundleRoot: dir, cleanupDir: dir, clonedDir: dir };
+	}
+	const resolved = path.resolve(expandHome(source));
+	if (fs.existsSync(resolved) && fs.statSync(resolved).isFile() && resolved.toLowerCase().endsWith(".zip")) {
+		const stat = fs.statSync(resolved);
+		if (stat.size > MAX_IMPORT_ZIP_BYTES) {
+			throw new Error(`bundle zip archive exceeds ${Math.round(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MiB limit`);
+		}
+		const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-zip-import-"));
+		try {
+			extractZipToDir(fs.readFileSync(resolved), extractDir, {
+				maxArchiveBytes: MAX_IMPORT_ZIP_BYTES,
+				maxTotalBytes: MAX_IMPORT_ZIP_BYTES,
+			});
+		} catch (e) {
+			fs.rmSync(extractDir, { recursive: true, force: true });
+			throw e;
+		}
+		return { bundleRoot: extractDir, cleanupDir: extractDir };
+	}
+	return { bundleRoot: resolved };
+}
+
 /** Write a clean `origin-base/` snapshot from a validated bundle for future 3-way syncs. */
 export function snapshotOriginBase(
 	bundleRoot: string,
@@ -1672,13 +1758,15 @@ export function snapshotOriginBase(
 ): void {
 	const bundleReal = realish(bundleRoot);
 	fs.mkdirSync(originBaseDir, { recursive: true, mode: 0o700 });
-	fs.writeFileSync(path.join(originBaseDir, "plugin.json"), fs.readFileSync(resolveConfined(bundleRoot, "plugin.json", "plugin.json")), { mode: 0o600 });
+	fs.writeFileSync(path.join(originBaseDir, "plugin.json"), readOrSynthesizePluginJson(bundleRoot, validated.manifest), { mode: 0o600 });
 
 	const agentsSrc = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/AGENTS.md`, "AGENTS.md");
-	if (resolvedAgentsMd !== undefined) {
-		fs.writeFileSync(path.join(originBaseDir, "AGENTS.md"), resolvedAgentsMd, { mode: 0o600 });
-	} else if (fs.existsSync(agentsSrc) && fs.statSync(agentsSrc).isFile()) {
-		fs.writeFileSync(path.join(originBaseDir, "AGENTS.md"), resolveImportText(fs.readFileSync(agentsSrc, "utf8"), workspace, home), { mode: 0o600 });
+	if (fs.existsSync(agentsSrc) && fs.statSync(agentsSrc).isFile()) {
+		fs.writeFileSync(
+			path.join(originBaseDir, "AGENTS.md"),
+			resolvedAgentsMd ?? resolveImportText(fs.readFileSync(agentsSrc, "utf8"), workspace, home),
+			{ mode: 0o600 },
+		);
 	}
 
 	for (const name of ["SOUL.md", "TOOLS.md", "MEMORY.md"] as const) {
@@ -1695,9 +1783,9 @@ export function snapshotOriginBase(
 		fs.writeFileSync(path.join(originBaseDir, "agent-template.json"), fs.readFileSync(tplSrc), { mode: 0o600 });
 	}
 
-	const mcpSrc = resolveConfined(bundleRoot, "mcp.json", "mcp.json");
-	if (fs.existsSync(mcpSrc) && fs.statSync(mcpSrc).isFile()) {
-		fs.writeFileSync(path.join(originBaseDir, "mcp.json"), fs.readFileSync(mcpSrc), { mode: 0o600 });
+	const mcpBytes = readBundleMcpJson(bundleRoot);
+	if (mcpBytes) {
+		fs.writeFileSync(path.join(originBaseDir, "mcp.json"), mcpBytes, { mode: 0o600 });
 	}
 
 	const extraDir = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/files`, `${PINE_EXTENSION_KEY}/files`);
@@ -1726,16 +1814,12 @@ export function snapshotOriginBase(
 		walkBaseExtra(extraDir);
 	}
 
-	const skillsDir = resolveConfined(bundleRoot, "skills", "skills");
-	if (fs.existsSync(skillsDir) && fs.statSync(skillsDir).isDirectory()) {
-		copyTreeNoSymlinks(skillsDir, path.join(originBaseDir, "skills"), bundleReal);
-	}
+	stageValidatedSkills(bundleRoot, validated, path.join(originBaseDir, "skills"));
 }
 
 export async function importAgentBundle(cfg: PineConfig, source: string, options: ImportAgentOptions = {}): Promise<ImportAgentResult> {
 	const dryRun = options.dryRun === true;
-	let clonedDir: string | undefined;
-	const bundleRoot = isGitSource(source) ? (clonedDir = cloneGitBundle(source)) : path.resolve(expandHome(source));
+	const { bundleRoot, cleanupDir, clonedDir } = stageBundleSource(source);
 
 	try {
 		const validated = validateAgentBundle(bundleRoot, options.validateOptions);
@@ -1868,11 +1952,8 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 			try {
 				const pkgStage = path.join(pkgStageRoot, pkgName);
 				fs.mkdirSync(pkgStage, { recursive: true, mode: 0o700 });
-				fs.copyFileSync(path.join(bundleRoot, "plugin.json"), path.join(pkgStage, "plugin.json"));
-				const skillsSrc = path.join(bundleRoot, "skills");
-				if (fs.existsSync(skillsSrc) && fs.statSync(skillsSrc).isDirectory()) {
-					copyDirRecursive(skillsSrc, path.join(pkgStage, "skills"));
-				}
+				fs.writeFileSync(path.join(pkgStage, "plugin.json"), readOrSynthesizePluginJson(bundleRoot, manifest), { mode: 0o600 });
+				stageValidatedSkills(bundleRoot, validated, path.join(pkgStage, "skills"));
 				const proposal = await propose(pkgStage);
 				await install(cfg, proposal, created);
 			} finally {
@@ -1968,9 +2049,9 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 			throw e;
 		}
 	} finally {
-		if (clonedDir) {
+		if (cleanupDir) {
 			try {
-				fs.rmSync(clonedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+				fs.rmSync(cleanupDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 			} catch {}
 		}
 	}
@@ -1988,8 +2069,7 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 	}
 	const agent = cfg.agents[targetAgentId];
 	const dryRun = options.dryRun === true;
-	let clonedDir: string | undefined;
-	const bundleRoot = isGitSource(source) ? (clonedDir = cloneGitBundle(source)) : path.resolve(expandHome(source));
+	const { bundleRoot, cleanupDir, clonedDir } = stageBundleSource(source);
 
 	try {
 		const validated = validateAgentBundle(bundleRoot, options.validateOptions);
@@ -2172,9 +2252,9 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 			throw e;
 		}
 	} finally {
-		if (clonedDir) {
+		if (cleanupDir) {
 			try {
-				fs.rmSync(clonedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+				fs.rmSync(cleanupDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 			} catch {}
 		}
 	}
