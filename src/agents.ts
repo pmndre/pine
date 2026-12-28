@@ -8988,6 +8988,31 @@ export class AgentManager {
 		}
 		if (settle) this.settleForAsker(done, settle);
 		else if (!this.stopping) this.tellAsker(done);
+		// Autonomous owner turns (e.g. `ask_conversation`, schedules, routes) posted directly into a shared room
+		// should also wake explicitly `@mentioned` room agents (UI `prompt` turns are chained by `src/http.ts`).
+		if (
+			!this.stopping &&
+			status === "done" &&
+			task.meta.trust === "owner" &&
+			task.kind !== "prompt" &&
+			!task.meta.compact &&
+			!task.meta.responder &&
+			text.trim() &&
+			!silent(text) &&
+			this.shares?.hasChatGuests(task.agent, task.session)
+		) {
+			const hostName = os.hostname().replace(/\.local$/i, "");
+			const gen = this.resetRoomChain(task.agent, task.session);
+			this.chainRoomAgentReply({
+				agent: task.agent,
+				session: task.session,
+				text,
+				speakerKey: `host::${task.agent}`,
+				speakerName: `${task.agent} (${hostName}'s agent)`,
+				sourceTrust: "owner",
+				generation: gen,
+			});
+		}
 		try {
 			this.batchAfter(done);
 		} catch (e) {
@@ -10083,6 +10108,11 @@ export class AgentManager {
 			})();
 		} else if (target.grantId) {
 			const targetGrantId = target.grantId;
+			const ownerPeer = Boolean(
+				sourceTrust === "owner" &&
+					this.shares?.isOwnerPeerRoom(agent, session) &&
+					this.shares?.isOwnerPeerGrant(targetGrantId),
+			);
 			void (async () => {
 				let nextText = "";
 				let remoteHostName = target.ownerName;
@@ -10100,7 +10130,7 @@ export class AgentManager {
 						roomInstruction,
 						mediaRefs: roomImageRefs,
 						ambient: false,
-						signal: AbortSignal.timeout(90_000),
+						...(ownerPeer ? { async: true } : { signal: AbortSignal.timeout(90_000) }),
 					});
 					if (!res.silent && !silent(res.answer) && res.answer.trim()) {
 						remoteHostName = res.hostName;
@@ -10116,9 +10146,9 @@ export class AgentManager {
 								grantId: targetGrantId,
 								...(res.agentMeta?.color ? { color: res.agentMeta.color } : {}),
 								...(res.agentMeta?.initials ? { initials: res.agentMeta.initials } : {}),
-								sandboxed: true,
+								sandboxed: !ownerPeer,
 							},
-							trust: "untrusted",
+							trust: ownerPeer ? "owner" : "untrusted",
 						});
 						nextText = res.answer;
 					}
@@ -10134,7 +10164,7 @@ export class AgentManager {
 						text: nextText,
 						speakerKey: targetKey,
 						speakerName: `${target.id} (${remoteHostName}'s agent)`,
-						sourceTrust: "untrusted",
+						sourceTrust: ownerPeer ? "owner" : "untrusted",
 						grantId: targetGrantId,
 						generation: gen,
 					});
@@ -10558,9 +10588,15 @@ export class AgentManager {
 				continue;
 			}
 
-			// Guest-brought remote agent: reverse RPC `guest.ask` (sandboxed on guest's Pine).
+			// Guest-brought remote agent: reverse A2A `a2a.send` (falling back to legacy `guest.ask`).
 			if (candidate.grantId) {
 				const grantId = candidate.grantId;
+				const ownerPeer = Boolean(
+					!opts.fromGuestGrantId &&
+						isDirect &&
+						this.shares?.isOwnerPeerRoom(agentId, session) &&
+						this.shares?.isOwnerPeerGrant(grantId),
+				);
 				chain.inFlight.add(candKey);
 				void (async () => {
 					let postedAnswer = "";
@@ -10577,7 +10613,7 @@ export class AgentManager {
 							roomInstruction,
 							mediaRefs: roomImageRefs,
 							ambient: !isDirect,
-							signal: AbortSignal.timeout(90_000),
+							...(ownerPeer ? { async: true } : { signal: AbortSignal.timeout(90_000) }),
 						});
 						if (!res.silent && !silent(res.answer) && res.answer.trim()) {
 							remoteHostName = res.hostName;
@@ -10593,9 +10629,9 @@ export class AgentManager {
 									grantId,
 									...(res.agentMeta?.color ? { color: res.agentMeta.color } : {}),
 									...(res.agentMeta?.initials ? { initials: res.agentMeta.initials } : {}),
-									sandboxed: true,
+									sandboxed: !ownerPeer,
 								},
-								trust: "untrusted",
+								trust: ownerPeer ? "owner" : "untrusted",
 							});
 							postedAnswer = res.answer;
 						}
@@ -10612,7 +10648,7 @@ export class AgentManager {
 							text: postedAnswer,
 							speakerKey: candKey,
 							speakerName: `${candidate.id} (${remoteHostName}'s agent)`,
-							sourceTrust: "untrusted",
+							sourceTrust: ownerPeer ? "owner" : "untrusted",
 							grantId,
 							generation: gen,
 						});
@@ -10802,6 +10838,10 @@ export class AgentManager {
 		if (!guestAgent) throw new Refusal(404, `agent "${guestTarget.agent}" is not in this shared chat`);
 		if (!guestAgent.online) throw new Refusal(503, `${guestAgent.id} (${guestAgent.ownerName}) is offline right now`);
 
+		const ownerPeer = Boolean(
+			this.shares.isOwnerPeerRoom(hostAgent.id, session) &&
+				this.shares.isOwnerPeerGrant(guestTarget.grantId),
+		);
 		const responder: ChatParticipantMeta = {
 			kind: "remote-agent",
 			name: guestAgent.id,
@@ -10810,7 +10850,7 @@ export class AgentManager {
 			grantId: guestTarget.grantId,
 			...(guestAgent.color ? { color: guestAgent.color } : {}),
 			...(guestAgent.initials ? { initials: guestAgent.initials } : {}),
-			sandboxed: true,
+			sandboxed: !ownerPeer,
 		};
 		const now = Date.now();
 		const record = this.tasks.insert({
@@ -10876,6 +10916,7 @@ export class AgentManager {
 				...(roomContext ? { roomContext } : {}),
 				roomInstruction,
 				...(roomImageRefs.length ? { mediaRefs: roomImageRefs } : {}),
+				...(ownerPeer ? { async: true } : {}),
 			})
 			.then((res) => {
 				const finished = Date.now();
