@@ -1667,6 +1667,7 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 	const [includeDefaults, setIncludeDefaults] = useState(true);
 	const [extraFiles, setExtraFiles] = useState<string[]>([]);
 	const [extraDraft, setExtraDraft] = useState("");
+	const [customizeOpen, setCustomizeOpen] = useState(false);
 	const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
 	const [selectedMcp, setSelectedMcp] = useState<string[]>([]);
 	const [selectedAutomations, setSelectedAutomations] = useState<string[]>([]);
@@ -1891,35 +1892,51 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 				</SettingsRows>
 			</Section>
 
-			<Disclosure
-				title="Customize contents"
-				about={customizeSummary}
-				openWhen={versionBad}
+			<Collapsible
+				open={customizeOpen || versionBad}
+				onOpenChange={setCustomizeOpen}
+				className="flex flex-col gap-4.5"
 				data-find="agent-export-customize"
 			>
-				<div className="flex flex-col gap-4.5">
-					<SettingsRows>
-						<Field orientation="responsive" data-invalid={versionBad || undefined} data-disabled={busy || undefined}>
-							<FieldContent className="min-w-0">
-								<FieldLabel htmlFor={`${field}-version`}>Version</FieldLabel>
-								<FieldDescription>
-									Semver written to <span className="font-mono">plugin.json</span>.
-								</FieldDescription>
-							</FieldContent>
-							<div className="flex w-full shrink-0 flex-col gap-1 @md/field-group:w-40">
-								<Input
-									id={`${field}-version`}
-									className="font-mono"
-									disabled={busy}
-									value={version}
-									placeholder="1.0.0"
-									aria-invalid={versionBad || undefined}
-									onChange={(e) => setVersion(e.target.value)}
-								/>
-								{versionBad ? <FieldError>Use semver, e.g. 1.0.0</FieldError> : null}
-							</div>
-						</Field>
-					</SettingsRows>
+				<CollapsibleTrigger
+					render={
+						<Button
+							variant="ghost"
+							className="-mx-2 h-auto justify-between gap-3 px-2 py-1.5 text-left whitespace-normal"
+						/>
+					}
+				>
+					<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+						<span className="text-sm font-medium">Customize contents</span>
+						<span className="text-xs font-normal text-muted-foreground">{customizeSummary}</span>
+					</span>
+					<ChevronDownIcon className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-150", (customizeOpen || versionBad) && "rotate-180")} />
+				</CollapsibleTrigger>
+				<CollapsibleContent className="flex flex-col gap-4.5">
+					<Section title="Version">
+						<SettingsRows>
+							<Field orientation="responsive" data-invalid={versionBad || undefined} data-disabled={busy || undefined}>
+								<FieldContent className="min-w-0">
+									<FieldLabel htmlFor={`${field}-version`}>Version</FieldLabel>
+									<FieldDescription>
+										Semver written to <span className="font-mono">plugin.json</span>.
+									</FieldDescription>
+								</FieldContent>
+								<div className="flex w-full shrink-0 flex-col gap-1 @md/field-group:w-40">
+									<Input
+										id={`${field}-version`}
+										className="font-mono"
+										disabled={busy}
+										value={version}
+										placeholder="1.0.0"
+										aria-invalid={versionBad || undefined}
+										onChange={(e) => setVersion(e.target.value)}
+									/>
+									{versionBad ? <FieldError>Use semver, e.g. 1.0.0</FieldError> : null}
+								</div>
+							</Field>
+						</SettingsRows>
+					</Section>
 
 					<Section
 						title="Workspace files"
@@ -2145,8 +2162,8 @@ export function AgentExportTab({ agent }: { agent: { id: string } }) {
 							<p className="text-sm text-muted-foreground">None referenced by the current selection.</p>
 						)}
 					</Section>
-				</div>
-			</Disclosure>
+				</CollapsibleContent>
+			</Collapsible>
 
 			<Alert>
 				<ShieldIcon />
@@ -2229,7 +2246,7 @@ function Agents() {
 						<DownloadIcon data-icon="inline-start" />
 						Import / Browse
 					</Button>
-					<Button data-action="new-agent" onClick={() => setAdding(true)}>
+					<Button variant="outline" data-action="new-agent" onClick={() => setAdding(true)}>
 						<PlusIcon data-icon="inline-start" />
 						New agent
 					</Button>

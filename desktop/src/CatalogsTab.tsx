@@ -17,6 +17,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import { cn } from "cn";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { a2aCardToProfileFields, ParticipantAvatar, ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -540,7 +541,7 @@ export function P2PClonePage({
 				</SettingsRows>
 
 				<div className="mt-3 flex justify-end gap-2">
-					<Button variant="outline" disabled={busy} onClick={onBack}>
+					<Button variant="ghost" disabled={busy} onClick={onBack}>
 						Cancel
 					</Button>
 					<Button
@@ -569,11 +570,13 @@ export function P2PClonePage({
 function CatalogInstallView({
 	catalog,
 	entry,
+	inPage = false,
 	onBack,
 	onInstalled,
 }: {
 	catalog: CatalogView;
 	entry: CatalogPluginEntry;
+	inPage?: boolean;
 	onBack: () => void;
 	onInstalled: (agentId: string) => void;
 }) {
@@ -672,16 +675,20 @@ function CatalogInstallView({
 		<div className="flex flex-col gap-4.5" data-find="catalog-install-preview">
 			<Section
 				title={
-					<span className="flex flex-wrap items-center gap-2">
-						<span>{entry.name}</span>
-						{entry.version ? (
-							<Badge variant="secondary" className="font-mono text-xs font-normal">
-								{`v${entry.version}`}
-							</Badge>
-						) : null}
-					</span>
+					inPage ? (
+						"Configuration"
+					) : (
+						<span className="flex flex-wrap items-center gap-2">
+							<span>{entry.name}</span>
+							{entry.version ? (
+								<Badge variant="secondary" className="font-mono text-xs font-normal">
+									{`v${entry.version}`}
+								</Badge>
+							) : null}
+						</span>
+					)
 				}
-				about={entry.description || `From ${catalog.name}.`}
+				about={inPage ? undefined : entry.description || `From ${catalog.name}.`}
 			>
 				<SettingsRows>
 					<Field orientation="responsive">
@@ -759,7 +766,7 @@ function CatalogInstallView({
 				</SettingsRows>
 
 				<div className="mt-3 flex justify-end gap-2">
-					<Button variant="outline" disabled={busy} onClick={onBack}>
+					<Button variant="ghost" disabled={busy} onClick={onBack}>
 						Back
 					</Button>
 					<Button
@@ -785,10 +792,12 @@ function CatalogInstallView({
 
 function DirectImportPreviewView({
 	draft,
+	inPage = false,
 	onBack,
 	onImported,
 }: {
 	draft: DirectImportDraft;
+	inPage?: boolean;
 	onBack: () => void;
 	onImported: (agentId: string) => void;
 }) {
@@ -852,16 +861,20 @@ function DirectImportPreviewView({
 		<div className="flex flex-col gap-4.5" data-find="agent-import-preview">
 			<Section
 				title={
-					<span className="flex flex-wrap items-center gap-2">
-						<span>{preview.id}</span>
-						{preview.version ? (
-							<Badge variant="secondary" className="font-mono text-xs font-normal">
-								{`v${preview.version}`}
-							</Badge>
-						) : null}
-					</span>
+					inPage ? (
+						"Configuration"
+					) : (
+						<span className="flex flex-wrap items-center gap-2">
+							<span>{preview.id}</span>
+							{preview.version ? (
+								<Badge variant="secondary" className="font-mono text-xs font-normal">
+									{`v${preview.version}`}
+								</Badge>
+							) : null}
+						</span>
+					)
 				}
-				about={preview.description || (draft.zip ? draft.zip.name : displaySource(draft.source ?? ""))}
+				about={inPage ? undefined : preview.description || (draft.zip ? draft.zip.name : displaySource(draft.source ?? ""))}
 			>
 				<SettingsRows>
 					<Field orientation="responsive" data-disabled={busy || undefined}>
@@ -920,7 +933,7 @@ function DirectImportPreviewView({
 				</SettingsRows>
 
 				<div className="mt-3 flex justify-end gap-2">
-					<Button variant="outline" disabled={busy} onClick={onBack}>
+					<Button variant="ghost" disabled={busy} onClick={onBack}>
 						Back
 					</Button>
 					<Button data-action="import-confirm" disabled={busy} onClick={() => void doImport()}>
@@ -944,7 +957,8 @@ export function ImportBrowseAgentsContent({
 	onOpenAgent,
 	catalogsState,
 	defaultOpenSources = false,
-}: Omit<CatalogsTabProps, "onBack">) {
+	onBack,
+}: CatalogsTabProps) {
 	const ownLoad = useLoad(
 		() => (catalogsState ? Promise.resolve(catalogsState.data ?? []) : api.catalogs().then((r) => r.catalogs)),
 		[LISTS.v, Boolean(catalogsState)],
@@ -1191,9 +1205,10 @@ export function ImportBrowseAgentsContent({
 	};
 
 	if (directDraft) {
-		return (
+		const view = (
 			<DirectImportPreviewView
 				draft={directDraft}
+				inPage={Boolean(onBack)}
 				onBack={() => setDirectDraft(undefined)}
 				onImported={(id) => {
 					setDirectDraft(undefined);
@@ -1202,13 +1217,33 @@ export function ImportBrowseAgentsContent({
 				}}
 			/>
 		);
+		if (!onBack) return view;
+		return (
+			<Page
+				back={{ label: "Import or browse", onClick: () => setDirectDraft(undefined) }}
+				title={
+					<span className="flex flex-wrap items-center gap-2">
+						<span>{`Import ${directDraft.preview.id}`}</span>
+						{directDraft.preview.version ? (
+							<Badge variant="secondary" className="font-mono text-xs font-normal">
+								{`v${directDraft.preview.version}`}
+							</Badge>
+						) : null}
+					</span>
+				}
+				lead={directDraft.preview.description || "Review included capabilities and required keys before importing."}
+			>
+				{view}
+			</Page>
+		);
 	}
 
 	if (selectedInstall) {
-		return (
+		const view = (
 			<CatalogInstallView
 				catalog={selectedInstall.catalog}
 				entry={selectedInstall.entry}
+				inPage={Boolean(onBack)}
 				onBack={() => setSelectedInstall(undefined)}
 				onInstalled={(id) => {
 					setSelectedInstall(undefined);
@@ -1217,12 +1252,31 @@ export function ImportBrowseAgentsContent({
 				}}
 			/>
 		);
+		if (!onBack) return view;
+		return (
+			<Page
+				back={{ label: "Import or browse", onClick: () => setSelectedInstall(undefined) }}
+				title={
+					<span className="flex flex-wrap items-center gap-2">
+						<span>{`Install ${selectedInstall.entry.name}`}</span>
+						{selectedInstall.entry.version ? (
+							<Badge variant="secondary" className="font-mono text-xs font-normal">
+								{`v${selectedInstall.entry.version}`}
+							</Badge>
+						) : null}
+					</span>
+				}
+				lead={selectedInstall.entry.description || `From ${selectedInstall.catalog.name}.`}
+			>
+				{view}
+			</Page>
+		);
 	}
 
 	const totalCatalogs = catalogs?.length ?? 0;
 	const shownEntries = completeEntries.slice(0, visibleLimit);
 
-	return (
+	const body = (
 		<div className="flex flex-col gap-4.5">
 			<input
 				ref={zipInputRef}
@@ -1233,77 +1287,73 @@ export function ImportBrowseAgentsContent({
 				onChange={(e) => void onPickZip(e)}
 			/>
 
-			<Section data-find="agent-import-browse">
-				<div className="flex flex-wrap items-center gap-2">
-					<InputGroup className="min-w-0 flex-1">
-						<InputGroupAddon align="inline-start">
-							{busy || liveArdSearching ? <Spinner className="size-4" /> : <SearchIcon className="size-4 text-muted-foreground" />}
+			<div className="flex flex-wrap items-center gap-2" data-find="agent-import-browse">
+				<InputGroup className="min-w-0 flex-1">
+					<InputGroupAddon align="inline-start">
+						{busy || liveArdSearching ? <Spinner className="size-4" /> : <SearchIcon className="size-4 text-muted-foreground" />}
+					</InputGroupAddon>
+					<InputGroupInput
+						id={`${field}-search`}
+						aria-label="Search agents or paste a source"
+						disabled={busy || addBusy}
+						value={query}
+						placeholder="Search agents, paste a Git URL, or enter a local path…"
+						onChange={(e) => setQuery(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key !== "Enter") return;
+							if (isRegistryInput) {
+								e.preventDefault();
+								void handleAddSource(trimmedQuery);
+							} else if (isDirectInput) {
+								e.preventDefault();
+								void inspectDirectSource(trimmedQuery);
+							}
+						}}
+					/>
+					{query ? (
+						<InputGroupAddon align="inline-end">
+							<InputGroupButton aria-label="Clear" onClick={() => setQuery("")}>
+								<XIcon />
+							</InputGroupButton>
 						</InputGroupAddon>
-						<InputGroupInput
-							id={`${field}-search`}
-							aria-label="Search agents or paste a source"
-							disabled={busy || addBusy}
-							value={query}
-							placeholder="Search agents, paste a Git URL, or enter a local path…"
-							onChange={(e) => setQuery(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key !== "Enter") return;
-								if (isRegistryInput) {
-									e.preventDefault();
-									void handleAddSource(trimmedQuery);
-								} else if (isDirectInput) {
-									e.preventDefault();
-									void inspectDirectSource(trimmedQuery);
-								}
-							}}
-						/>
-						{query ? (
-							<InputGroupAddon align="inline-end">
-								<InputGroupButton aria-label="Clear" onClick={() => setQuery("")}>
-									<XIcon />
-								</InputGroupButton>
-							</InputGroupAddon>
-						) : null}
-					</InputGroup>
-
-					{isRegistryInput ? (
-						<Button size="sm" disabled={addBusy} onClick={() => void handleAddSource(trimmedQuery)}>
-							{addBusy ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
-							Add source
-						</Button>
-					) : isDirectInput ? (
-						<Button size="sm" disabled={busy} data-action="import-preview" onClick={() => void inspectDirectSource(trimmedQuery)}>
-							{busy ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
-							Preview
-						</Button>
 					) : null}
+				</InputGroup>
 
+				{isRegistryInput ? (
+					<Button disabled={addBusy} onClick={() => void handleAddSource(trimmedQuery)}>
+						{addBusy ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
+						Add source
+					</Button>
+				) : isDirectInput ? (
+					<Button disabled={busy} data-action="import-preview" onClick={() => void inspectDirectSource(trimmedQuery)}>
+						{busy ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
+						Preview
+					</Button>
+				) : null}
+
+				<Button
+					type="button"
+					variant="outline"
+					disabled={busy}
+					data-action="import-pick-zip"
+					onClick={() => zipInputRef.current?.click()}
+				>
+					<FileArchiveIcon data-icon="inline-start" />
+					.zip
+				</Button>
+				{!store.remote ? (
 					<Button
 						type="button"
 						variant="outline"
-						size="sm"
 						disabled={busy}
-						data-action="import-pick-zip"
-						onClick={() => zipInputRef.current?.click()}
+						data-action="import-pick-folder"
+						onClick={() => void pickFolder()}
 					>
-						<FileArchiveIcon data-icon="inline-start" />
-						.zip
+						<FolderIcon data-icon="inline-start" />
+						Folder
 					</Button>
-					{!store.remote ? (
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={busy}
-							data-action="import-pick-folder"
-							onClick={() => void pickFolder()}
-						>
-							<FolderIcon data-icon="inline-start" />
-							Folder
-						</Button>
-					) : null}
-				</div>
-			</Section>
+				) : null}
+			</div>
 
 			<Section
 				title={
@@ -1408,7 +1458,7 @@ export function ImportBrowseAgentsContent({
 			>
 				<div className="flex flex-col gap-3">
 					{(catalogs ?? []).length > 0 ? (
-						<ItemGroup className="rounded-lg border">
+						<ItemGroup className={cn(FLUSH_LIST, "-mx-3.5 -mt-3 border-b")}>
 							{(catalogs ?? []).map((cat, idx) => {
 								const agentsCount = cat.entries.filter(isCompleteAgentEntry).length;
 								const skipped = countSkippedInCatalog(cat);
@@ -1435,7 +1485,7 @@ export function ImportBrowseAgentsContent({
 											media={<GlobeIcon className="size-4 text-muted-foreground" />}
 											title={cat.name}
 											description={
-												<span className={cat.error ? "text-destructive" : agentsCount === 0 && skipped > 0 ? "text-amber-600 dark:text-amber-400" : undefined}>
+												<span className={cat.error ? "text-destructive" : undefined}>
 													{summary}
 												</span>
 											}
@@ -1494,12 +1544,12 @@ export function ImportBrowseAgentsContent({
 								}}
 							/>
 							{!store.remote ? (
-								<Button variant="outline" size="sm" disabled={addBusy} onClick={() => void pickCatalogFolder()}>
+								<Button variant="outline" disabled={addBusy} onClick={() => void pickCatalogFolder()}>
 									<FolderIcon data-icon="inline-start" />
 									Folder
 								</Button>
 							) : null}
-							<Button size="sm" disabled={addBusy || !addSource.trim()} onClick={() => void handleAddSource()}>
+							<Button disabled={addBusy || !addSource.trim()} onClick={() => void handleAddSource()}>
 								{addBusy ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
 								Add
 							</Button>
@@ -1525,18 +1575,21 @@ export function ImportBrowseAgentsContent({
 			/>
 		</div>
 	);
-}
 
-export function ImportBrowseAgentsPage({ onBack, ...rest }: CatalogsTabProps & { onBack: () => void }) {
+	if (!onBack) return body;
 	return (
 		<Page
 			back={{ label: "Agents", onClick: onBack }}
 			title="Import or browse"
 			lead="Install a complete agent from a Git link, .zip archive, local folder, or catalog source."
 		>
-			<ImportBrowseAgentsContent {...rest} />
+			{body}
 		</Page>
 	);
+}
+
+export function ImportBrowseAgentsPage(props: CatalogsTabProps & { onBack: () => void }) {
+	return <ImportBrowseAgentsContent {...props} />;
 }
 
 /** Standalone wrapper kept for Storybook and direct mounts. */
