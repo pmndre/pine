@@ -60,7 +60,7 @@ export interface FormattedNotification {
 }
 
 // Control characters (C0/C1) and Unicode bidi/directionality marks that could spoof notification text.
-const BIDI_OR_CONTROL = /[^@-^H\u000B^L^N-^_\u007F-^_\u200E\u200F\u202A-\u202E\u2066-\u2069\u061C]/g;
+const BIDI_OR_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069\u061C]/g;
 
 /** Strips control and bidi characters, collapses whitespace to one line, and truncates cleanly. */
 export function cleanText(raw: string, max: number): string {
