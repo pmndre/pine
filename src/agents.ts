@@ -1455,7 +1455,7 @@ export class AgentManager {
 		const perm = `${agentId}:${key}`;
 		if (key !== "main" && !fs.existsSync(path.join(agent.dir, "sessions", key))) return false;
 		// An agent without the bundled browser has none to start, and its session is not started to find that out.
-		if (!Object.values(effectiveMcp(this.cfg, agent, key)).some((server) => server.pine === "browser")) return false;
+		if (!Object.values(effectiveMcp(this.cfg, agent, key, this.folderOf(agentId, key))).some((server) => server.pine === "browser")) return false;
 		// If an idle session is still cached after its browser MCP server exited, recycle it so the browser restarts.
 		const existing = this.lives.get(perm);
 		if (existing && !existing.current && !this.views.has(perm)) await this.dispose(existing);
@@ -10809,7 +10809,7 @@ export class AgentManager {
 		return u === false ? [] : targets.filter((id) => u.delegates.includes(id) || u.delegates.includes("*"));
 	}
 
-	profileFor(agent: AgentConfig, trust: Trust, task?: Task): Profile {
+	profileFor(agent: AgentConfig, trust: Trust, task?: Task, folder?: string): Profile {
 		// Isolated guest-agent shares (`Share agent`): strictly zero tools, zero MCPs, zero delegates/subagents (Rule 4).
 		if (task?.meta.guestShare || (task && isGuestShareSession(task.session))) {
 			return guestShareProfile();
@@ -10828,7 +10828,7 @@ export class AgentManager {
 			return { tools, mcp: {}, delegates: [], subagents: false, publish: [], stateWrite: false, board: false, leaf: true };
 		}
 		// Servers added for one conversation reach that conversation and what it starts, nothing else.
-		const all = effectiveMcp(this.cfg, agent, task ? this.permSession(task).replace(/~u$/, "") : "main");
+		const all = effectiveMcp(this.cfg, agent, task ? this.permSession(task).replace(/~u$/, "") : "main", folder);
 		const pick = (names: string[]) => Object.fromEntries(Object.entries(all).filter(([n]) => names.includes(n)));
 		const leaf = task?.meta.leaf === true;
 		let p: Profile;
@@ -10908,7 +10908,7 @@ export class AgentManager {
 		const cwd = folder ?? agent.workspace;
 		const sessionDir = ephemeral ? path.join(agent.dir, "sessions", "_tasks", String(task.id)) : path.join(agent.dir, "sessions", task.session);
 		fs.mkdirSync(sessionDir, { recursive: true });
-		const profile = this.profileFor(agent, trust, task);
+		const profile = this.profileFor(agent, trust, task, folder);
 		const roots = rootsFor(cfg, agent);
 		// Isolated external A2A sessions (`a2a-<taskId>~u`) must never read owner-private USER.md,
 		// shared home instruction files, or workspace MEMORY.md (even when the main agent opts in).
@@ -13665,7 +13665,7 @@ export class AgentManager {
 
 	/** The MCP servers of the conversation a session belongs to. */
 	private serversOf(agent: AgentConfig, live: Live): Record<string, McpServerConfig> {
-		return effectiveMcp(this.cfg, agent, live.perm.slice(agent.id.length + 1).replace(/~u$/, "") || "main");
+		return effectiveMcp(this.cfg, agent, live.perm.slice(agent.id.length + 1).replace(/~u$/, "") || "main", live.folder);
 	}
 
 	/** Shorten a conversation: its earlier part becomes a summary. Queued like a message; the owner's to ask for. */

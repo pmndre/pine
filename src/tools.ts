@@ -2481,7 +2481,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			const own = findServer(cfg, name, agent.id);
 			if (own?.session && own.session !== here()) return `a server named "${name}" exists already, but only your conversation "${own.session}" has it, not this one. To have it in all your conversations, call add_mcp_server again with the same name and scope "agent": your owner is asked, and it takes the place of that one. For this conversation alone, give it another name.`;
 			if (own) return `a server named "${name}" exists already: ${own.session ? "this conversation has it" : "you have it, in all your conversations"}. The server's tools are the actions of your tool "${serverTool(mcpNamespace(name))}"; mcp_servers shows whether it is connected. ${own.session ? `To have it in all your conversations, call add_mcp_server again with the same name and scope "agent": your owner is asked. To change it otherwise` : "To change it"}, remove it first.`;
-			if (Object.hasOwn(cfg.mcp, name)) return `a server named "${name}" exists already, for all agents${Object.hasOwn(effectiveMcp(cfg, agent, here()), name) ? `, you included: the server's tools are the actions of your tool "${serverTool(mcpNamespace(name))}"` : ""}. Pick another name.`;
+			if (Object.hasOwn(cfg.mcp, name)) return `a server named "${name}" exists already, for all agents${Object.hasOwn(effectiveMcp(cfg, agent, here(), live.folder), name) ? `, you included: the server's tools are the actions of your tool "${serverTool(mcpNamespace(name))}"` : ""}. Pick another name.`;
 			return `a server named "${name}" exists already; pick another name`;
 		};
 		tools.push(
@@ -2504,17 +2504,17 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const label = c.browser && c.browser !== "a browser" ? `${c.browser}${c.version ? ` ${c.version}` : ""}` : "owner's browser";
 						return `Pine's built-in Playwright browser (localhost, dev servers, app debugging, local MCP/preview services) + Pine in Chrome connected (${label}: opens a "pine" tab group in your owner's real browser with their logins/auth — use browser_to_chrome for remote sites, auth, shopping, and normal browsing).`;
 					};
-					const mine = Object.entries(effectiveMcp(cfg, agent, session));
+					const mine = Object.entries(effectiveMcp(cfg, agent, session, live.folder));
 					const lines = mine.map(([name, sv]) => {
 						// The session knows a server's tools by their own names; the model, as the actions of one tool.
 						const prefix = `${mcpNamespace(name)}__`;
 						const tool = serverTool(mcpNamespace(name));
 						const count = names.filter((n) => n.startsWith(prefix)).length;
-						const whom = Object.hasOwn(agent.mcp, name) ? (sv.session ? "only this conversation has it" : "yours as an agent, in all your conversations") : "for all agents";
+						const whom = sv.project ? `only in ${sv.project} or a subfolder` : Object.hasOwn(agent.mcp, name) ? (sv.session ? "only this conversation has it" : "yours as an agent, in all your conversations") : "for all agents";
 						const state = !names.length ? `the server's tools are the actions of your tool "${tool}"` : count ? `connected: your tool "${tool}" has the server's ${count} ${count === 1 ? "tool" : "tools"} as actions` : `NOT connected: there is no tool "${tool}" in your tool list. It did not start, or it needs a sign-in`;
 						return `- ${name} (${targetOf(sv)})${sv.description ? `: ${sv.description}` : ""}\n    ${whom}; ${state}${sv.pine === "web" ? `\n    ${searchLine(cfg, sv, isMain)}` : ""}${sv.pine === "browser" && !profile.leaf ? `\n    ${browserLine()}` : ""}`;
 					});
-					const elsewhere = Object.entries(agent.mcp).filter(([, sv]) => sv.session && sv.session !== session && sv.enabled !== false);
+					const elsewhere = Object.entries(agent.mcp).filter(([, sv]) => !sv.project && sv.session && sv.session !== session && sv.enabled !== false);
 					const other = elsewhere.map(([name, sv]) => `- ${name} (${targetOf(sv)}): only your conversation "${sv.session}" has it. To have it here too, call add_mcp_server with the same name and scope "agent"; your owner is asked, and then all your conversations have it.`);
 					return ok(`${lines.length ? `Your MCP servers in this conversation:\n${lines.join("\n")}` : "This conversation has no MCP servers."}${other.length ? `\n\nNOT in this conversation:\n${other.join("\n")}` : ""}\n\nadd_mcp_server connects another one, remove_mcp_server takes one out.`);
 				},
@@ -2650,7 +2650,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					run();
 					const known = [...Object.keys(agent.mcp), ...Object.keys(cfg.mcp)];
 					const name = known.find((n) => n === p.name) ?? known.find((n) => mcpNamespace(n) === mcpNamespace(p.name));
-					if (!name) throw new Error(`there is no MCP server called "${p.name}". Yours: ${Object.keys(effectiveMcp(cfg, agent, here())).join(", ") || "none"}`);
+					if (!name) throw new Error(`there is no MCP server called "${p.name}". Yours: ${Object.keys(effectiveMcp(cfg, agent, here(), live.folder)).join(", ") || "none"}`);
 					const own = findServer(cfg, name, agent.id);
 					if (!own) mainOnly("remove an MCP server");
 					if (own?.session && own.session !== here()) throw new Error(`"${name}" belongs to your conversation "${own.session}"; it goes when that conversation is removed, or remove it from there. To have it in all your conversations instead, call add_mcp_server with the same name and scope "agent".`);

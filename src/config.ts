@@ -39,6 +39,8 @@ export interface McpServerConfig {
 	sandboxed?: boolean;
 	/** An agent's own servers only: the one conversation that gets it. Written by add_mcp_server for a server added for a conversation; it is removed with that conversation. */
 	session?: string;
+	/** Only offer this server in the folder the owner named or one of its subfolders. */
+	project?: string;
 	[key: string]: unknown;
 }
 
@@ -768,6 +770,10 @@ const paths = (v: unknown, base: string): string[] => strings(v, []).map((p) => 
 
 const stringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === "string");
 
+export function validMcpProject(project: unknown): boolean {
+	return typeof project === "string" && !project.includes("\0") && path.isAbsolute(expandHome(project));
+}
+
 function loadMcp(raw: unknown, where: string, problems: string[]): Record<string, McpServerConfig> {
 	if (raw == null) return {};
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -783,6 +789,7 @@ function loadMcp(raw: unknown, where: string, problems: string[]): Record<string
 		if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) problems.push(`${where}: mcp.${name}.pine "${s.pine}" is not a bundled server (have: ${Object.keys(BUNDLED).join(", ")})`);
 		if (!s.pine && !s.command && !s.url) problems.push(`${where}: mcp.${name} needs "command", "url" or "pine"`);
 		if (s.agents !== undefined && !stringList(s.agents)) problems.push(`${where}: mcp.${name}.agents must be a list of agent IDs`);
+		if (s.project !== undefined && !validMcpProject(s.project)) problems.push(`${where}: mcp.${name}.project must be an absolute folder path`);
 	}
 	return raw as Record<string, McpServerConfig>;
 }
@@ -1443,19 +1450,30 @@ export function mainAgentId(cfg: PineConfig): string {
 	return cfg.main ?? (cfg.agents.main ? "main" : Object.keys(cfg.agents)[0]);
 }
 
-/**
- * The MCP servers an agent has. `session`: the conversation asked for, which also gets the servers
- * that were added for it alone; without it, every server the agent has in any conversation.
- */
-export function effectiveMcp(cfg: PineConfig, agent: AgentConfig, session?: string): Record<string, McpServerConfig> {
+/** Match real directories so a link to another project and a sibling with the same prefix stay out. */
+function inMcpProject(project: string, folder?: string): boolean {
+	if (!folder || !validMcpProject(project)) return false;
+	try {
+		const root = fs.realpathSync.native(expandHome(project));
+		const relative = path.relative(root, fs.realpathSync.native(folder));
+		return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+	} catch {
+		// A project on a removable drive can be absent when pine starts.
+		return false;
+	}
+}
+
+/** With no session, list all configured servers for this agent. A live session also needs the right opened folder. */
+export function effectiveMcp(cfg: PineConfig, agent: AgentConfig, session?: string, folder?: string): Record<string, McpServerConfig> {
 	const entries: [string, McpServerConfig][] = [];
+	const available = (s: McpServerConfig) => s.enabled !== false && (session === undefined || s.project === undefined || inMcpProject(s.project, folder));
 	for (const [name, server] of Object.entries(cfg.mcp)) {
 		const scope = server.agents ?? ["*"];
 		const listed = scope.includes("*") || scope.includes(agent.id);
 		const wanted = agent.globalMcp === true ? listed : Array.isArray(agent.globalMcp) ? agent.globalMcp.includes(name) : false;
-		if (wanted && server.enabled !== false) entries.push([name, server]);
+		if (wanted && available(server)) entries.push([name, server]);
 	}
-	for (const [name, server] of Object.entries(agent.mcp)) if (server.enabled !== false && (!server.session || session === undefined || server.session === session)) entries.push([name, server]);
+	for (const [name, server] of Object.entries(agent.mcp)) if (available(server) && (!server.session || session === undefined || server.session === session)) entries.push([name, server]);
 	return Object.fromEntries(entries);
 }
 
@@ -1489,7 +1507,7 @@ export function toPiMcp(
 	extraOptions: Record<string, unknown> = {},
 	opts?: { acp?: boolean },
 ): Record<string, unknown> {
-	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, sandboxed: _sb, ...raw } = server;
+	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, project: _p, sandboxed: _sb, ...raw } = server;
 	const rest = opts?.acp ? normalizeAcpMcpExposure(raw) : raw;
 	if (!pine) return { exposure: "direct", ...rest };
 	const bundled = Object.hasOwn(BUNDLED, pine) ? BUNDLED[pine] : undefined;

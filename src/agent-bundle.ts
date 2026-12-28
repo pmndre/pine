@@ -808,7 +808,7 @@ export async function inspectAgentExport(cfg: PineConfig, agentId: string): Prom
 	const mcpServers: ExportMcpItem[] = [];
 	const rawMcp = isPlainObject(rawAgent.mcp) ? rawAgent.mcp : {};
 	for (const [name, rawEntry] of Object.entries(rawMcp)) {
-		if (!isPlainObject(rawEntry) || rawEntry.session !== undefined) continue;
+		if (!isPlainObject(rawEntry) || rawEntry.session !== undefined || rawEntry.project !== undefined) continue;
 		const envSet = new Set<string>();
 		collectEnvRefs(rawEntry, envSet);
 		mcpServers.push({ name, requiredEnv: [...envSet].sort() });
@@ -1012,7 +1012,7 @@ async function stageAgentBundle(
 		const mcpServers: Record<string, McpServerConfig> = {};
 		const rawMcp = isPlainObject(rawAgent.mcp) ? rawAgent.mcp : {};
 		for (const [name, rawEntry] of Object.entries(rawMcp)) {
-			if (!isPlainObject(rawEntry) || rawEntry.session !== undefined) continue;
+			if (!isPlainObject(rawEntry) || rawEntry.session !== undefined || rawEntry.project !== undefined) continue;
 			if (mcpFilter && !mcpFilter.has(name)) continue;
 			const normalized = mapStrings(
 				collectAndNormalizeEnvRefs(rawEntry, requiredEnvSet),

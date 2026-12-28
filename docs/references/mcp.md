@@ -16,13 +16,24 @@ From the shell ([commands.md](commands.md)):
 | Command | Purpose |
 |---|---|
 | `pine mcp list` | Lists configured servers, assigned agents, and connection state |
-| `pine mcp add <name> <https-url> [flags]` | Adds a remote server (`http://` allowed only on `localhost`, `127.0.0.1`, `[::1]`). Flags: `--agent id`, `--description text`, `--taints`, `--approve always\|tainted`, `--exposure direct\|codemode\|deferred\|hidden`, `--timeout seconds` |
+| `pine mcp add <name> <https-url> [flags]` | Adds a remote server (`http://` allowed only on `localhost`, `127.0.0.1`, `[::1]`). Flags: `--agent id`, `--project folder`, `--description text`, `--taints`, `--approve always\|tainted`, `--exposure direct\|codemode\|deferred\|hidden`, `--timeout seconds` |
 | `pine mcp approve <name> <never\|tainted\|always> [flags]` | Changes a server's approval rule live. Flags: `--allow-tools t1,t2\|none`, `--agent id` |
-| `pine mcp add <name> [--agent id] -- <cmd> [args...]` | Adds a local stdio server (runs unsandboxed unless `"sandboxed": true` is set) |
+| `pine mcp add <name> [--agent id] [--project folder] -- <cmd> [args...]` | Adds a local stdio server (runs unsandboxed unless `"sandboxed": true` is set) |
 | `pine mcp remove <name> [--agent id]` | Removes a server and its managed `.env` keys |
 | `pine mcp login <name>`, `pine mcp logout <name>` | Runs OAuth sign-in in your browser or clears stored tokens |
 
 CLI changes apply immediately to a running daemon; manual JSON edits need `pine check` and a restart.
+
+### Limit a server to a project
+
+```sh
+pine mcp add bugs https://bugs.example.org/mcp --project ~/work/shop --agent main
+pine mcp add reports --project ./shop -- node /opt/reports/server.js
+```
+
+Open that folder or a subfolder in a conversation to load the server. Closing the folder or switching to a different project drops its tools. Sub-agents working in the same folder can use the same servers when their MCP access is enabled. A worktree outside the configured tree needs its own entry.
+
+You choose the server and folder in the CLI or your Pine config. Pine never starts servers from files it finds in the project. `pine mcp list` shows the folder and skips connection probes for these servers. Project entries stay out of agent exports. Remove them before downgrading to a Pine version that ignores `project`.
 
 ### A page a sandboxed program opens
 
@@ -68,6 +79,7 @@ When a remote server returns unauthorized, sign in once via `pine mcp login <nam
 | `timeout` | Per-call timeout in seconds (default `60`) |
 | `pine` | Bundled server: `"web"`, `"browser"`, `"commands"`, or `"computer"` (configured via `options`) |
 | `sandboxed` | Runs the local server inside the using agent's sandbox. Set by `add_mcp_server`; omitted means owner process rights |
+| `project` | Restrict an agent or global server to an opened folder and its descendants. Use an absolute path or `~/...` in JSON. The CLI resolves relative paths when you add the server. |
 | `session` | Conversation key for conversation-scoped servers (removed with the conversation) |
 | `taints` | Marks a server as an outside source for [downloads](security.md#other-boundaries). Defaults to `true` for bundled `web` and `browser`, `false` for `computer`, `commands` and other servers. Reading a result doesn't change an owner conversation's trust |
 | `approve` | `"never"` (default), `"tainted"` (legacy compatibility value; acts like `"never"` on owner chats since they don't taint), or `"always"` (every call asks outside `bypass`). Use `"always"` or saved `permissions` rules to prompt |

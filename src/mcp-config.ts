@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, type McpServerConfig, mcpTaints, PINE_ROOT, type PineConfig, toPiMcp } from "./config.ts";
+import { loadConfig, type McpServerConfig, mcpTaints, PINE_ROOT, type PineConfig, toPiMcp, validMcpProject } from "./config.ts";
 import { secretName, unsetEnv } from "./env-file.ts";
 import type { Kv } from "./store.ts";
 
@@ -25,6 +25,7 @@ export function validateServer(cfg: PineConfig, name: string, server: McpServerC
 	const target = agentId ? cfg.agents[agentId].mcp : cfg.mcp;
 	if (!/^[A-Za-z0-9_-]{1,40}$/.test(name) || (Object.hasOwn(Object.prototype, name) && !Object.hasOwn(target, name))) throw new Error(`"${name}" is not a usable server name (letters, digits, - and _)`);
 	if (!server.url && !server.command && !server.pine) throw new Error("an MCP server needs a url, a command, or the name of a bundled server");
+	if (server.project !== undefined && !validMcpProject(server.project)) throw new Error("The project field must be an absolute folder path.");
 	if (server.agents !== undefined) {
 		if (!Array.isArray(server.agents) || server.agents.some((id) => typeof id !== "string")) throw new Error("The agents field must be a list of agent IDs.");
 		if (!agentId) for (const id of server.agents) if (id !== "*" && !Object.hasOwn(cfg.agents, id)) throw new Error(`unknown agent "${id}"`);
@@ -204,6 +205,7 @@ export interface ServerInfo {
 	scope: string;
 	/** The one conversation of that agent that has it, when it was added for a conversation alone. */
 	session?: string;
+	project?: string;
 	/** Agents that end up with it. */
 	agents: string[];
 	target: string;
@@ -223,9 +225,9 @@ export function listServers(cfg: PineConfig): ServerInfo[] {
 			const scope = s.agents ?? ["*"];
 			return a.globalMcp === true ? scope.includes("*") || scope.includes(a.id) : Array.isArray(a.globalMcp) && a.globalMcp.includes(name);
 		});
-		out.push({ name, scope: "global", agents: agents.map((a) => a.id), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
+		out.push({ name, scope: "global", agents: agents.map((a) => a.id), ...(s.project ? { project: s.project } : {}), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
 	}
-	for (const a of Object.values(cfg.agents)) for (const [name, s] of Object.entries(a.mcp)) out.push({ name, scope: a.id, ...(s.session ? { session: s.session } : {}), agents: [a.id], target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
+	for (const a of Object.values(cfg.agents)) for (const [name, s] of Object.entries(a.mcp)) out.push({ name, scope: a.id, ...(s.session ? { session: s.session } : {}), agents: [a.id], ...(s.project ? { project: s.project } : {}), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
 	return out;
 }
 
@@ -284,7 +286,7 @@ export async function serverStates(cfg: PineConfig): Promise<Record<string, stri
 	const all: Record<string, McpServerConfig> = Object.create(null);
 	for (const a of Object.values(cfg.agents)) Object.assign(all, a.mcp);
 	Object.assign(all, cfg.mcp);
-	const enabled = Object.fromEntries(Object.entries(all).filter(([, s]) => s.enabled !== false));
+	const enabled = Object.fromEntries(Object.entries(all).filter(([, s]) => s.enabled !== false && !s.project));
 	if (!Object.keys(enabled).length) return {};
 	const { out } = await piMcp(cfg, enabled, ["list"], { capture: true });
 	const states: Record<string, string> = Object.create(null);
