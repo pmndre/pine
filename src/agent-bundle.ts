@@ -212,6 +212,13 @@ export interface BundleProvenance {
 	kind: BundleKind;
 }
 
+export interface ValidateAgentBundleOptions {
+	/** Fallback manifest metadata for inline marketplace plugins (`strict: false`) that omit `plugin.json`. */
+	fallbackManifest?: { name: string; version?: string; description?: string };
+	/** Explicit relative skill directories declared by a marketplace entry (e.g. `["./skills/xlsx"]`). */
+	skillDirs?: string[];
+}
+
 export interface ImportAgentOptions {
 	/** Target agent id (overrides derived id from `plugin.json` `name`). */
 	id?: string;
@@ -223,6 +230,8 @@ export interface ImportAgentOptions {
 	onSecrets?: (values: string[]) => void;
 	/** Provenance metadata recorded in `<agentDir>/origin.json` (synthesized from source + manifest when omitted). */
 	provenance?: BundleProvenance;
+	/** Optional bundle validation overrides (e.g. inline marketplace skills). */
+	validateOptions?: ValidateAgentBundleOptions;
 }
 
 export interface AttachPluginOptions {
@@ -236,6 +245,8 @@ export interface AttachPluginOptions {
 	onSecrets?: (values: string[]) => void;
 	/** Provenance metadata recorded in `<agentDir>/attached-plugins.json`. */
 	provenance?: BundleProvenance;
+	/** Optional bundle validation overrides (e.g. inline marketplace skills). */
+	validateOptions?: ValidateAgentBundleOptions;
 }
 
 export interface AttachPluginResult {
@@ -516,9 +527,16 @@ function assertNoPluginRootEscape(value: unknown, label: string): void {
 	}
 }
 
-function validateMcpJson(raw: unknown): McpJsonFile {
+function validateMcpJson(raw: unknown, allowFlatServers = false): McpJsonFile {
 	if (!isPlainObject(raw)) throw new Error("mcp.json must be a JSON object");
-	const servers = raw.mcpServers;
+	let servers = raw.mcpServers;
+	if (servers === undefined && allowFlatServers) {
+		const flat: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(raw)) {
+			if (isPlainObject(v) && (v.command || v.url || v.pine)) flat[k] = v;
+		}
+		if (Object.keys(flat).length > 0) servers = flat;
+	}
 	if (servers === undefined) return { ...raw, mcpServers: {} };
 	if (!isPlainObject(servers)) throw new Error("mcp.json: mcpServers must be an object");
 	for (const [name, entry] of Object.entries(servers)) {
@@ -554,48 +572,99 @@ function validateMcpJson(raw: unknown): McpJsonFile {
 		}
 		assertNoPluginRootEscape(entry, `mcp.json: mcpServers.${name}`);
 	}
-	return raw as McpJsonFile;
+	return { ...raw, mcpServers: servers as Record<string, McpServerConfig> };
 }
 
+const PLUGIN_MANIFEST_PATHS = [
+	{ rel: "plugin.json", strictSchema: true },
+	{ rel: ".claude-plugin/plugin.json", strictSchema: false },
+	{ rel: ".codex-plugin/plugin.json", strictSchema: false },
+] as const;
+
+const MCP_JSON_PATHS = [
+	{ rel: "mcp.json", allowFlat: false },
+	{ rel: ".mcp.json", allowFlat: true },
+] as const;
+
 /**
- * Validate an Agent Plugins 1.0.0/1.1.0 bundle directory locally (zero network fetch).
- * Enforces `$schema`, `name`, optional semver `version`, optional `description`, non-fatal unknown top-level fields (§5.2),
- * strict path and symlink confinement inside `pluginRoot` (§4.1), optional `mcp.json` (§7.2),
+ * Validate an Agent Plugins 1.0.0/1.1.0 (or Claude/Codex plugin) bundle directory locally (zero network fetch).
+ * Enforces `$schema` on root `plugin.json`, `name`, optional semver `version`, optional `description`, non-fatal unknown top-level fields (§5.2),
+ * strict path and symlink confinement inside `pluginRoot` (§4.1), optional `mcp.json` / `.mcp.json` (§7.2),
  * `skills/<name>/SKILL.md` (§7.1), and optional `dev.pmndre.pine` extension (§8).
  */
-export function validateAgentBundle(bundleRoot: string): ValidatedAgentBundle {
+export function validateAgentBundle(bundleRoot: string, options: ValidateAgentBundleOptions = {}): ValidatedAgentBundle {
 	if (!fs.existsSync(bundleRoot) || !fs.statSync(bundleRoot).isDirectory()) {
 		throw new Error(`bundle directory not found: ${bundleRoot}`);
 	}
 	assertNoEscapingSymlinks(bundleRoot);
 
-	const manifestPath = resolveConfined(bundleRoot, "plugin.json", "plugin.json");
-	if (!fs.existsSync(manifestPath)) throw new Error(`missing plugin.json in ${bundleRoot}`);
-	let rawManifest: unknown;
-	try {
-		rawManifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-	} catch (e) {
-		throw new Error(`invalid plugin.json: ${errText(e)}`);
-	}
-	if (!isPlainObject(rawManifest)) throw new Error("plugin.json must be a JSON object");
-
-	if (!isAgentPluginSchema(rawManifest.$schema)) {
-		throw new Error(`plugin.json: unsupported or missing $schema (expected ${[...AGENT_PLUGIN_SCHEMAS].map((s) => `"${s}"`).join(" or ")})`);
-	}
-	if (typeof rawManifest.name !== "string" || !NAME_RE.test(rawManifest.name)) {
-		throw new Error(`plugin.json: invalid "name" (expected kebab-case identifier matching ${NAME_RE})`);
-	}
-	if (rawManifest.version !== undefined && (typeof rawManifest.version !== "string" || !SEMVER_RE.test(rawManifest.version))) {
-		throw new Error('plugin.json: invalid "version" (expected semver string, e.g. "1.0.0")');
-	}
-	if (rawManifest.description !== undefined && typeof rawManifest.description !== "string") {
-		throw new Error('plugin.json: "description" must be a string');
-	}
-	if (rawManifest.extensions !== undefined && !isPlainObject(rawManifest.extensions)) {
-		throw new Error('plugin.json: "extensions" must be an object');
+	let foundManifest: { rel: string; path: string; strictSchema: boolean } | undefined;
+	for (const candidate of PLUGIN_MANIFEST_PATHS) {
+		const p = resolveConfined(bundleRoot, candidate.rel, candidate.rel);
+		if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+			foundManifest = { rel: candidate.rel, path: p, strictSchema: candidate.strictSchema };
+			break;
+		}
 	}
 
-	const manifest = rawManifest as AgentPluginManifest;
+	let manifest: AgentPluginManifest;
+	if (foundManifest) {
+		let rawManifest: unknown;
+		try {
+			rawManifest = JSON.parse(fs.readFileSync(foundManifest.path, "utf8"));
+		} catch (e) {
+			throw new Error(`invalid ${foundManifest.rel}: ${errText(e)}`);
+		}
+		if (!isPlainObject(rawManifest)) throw new Error(`${foundManifest.rel} must be a JSON object`);
+
+		if (foundManifest.strictSchema) {
+			if (!isAgentPluginSchema(rawManifest.$schema)) {
+				throw new Error(`plugin.json: unsupported or missing $schema (expected ${[...AGENT_PLUGIN_SCHEMAS].map((s) => `"${s}"`).join(" or ")})`);
+			}
+		} else if (
+			typeof rawManifest.$schema === "string" &&
+			rawManifest.$schema.startsWith("https://agent-plugins.org/") &&
+			!isAgentPluginSchema(rawManifest.$schema)
+		) {
+			throw new Error(`${foundManifest.rel}: unsupported $schema "${rawManifest.$schema}"`);
+		}
+		if (typeof rawManifest.name !== "string" || !NAME_RE.test(rawManifest.name)) {
+			throw new Error(`${foundManifest.rel}: invalid "name" (expected kebab-case identifier matching ${NAME_RE})`);
+		}
+		if (rawManifest.version !== undefined) {
+			if (foundManifest.strictSchema) {
+				if (typeof rawManifest.version !== "string" || !SEMVER_RE.test(rawManifest.version)) {
+					throw new Error('plugin.json: invalid "version" (expected semver string, e.g. "1.0.0")');
+				}
+			} else if (typeof rawManifest.version !== "string" || !rawManifest.version.trim() || rawManifest.version.length > 64 || /[\u0000-\u001f]/.test(rawManifest.version)) {
+				throw new Error(`${foundManifest.rel}: invalid "version"`);
+			}
+		}
+		if (rawManifest.description !== undefined && typeof rawManifest.description !== "string") {
+			throw new Error(`${foundManifest.rel}: "description" must be a string`);
+		}
+		if (rawManifest.extensions !== undefined && !isPlainObject(rawManifest.extensions)) {
+			throw new Error(`${foundManifest.rel}: "extensions" must be an object`);
+		}
+		manifest = {
+			...rawManifest,
+			$schema: typeof rawManifest.$schema === "string" && rawManifest.$schema.trim() ? rawManifest.$schema : AGENT_PLUGIN_SCHEMA,
+			name: rawManifest.name,
+		} as AgentPluginManifest;
+	} else if (options.fallbackManifest) {
+		const fb = options.fallbackManifest;
+		if (!NAME_RE.test(fb.name)) {
+			throw new Error(`fallback manifest: invalid "name" (expected kebab-case identifier matching ${NAME_RE})`);
+		}
+		manifest = {
+			$schema: AGENT_PLUGIN_SCHEMA,
+			name: fb.name,
+			...(fb.version ? { version: fb.version } : {}),
+			...(fb.description ? { description: fb.description } : {}),
+		};
+	} else {
+		throw new Error(`missing plugin.json in ${bundleRoot}`);
+	}
 
 	// Optional Pine extension (§8).
 	let pineExtension: PineBundleExtension | undefined;
@@ -647,35 +716,69 @@ export function validateAgentBundle(bundleRoot: string): ValidatedAgentBundle {
 		};
 	}
 
-	// Optional mcp.json (§7.2).
+	// Optional mcp.json / .mcp.json (§7.2).
 	let mcp: McpJsonFile | undefined;
-	const mcpPath = resolveConfined(bundleRoot, "mcp.json", "mcp.json");
-	if (fs.existsSync(mcpPath)) {
-		let rawMcp: unknown;
-		try {
-			rawMcp = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
-		} catch (e) {
-			throw new Error(`invalid mcp.json: ${errText(e)}`);
+	for (const candidate of MCP_JSON_PATHS) {
+		const mcpPath = resolveConfined(bundleRoot, candidate.rel, candidate.rel);
+		if (fs.existsSync(mcpPath) && fs.statSync(mcpPath).isFile()) {
+			let rawMcp: unknown;
+			try {
+				rawMcp = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
+			} catch (e) {
+				throw new Error(`invalid ${candidate.rel}: ${errText(e)}`);
+			}
+			mcp = validateMcpJson(rawMcp, candidate.allowFlat);
+			break;
 		}
-		mcp = validateMcpJson(rawMcp);
 	}
 
-	// Standard skills/<name>/SKILL.md (§7.1).
+	// Standard skills/<name>/SKILL.md (§7.1) or explicit marketplace skillDirs.
 	const skills: Array<{ name: string; dir: string }> = [];
-	const skillsRoot = resolveConfined(bundleRoot, "skills", "skills");
-	if (fs.existsSync(skillsRoot) && fs.statSync(skillsRoot).isDirectory()) {
-		const rootReal = realish(bundleRoot);
-		for (const sk of loadSkillsFromDir({ dir: skillsRoot, source: "package" }).skills) {
+	const rootReal = realish(bundleRoot);
+	const seenSkillDirs = new Set<string>();
+	const addSkillsFromRoot = (dir: string) => {
+		if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
+		const loaded = loadSkillsFromDir({ dir, source: "package" }).skills;
+		for (const sk of loaded) {
 			const dirReal = realish(sk.baseDir);
 			const fileReal = realish(sk.filePath);
 			if (!isInside(rootReal, dirReal) || !isInside(rootReal, fileReal)) {
 				throw new Error(`skill "${sk.name}" escapes plugin root`);
 			}
+			if (seenSkillDirs.has(dirReal)) continue;
+			seenSkillDirs.add(dirReal);
 			skills.push({ name: sk.name, dir: dirReal });
+		}
+	};
+
+	const manifestSkillDirs: string[] = [];
+	if (typeof manifest.skills === "string" && manifest.skills.trim()) {
+		manifestSkillDirs.push(manifest.skills.trim());
+	} else if (Array.isArray(manifest.skills)) {
+		for (const item of manifest.skills) {
+			if (typeof item === "string" && item.trim()) manifestSkillDirs.push(item.trim());
 		}
 	}
 
-	return { root: realish(bundleRoot), manifest, pineExtension, template, mcp, skills };
+	const explicitSkillDirs = options.skillDirs && options.skillDirs.length > 0 ? options.skillDirs : manifestSkillDirs;
+	if (explicitSkillDirs.length > 0) {
+		for (const rel of explicitSkillDirs) {
+			const trimmed = rel.trim();
+			const skillDir =
+				trimmed === "." || trimmed === "./"
+					? bundleRoot
+					: resolveConfined(bundleRoot, trimmed, `skills[${rel}]`);
+			if (!isInside(rootReal, realish(skillDir))) {
+				throw new Error(`skill "${rel}" escapes plugin root`);
+			}
+			addSkillsFromRoot(skillDir);
+		}
+	} else {
+		const skillsRoot = resolveConfined(bundleRoot, "skills", "skills");
+		addSkillsFromRoot(skillsRoot);
+	}
+
+	return { root: rootReal, manifest, pineExtension, template, mcp, skills };
 }
 
 function readRawJson(file: string): Record<string, unknown> {
@@ -1292,31 +1395,56 @@ export function tryGitHead(dir: string): string | undefined {
 	}
 }
 
-export function cloneGitBundle(source: string): string {
+export function cloneGitBundle(source: string, options?: { ref?: string; sha?: string }): string {
 	const s = source.trim();
-	if (!s || s.startsWith("-") || /[\s\u0000-\u001f]/.test(s) || s.startsWith("ext::")) {
+	if (!s || s.startsWith("-") || /[\s\u0000-\u001f]/.test(s) || s.startsWith("ext::") || s.startsWith("fd::")) {
 		throw new Error(`unsafe git source: "${source}"`);
 	}
 	let cloneUrl = s;
-	let ref: string | undefined;
+	let ref = options?.ref?.trim() || undefined;
+	const sha = options?.sha?.trim() || undefined;
+	if (ref && (ref.startsWith("-") || /[\s\u0000-\u001f]/.test(ref))) {
+		throw new Error(`unsafe git ref: "${ref}"`);
+	}
+	if (sha && !/^[0-9a-f]{40}$/i.test(sha)) {
+		throw new Error(`invalid git commit sha: "${sha}"`);
+	}
 	if (s.startsWith("git:")) {
 		const spec = s.slice(4);
 		const at = spec.lastIndexOf("@");
 		if (at > 0) {
 			cloneUrl = `https://${spec.slice(0, at)}`;
-			ref = spec.slice(at + 1);
+			if (!ref) ref = spec.slice(at + 1);
 		} else {
 			cloneUrl = `https://${spec}`;
 		}
 	}
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-bundle-git-"));
-	try {
-		const args = [...SAFE_GIT_ARGS, "clone", "--depth", "1", ...(ref ? ["--branch", ref] : []), "--", cloneUrl, tmpDir];
-		execFileSync("git", args, {
+	const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+	const execGit = (args: string[], cwd?: string) =>
+		execFileSync("git", [...SAFE_GIT_ARGS, ...args], {
+			cwd,
 			stdio: "pipe",
 			timeout: 60_000,
-			env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+			env: gitEnv,
 		});
+	try {
+		if (sha) {
+			execGit(["init"], tmpDir);
+			execGit(["remote", "add", "origin", "--", cloneUrl], tmpDir);
+			try {
+				execGit(["fetch", "--depth", "1", "origin", sha], tmpDir);
+			} catch {
+				if (ref) {
+					execGit(["fetch", "--depth", "1", "origin", ref], tmpDir);
+				} else {
+					execGit(["fetch", "origin"], tmpDir);
+				}
+			}
+			execGit(["checkout", "--detach", sha], tmpDir);
+		} else {
+			execGit(["clone", "--depth", "1", ...(ref ? ["--branch", ref] : []), "--", cloneUrl, tmpDir]);
+		}
 		return tmpDir;
 	} catch (e) {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1336,11 +1464,19 @@ export function collectBundleRequiredEnv(validated: ValidatedAgentBundle): strin
 	return [...requiredEnvSet].sort();
 }
 
-export function scanBundleForHardcodedSecrets(bundleRoot: string, validated: ValidatedAgentBundle): void {
+export function scanBundleForHardcodedSecrets(
+	bundleRoot: string,
+	validated: ValidatedAgentBundle,
+	options: { scanSkillContents?: boolean } = {},
+): void {
+	const scanSkillContents = options.scanSkillContents !== false;
 	const emptyEnv = new Map<string, string>();
-	const pluginPath = resolveConfined(bundleRoot, "plugin.json", "plugin.json");
-	if (fs.existsSync(pluginPath)) {
-		scanTextForSecrets(fs.readFileSync(pluginPath, "utf8"), "plugin.json", emptyEnv);
+	for (const candidate of PLUGIN_MANIFEST_PATHS) {
+		const pluginPath = resolveConfined(bundleRoot, candidate.rel, candidate.rel);
+		if (fs.existsSync(pluginPath) && fs.statSync(pluginPath).isFile()) {
+			scanTextForSecrets(fs.readFileSync(pluginPath, "utf8"), candidate.rel, emptyEnv);
+			break;
+		}
 	}
 	if (validated.mcp) {
 		for (const [name, entry] of Object.entries(validated.mcp.mcpServers)) {
@@ -1356,7 +1492,7 @@ export function scanBundleForHardcodedSecrets(bundleRoot: string, validated: Val
 			const st = fs.lstatSync(full);
 			if (st.isSymbolicLink()) throw new Error(`refused plugin: "${rel}" is a symlink`);
 			if (st.isDirectory()) walkSkills(full, rel);
-			else if (st.isFile()) {
+			else if (st.isFile() && scanSkillContents) {
 				const buf = fs.readFileSync(full);
 				if (!isBinaryBuffer(buf)) scanTextForSecrets(buf.toString("utf8"), rel, emptyEnv);
 			}
@@ -1602,7 +1738,7 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 	const bundleRoot = isGitSource(source) ? (clonedDir = cloneGitBundle(source)) : path.resolve(expandHome(source));
 
 	try {
-		const validated = validateAgentBundle(bundleRoot);
+		const validated = validateAgentBundle(bundleRoot, options.validateOptions);
 		const { manifest, template, mcp, skills } = validated;
 
 		const targetId = (options.id ?? manifest.name).trim();
@@ -1832,7 +1968,11 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 			throw e;
 		}
 	} finally {
-		if (clonedDir) fs.rmSync(clonedDir, { recursive: true, force: true });
+		if (clonedDir) {
+			try {
+				fs.rmSync(clonedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+			} catch {}
+		}
 	}
 }
 
@@ -1852,8 +1992,10 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 	const bundleRoot = isGitSource(source) ? (clonedDir = cloneGitBundle(source)) : path.resolve(expandHome(source));
 
 	try {
-		const validated = validateAgentBundle(bundleRoot);
-		scanBundleForHardcodedSecrets(bundleRoot, validated);
+		const validated = validateAgentBundle(bundleRoot, options.validateOptions);
+		// Third-party skills frequently include example Bearer tokens or sample secrets in docs;
+		// still enforce hardcoded-secret scanning on plugin.json/mcp.json and block symlinks in skills/.
+		scanBundleForHardcodedSecrets(bundleRoot, validated, { scanSkillContents: false });
 		const { manifest, mcp, skills } = validated;
 
 		// Check skill slugs and detect collisions before touching disk.
@@ -2030,6 +2172,10 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 			throw e;
 		}
 	} finally {
-		if (clonedDir) fs.rmSync(clonedDir, { recursive: true, force: true });
+		if (clonedDir) {
+			try {
+				fs.rmSync(clonedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+			} catch {}
+		}
 	}
 }

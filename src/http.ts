@@ -11,7 +11,7 @@ import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acp
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { exportAgentBundle, exportAgentBundleZipEntries, inspectAgentExport, previewExportAgentBundle } from "./agent-bundle.ts";
-import { addCatalog, CatalogNotFoundError, listCatalogs, refreshCatalog, removeCatalog, setCatalogEnabled } from "./agent-catalog.ts";
+import { addCatalog, CatalogNotFoundError, listCatalogs, refreshCatalog, removeCatalog, searchCatalog, setCatalogEnabled } from "./agent-catalog.ts";
 import { advanceCatalogBase, inspectCatalogSync, stageUpstreamBundle } from "./catalog-sync.ts";
 import { cloneP2PCatalogAgent, invokeP2PCatalogAgent, listP2PCatalogs, type P2PSourceKind, refreshP2PCatalogs } from "./p2p-catalog.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
@@ -1276,6 +1276,18 @@ export class HttpServer {
 			if (parts[0] === "catalogs" && parts[2] === "refresh" && parts.length === 3) {
 				try {
 					return send(200, { catalog: await refreshCatalog(this.cfg, parts[1]) });
+				} catch (e) {
+					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
+					throw new HttpError(400, errText(e));
+				}
+			}
+			if (parts[0] === "catalogs" && parts[2] === "search" && parts.length === 3) {
+				if (typeof body.query !== "string" || !body.query.trim()) throw new HttpError(400, "query required");
+				if (body.pageSize !== undefined && (typeof body.pageSize !== "number" || !Number.isFinite(body.pageSize))) {
+					throw new HttpError(400, "pageSize must be a number");
+				}
+				try {
+					return send(200, await searchCatalog(this.cfg, parts[1], body.query.trim(), body.pageSize));
 				} catch (e) {
 					if (e instanceof CatalogNotFoundError) throw new HttpError(404, errText(e));
 					throw new HttpError(400, errText(e));

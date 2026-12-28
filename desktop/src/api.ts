@@ -842,6 +842,9 @@ export interface CatalogView {
 	commit?: string;
 	refreshedAt?: string;
 	error?: string;
+	warnings?: string[];
+	truncated?: boolean;
+	registryUrls?: string[];
 	entries: CatalogPluginEntry[];
 }
 
@@ -1809,6 +1812,8 @@ export const api = {
 		post<{ removed: true; id: string }>(`/catalogs/${e(id)}/remove`, {}),
 	refreshCatalog: (id: string) =>
 		post<{ catalog: CatalogView }>(`/catalogs/${e(id)}/refresh`, {}),
+	searchCatalog: (id: string, body: { query: string; pageSize?: number }) =>
+		post<{ entries: CatalogPluginEntry[]; warnings: string[] }>(`/catalogs/${e(id)}/search`, body),
 	installCatalogPlugin: (
 		id: string,
 		body: { plugin: string; mode?: CatalogInstallMode; id?: string; agentId?: string; dryRun?: boolean; env?: Record<string, string> },
