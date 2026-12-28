@@ -1289,7 +1289,7 @@ async function uploadVideoToLinkedin(
 /**
  * Posts a single compiled-video update on LinkedIn.
  * @param {{ text: string; title?: string; videoPath?: string; videoUrl?: string; videoUrls?: string[]; prNumbers?: number[]; authorUrn?: string }} liPlan
- * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any; compiledVideo?: { path: string; chapters: any[]; chaptersText: string } | null }} opts
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any; compiledVideo?: { path: string; chapters: any[]; chaptersText: string } | null; uploadRetryDelayMs?: number; statusPollDelayMs?: number }} opts
  */
 async function postToLinkedin(
 	liPlan,
