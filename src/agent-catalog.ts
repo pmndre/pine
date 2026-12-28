@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+	AGENT_PLUGIN_MCP_SCHEMA,
 	AGENT_PLUGIN_SCHEMA,
 	type AttachPluginResult,
 	attachPluginToAgent,
@@ -1087,7 +1088,7 @@ async function stageArdEntryBundle(
 		);
 		fs.writeFileSync(
 			path.join(ardTempDir, "mcp.json"),
-			`${JSON.stringify({ mcpServers: { [slug]: { url: remote.url } } }, null, 2)}\n`,
+			`${JSON.stringify({ $schema: AGENT_PLUGIN_MCP_SCHEMA, mcpServers: { [slug]: { url: remote.url } } }, null, 2)}\n`,
 			{ mode: 0o600 },
 		);
 		return { bundleDir: ardTempDir };

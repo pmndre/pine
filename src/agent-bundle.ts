@@ -13,14 +13,35 @@ import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { AGENT_TOOLS, checkAgentId, reloadAgent, THINKING } from "./admin.ts";
 import { createAgent, instructionsWith } from "./agent-admin.ts";
 import { type AgentConfig, agentSkillsDir, mainAgentId, type McpServerConfig, MODES, ownText, type PineConfig, purposeOf } from "./config.ts";
-import { AGENT_PLUGIN_SCHEMA, AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMAS, install, isAgentPluginSchema, listExtensions, propose, storeDir } from "./extensions.ts";
+import {
+	AGENT_PLUGIN_MCP_SCHEMA,
+	AGENT_PLUGIN_MCP_SCHEMA_1_0,
+	AGENT_PLUGIN_MCP_SCHEMAS,
+	AGENT_PLUGIN_SCHEMA,
+	AGENT_PLUGIN_SCHEMA_1_0,
+	AGENT_PLUGIN_SCHEMAS,
+	agentPluginSchemaMajorMinor,
+	install,
+	isAgentPluginMcpSchema,
+	isAgentPluginSchema,
+	listExtensions,
+	propose,
+	storeDir,
+} from "./extensions.ts";
 import { setEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
 import { isInside, realish } from "./security.ts";
 import { errText, expandHome } from "./util.ts";
 import { cleanZipName, extractZipToDir, type ZipEntry } from "./zip.ts";
 
-export { AGENT_PLUGIN_SCHEMA, AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMAS };
+export {
+	AGENT_PLUGIN_MCP_SCHEMA,
+	AGENT_PLUGIN_MCP_SCHEMA_1_0,
+	AGENT_PLUGIN_MCP_SCHEMAS,
+	AGENT_PLUGIN_SCHEMA,
+	AGENT_PLUGIN_SCHEMA_1_0,
+	AGENT_PLUGIN_SCHEMAS,
+};
 export const PINE_EXTENSION_KEY = "dev.pmndre.pine";
 export const PINE_TEMPLATE_REL = "dev.pmndre.pine/agent-template.json";
 export const DISABLED_IMPORTS_FILE = "imported-disabled.json";
@@ -109,7 +130,13 @@ export interface ValidatedAgentBundle {
 	pineExtension?: PineBundleExtension;
 	template?: PineAgentTemplate;
 	mcp?: McpJsonFile;
+	/** True when `mcp` was loaded from root `mcp.json` alongside a strict root `plugin.json`. */
+	mcpStrict?: boolean;
 	skills: Array<{ name: string; dir: string }>;
+	/** Unsupported Claude/Codex component types detected in the bundle (e.g. `"hooks"`, `"commands"`, `"agents"`, `"LSP servers"`). */
+	ignoredComponents: string[];
+	/** Non-fatal conformance/compatibility warnings (isolated MCP servers, ignored components, empty installable payload). */
+	warnings: string[];
 }
 
 export interface ExportAgentOptions {
@@ -258,6 +285,8 @@ export interface AttachPluginResult {
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];
+	warnings?: string[];
+	ignoredComponents?: string[];
 	dryRun: boolean;
 }
 
@@ -288,6 +317,8 @@ export interface ImportAgentResult {
 	requiredEnv: string[];
 	missingEnv: string[];
 	disabledItems: DisabledItems;
+	warnings?: string[];
+	ignoredComponents?: string[];
 	dryRun: boolean;
 }
 
@@ -505,15 +536,20 @@ function makeMissingEnvSoft(value: unknown, presentEnv: Set<string>): unknown {
 	);
 }
 
-/** Validate that any `${PLUGIN_ROOT}/...` reference does not attempt `..` path traversal. */
+/** Validate that any `${PLUGIN_ROOT}/...` or `${PLUGIN_DATA}/...` reference does not attempt `..` path traversal. */
 function assertNoPluginRootEscape(value: unknown, label: string): void {
 	if (typeof value === "string") {
-		const idx = value.indexOf("${PLUGIN_ROOT}");
-		if (idx >= 0) {
-			const after = value.slice(idx + "${PLUGIN_ROOT}".length);
-			if (after.startsWith("/") || after.startsWith("\\")) {
-				const tail = after.slice(1);
-				if (tail) assertRelativePath(tail, `${label} (\${PLUGIN_ROOT})`);
+		for (const token of ["${PLUGIN_ROOT}", "${PLUGIN_DATA}"] as const) {
+			let start = 0;
+			while (true) {
+				const idx = value.indexOf(token, start);
+				if (idx < 0) break;
+				const after = value.slice(idx + token.length);
+				if (after.startsWith("/") || after.startsWith("\\")) {
+					const tail = after.slice(1);
+					if (tail) assertRelativePath(tail, `${label} (${token})`);
+				}
+				start = idx + token.length;
 			}
 		}
 		return;
@@ -527,8 +563,79 @@ function assertNoPluginRootEscape(value: unknown, label: string): void {
 	}
 }
 
-function validateMcpJson(raw: unknown, allowFlatServers = false): McpJsonFile {
-	if (!isPlainObject(raw)) throw new Error("mcp.json must be a JSON object");
+const PLUGIN_PLACEHOLDER_RE = /\$\{(?:PLUGIN_ROOT|PLUGIN_DATA)\}/;
+
+function containsPluginPlaceholder(value: unknown): boolean {
+	if (typeof value === "string") return PLUGIN_PLACEHOLDER_RE.test(value);
+	if (Array.isArray(value)) return value.some((item) => containsPluginPlaceholder(item));
+	if (isPlainObject(value)) return Object.values(value).some((v) => containsPluginPlaceholder(v));
+	return false;
+}
+
+/**
+ * Expand path placeholders on a single MCP server entry.
+ * In Agent Plugins strict mode (`mcp.json` with root `plugin.json`), `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`
+ * expand only in `args`, `env` values, and `cwd`; in third-party `.mcp.json` mode, `command` and other
+ * fields also expand them for ecosystem compatibility.
+ */
+export function resolveMcpServerPlaceholders(
+	server: McpServerConfig,
+	vars: { PINE_WORKSPACE: string; PINE_HOME: string; PLUGIN_ROOT: string; PLUGIN_DATA: string },
+	strict: boolean,
+	onUse?: (kind: "root" | "data") => void,
+): McpServerConfig {
+	const expandAllStr = (s: string): string => {
+		if (s.includes("${PLUGIN_ROOT}")) onUse?.("root");
+		if (s.includes("${PLUGIN_DATA}")) onUse?.("data");
+		return resolvePathPlaceholders(s, vars);
+	};
+	if (!strict) {
+		return mapStrings(server, expandAllStr) as McpServerConfig;
+	}
+	const pineOnlyVars = { PINE_WORKSPACE: vars.PINE_WORKSPACE, PINE_HOME: vars.PINE_HOME };
+	const expandPineOnly = (v: unknown): unknown => mapStrings(v, (s) => resolvePathPlaceholders(s, pineOnlyVars));
+	const out: Record<string, unknown> = {};
+	for (const [key, val] of Object.entries(server)) {
+		if (key === "args" && Array.isArray(val)) {
+			out[key] = val.map((item) => (typeof item === "string" ? expandAllStr(item) : item));
+		} else if (key === "env" && isPlainObject(val)) {
+			out[key] = Object.fromEntries(Object.entries(val).map(([ek, ev]) => [ek, typeof ev === "string" ? expandAllStr(ev) : ev]));
+		} else if (key === "cwd" && typeof val === "string") {
+			out[key] = expandAllStr(val);
+		} else {
+			out[key] = expandPineOnly(val);
+		}
+	}
+	return out as McpServerConfig;
+}
+
+interface ValidateMcpOptions {
+	allowFlatServers: boolean;
+	strictSchema: boolean;
+	fileRel: string;
+	pluginSchema?: string;
+}
+
+function validateMcpJson(raw: unknown, options: ValidateMcpOptions): { mcp: McpJsonFile; warnings: string[] } {
+	const { allowFlatServers, strictSchema, fileRel, pluginSchema } = options;
+	const strictMcp = strictSchema && !allowFlatServers;
+	if (!isPlainObject(raw)) throw new Error(`${fileRel} must be a JSON object`);
+
+	// Agent Plugins 1.0/1.1 versioning: when strict root mcp.json declares $schema, require a supported
+	// MCP schema matching plugin.json's major.minor version (tolerate absent $schema for legacy exports).
+	if (strictMcp && raw.$schema !== undefined) {
+		if (!isAgentPluginMcpSchema(raw.$schema)) {
+			throw new Error(
+				`${fileRel}: unsupported $schema "${String(raw.$schema)}" (expected ${[...AGENT_PLUGIN_MCP_SCHEMAS].map((s) => `"${s}"`).join(" or ")})`,
+			);
+		}
+		const mcpVer = agentPluginSchemaMajorMinor(raw.$schema);
+		const pluginVer = agentPluginSchemaMajorMinor(pluginSchema);
+		if (mcpVer && pluginVer && mcpVer !== pluginVer) {
+			throw new Error(`${fileRel}: $schema version (${mcpVer}) does not match plugin.json $schema version (${pluginVer})`);
+		}
+	}
+
 	let servers = raw.mcpServers;
 	if (servers === undefined && allowFlatServers) {
 		const flat: Record<string, unknown> = {};
@@ -537,18 +644,62 @@ function validateMcpJson(raw: unknown, allowFlatServers = false): McpJsonFile {
 		}
 		if (Object.keys(flat).length > 0) servers = flat;
 	}
-	if (servers === undefined) return { ...raw, mcpServers: {} };
-	if (!isPlainObject(servers)) throw new Error("mcp.json: mcpServers must be an object");
+	if (servers === undefined) return { mcp: { ...raw, mcpServers: {} }, warnings: [] };
+	if (!isPlainObject(servers)) throw new Error(`${fileRel}: mcpServers must be an object`);
+
 	const normalized: Record<string, McpServerConfig> = {};
+	const warnings: string[] = [];
+	const skip = (name: string, reason: string) => {
+		warnings.push(`${fileRel}: skipped invalid server "${name}": ${reason}`);
+	};
+
 	for (const [name, entry] of Object.entries(servers)) {
-		if (!isPlainObject(entry)) throw new Error(`mcp.json: mcpServers.${name} must be an object`);
+		if (!isPlainObject(entry)) {
+			skip(name, "must be an object");
+			continue;
+		}
+
+		// Security guards are always fatal (never isolated into a warning):
+		// 1. Path confinement on cwd and ${PLUGIN_ROOT}/${PLUGIN_DATA} references.
+		if (typeof entry.cwd === "string" && !entry.cwd.startsWith("${")) {
+			assertRelativePath(entry.cwd, `${fileRel}: mcpServers.${name}.cwd`);
+		}
+		assertNoPluginRootEscape(entry, `${fileRel}: mcpServers.${name}`);
+
+		// 2. HTTPS (or localhost HTTP) transport requirement on remote URLs.
+		let urlSyntaxInvalid = false;
+		if (typeof entry.url === "string" && entry.url.trim()) {
+			let parsed: URL | undefined;
+			try {
+				parsed = new URL(entry.url);
+			} catch {
+				urlSyntaxInvalid = true;
+			}
+			if (parsed && parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname))) {
+				throw new Error(`${fileRel}: mcpServers.${name}.url must use https (or localhost http)`);
+			}
+		}
+
+		// Per-server schema/config defects are isolated so valid sibling servers still load (§7.2).
 		const emptyCommand = entry.command === undefined || (typeof entry.command === "string" && !entry.command.trim());
 		const emptyUrl = entry.url === undefined || (typeof entry.url === "string" && !entry.url.trim());
 		if (emptyCommand && emptyUrl && !entry.pine) {
 			// Third-party `.mcp.json` files (e.g. Anthropic knowledge-work-plugins) frequently list
 			// unconfigured placeholder connectors (`{ "type": "http", "url": "" }`) alongside active ones.
-			if (allowFlatServers) continue;
-			throw new Error(`mcp.json: mcpServers.${name} needs "command", "url", or "pine"`);
+			if (!allowFlatServers) skip(name, 'needs "command", "url", or "pine"');
+			continue;
+		}
+		if (entry.command !== undefined && (typeof entry.command !== "string" || !entry.command.trim())) {
+			skip(name, "command must be a non-empty string");
+			continue;
+		}
+		if (entry.url !== undefined && typeof entry.url !== "string") {
+			skip(name, "url must be a string");
+			continue;
+		}
+		if (urlSyntaxInvalid) {
+			skip(name, "url is not a valid URL");
+			continue;
 		}
 		let serverName = name;
 		if (allowFlatServers && !MCP_NAME_RE.test(serverName)) {
@@ -562,35 +713,80 @@ function validateMcpJson(raw: unknown, allowFlatServers = false): McpJsonFile {
 			}
 		}
 		if (!MCP_NAME_RE.test(serverName) || Object.hasOwn(Object.prototype, serverName)) {
-			throw new Error(`mcp.json: invalid MCP server name "${name}"`);
+			skip(name, `invalid MCP server name "${name}"`);
+			continue;
 		}
 		if (entry.args !== undefined && (!Array.isArray(entry.args) || entry.args.some((a) => typeof a !== "string"))) {
-			throw new Error(`mcp.json: mcpServers.${serverName}.args must be an array of strings`);
+			skip(serverName, "args must be an array of strings");
+			continue;
 		}
 		if (entry.env !== undefined && (!isPlainObject(entry.env) || Object.values(entry.env).some((v) => typeof v !== "string"))) {
-			throw new Error(`mcp.json: mcpServers.${serverName}.env must be an object of strings`);
+			skip(serverName, "env must be an object of strings");
+			continue;
 		}
 		if (entry.headers !== undefined && (!isPlainObject(entry.headers) || Object.values(entry.headers).some((v) => typeof v !== "string"))) {
-			throw new Error(`mcp.json: mcpServers.${serverName}.headers must be an object of strings`);
+			skip(serverName, "headers must be an object of strings");
+			continue;
 		}
-		if (typeof entry.url === "string") {
-			let parsed: URL;
-			try {
-				parsed = new URL(entry.url);
-			} catch {
-				throw new Error(`mcp.json: mcpServers.${serverName}.url is not a valid URL`);
+		if (entry.cwd !== undefined && typeof entry.cwd !== "string") {
+			skip(serverName, "cwd must be a string");
+			continue;
+		}
+		if (entry.extensions !== undefined) {
+			if (!isPlainObject(entry.extensions) || Object.values(entry.extensions).some((v) => !isPlainObject(v))) {
+				skip(serverName, "extensions and each namespace value must be objects");
+				continue;
 			}
-			if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname))) {
-				throw new Error(`mcp.json: mcpServers.${serverName}.url must use https (or localhost http)`);
+		}
+		if (strictMcp) {
+			if (isPlainObject(entry.env) && (Object.hasOwn(entry.env, "PLUGIN_ROOT") || Object.hasOwn(entry.env, "PLUGIN_DATA"))) {
+				skip(serverName, "env cannot set reserved PLUGIN_ROOT or PLUGIN_DATA");
+				continue;
+			}
+			const disallowedPlaceholderField = Object.entries(entry).find(
+				([k, v]) => k !== "args" && k !== "env" && k !== "cwd" && containsPluginPlaceholder(v),
+			);
+			if (disallowedPlaceholderField) {
+				skip(serverName, `\${PLUGIN_ROOT}/\${PLUGIN_DATA} placeholders are only allowed in args, env, and cwd (found in "${disallowedPlaceholderField[0]}")`);
+				continue;
 			}
 		}
-		if (typeof entry.cwd === "string" && !entry.cwd.startsWith("${")) {
-			assertRelativePath(entry.cwd, `mcp.json: mcpServers.${serverName}.cwd`);
-		}
-		assertNoPluginRootEscape(entry, `mcp.json: mcpServers.${serverName}`);
 		normalized[serverName] = entry as McpServerConfig;
 	}
-	return { ...raw, mcpServers: normalized };
+	return { mcp: { ...raw, mcpServers: normalized }, warnings };
+}
+
+function hasManifestField(val: unknown): boolean {
+	if (typeof val === "string") return val.trim().length > 0;
+	if (Array.isArray(val)) return val.length > 0;
+	if (isPlainObject(val)) return Object.keys(val).length > 0;
+	return Boolean(val);
+}
+
+/** Detect Claude/Codex/Agent-Plugins components that Pine does not execute (`hooks`, `commands`, `agents`, `LSP servers`). */
+function detectIgnoredComponents(bundleRoot: string, manifest: AgentPluginManifest): string[] {
+	const hasFile = (rel: string): boolean => {
+		const p = resolveConfined(bundleRoot, rel, rel);
+		return fs.existsSync(p) && fs.statSync(p).isFile();
+	};
+	const hasNonEmptyDir = (rel: string): boolean => {
+		const p = resolveConfined(bundleRoot, rel, rel);
+		return fs.existsSync(p) && fs.statSync(p).isDirectory() && fs.readdirSync(p).length > 0;
+	};
+	const ignored: string[] = [];
+	if (hasFile("hooks.json") || hasNonEmptyDir("hooks") || hasManifestField(manifest.hooks)) {
+		ignored.push("hooks");
+	}
+	if (hasNonEmptyDir("commands") || hasManifestField(manifest.commands)) {
+		ignored.push("commands");
+	}
+	if (hasNonEmptyDir("agents") || hasManifestField(manifest.agents)) {
+		ignored.push("agents");
+	}
+	if (hasFile(".lsp.json") || hasManifestField(manifest.lspServers)) {
+		ignored.push("LSP servers");
+	}
+	return ignored;
 }
 
 const PLUGIN_MANIFEST_PATHS = [
@@ -661,8 +857,15 @@ export function validateAgentBundle(bundleRoot: string, options: ValidateAgentBu
 		if (rawManifest.description !== undefined && typeof rawManifest.description !== "string") {
 			throw new Error(`${foundManifest.rel}: "description" must be a string`);
 		}
-		if (rawManifest.extensions !== undefined && !isPlainObject(rawManifest.extensions)) {
-			throw new Error(`${foundManifest.rel}: "extensions" must be an object`);
+		if (rawManifest.extensions !== undefined) {
+			if (!isPlainObject(rawManifest.extensions)) {
+				throw new Error(`${foundManifest.rel}: "extensions" must be an object`);
+			}
+			for (const [ns, val] of Object.entries(rawManifest.extensions)) {
+				if (!isPlainObject(val)) {
+					throw new Error(`${foundManifest.rel}: extensions["${ns}"] must be an object`);
+				}
+			}
 		}
 		manifest = {
 			...rawManifest,
@@ -736,6 +939,8 @@ export function validateAgentBundle(bundleRoot: string, options: ValidateAgentBu
 
 	// Optional mcp.json / .mcp.json (§7.2).
 	let mcp: McpJsonFile | undefined;
+	let mcpStrict = false;
+	const warnings: string[] = [];
 	for (const candidate of MCP_JSON_PATHS) {
 		const mcpPath = resolveConfined(bundleRoot, candidate.rel, candidate.rel);
 		if (fs.existsSync(mcpPath) && fs.statSync(mcpPath).isFile()) {
@@ -745,7 +950,16 @@ export function validateAgentBundle(bundleRoot: string, options: ValidateAgentBu
 			} catch (e) {
 				throw new Error(`invalid ${candidate.rel}: ${errText(e)}`);
 			}
-			mcp = validateMcpJson(rawMcp, candidate.allowFlat);
+			const strictSchema = foundManifest?.strictSchema === true;
+			const validatedMcp = validateMcpJson(rawMcp, {
+				allowFlatServers: candidate.allowFlat,
+				strictSchema,
+				fileRel: candidate.rel,
+				pluginSchema: manifest.$schema,
+			});
+			mcp = validatedMcp.mcp;
+			mcpStrict = strictSchema && !candidate.allowFlat;
+			warnings.push(...validatedMcp.warnings);
 			break;
 		}
 	}
@@ -796,7 +1010,19 @@ export function validateAgentBundle(bundleRoot: string, options: ValidateAgentBu
 		addSkillsFromRoot(skillsRoot);
 	}
 
-	return { root: rootReal, manifest, pineExtension, template, mcp, skills };
+	const ignoredComponents = detectIgnoredComponents(bundleRoot, manifest);
+	const hasInstallable = skills.length > 0 || Object.keys(mcp?.mcpServers ?? {}).length > 0 || pineExtension !== undefined || template !== undefined;
+	if (ignoredComponents.length > 0) {
+		if (!hasInstallable) {
+			warnings.push(`No installable skills or MCP servers found in Pine; unsupported components ignored: ${ignoredComponents.join(", ")}.`);
+		} else {
+			warnings.push(`Unsupported components ignored: ${ignoredComponents.join(", ")}.`);
+		}
+	} else if (!hasInstallable) {
+		warnings.push("No installable skills, MCP servers, or Pine agent configuration found in this bundle.");
+	}
+
+	return { root: rootReal, manifest, pineExtension, template, mcp, mcpStrict, skills, ignoredComponents, warnings };
 }
 
 function readRawJson(file: string): Record<string, unknown> {
@@ -1148,7 +1374,7 @@ async function stageAgentBundle(
 		}
 		const exportedMcpNames = Object.keys(mcpServers).sort();
 		if (exportedMcpNames.length > 0) {
-			const mcpJsonText = `${JSON.stringify({ mcpServers }, null, 2)}\n`;
+			const mcpJsonText = `${JSON.stringify({ $schema: AGENT_PLUGIN_MCP_SCHEMA, mcpServers }, null, 2)}\n`;
 			scanTextForSecrets(mcpJsonText, "mcp.json", envSecrets);
 			fs.writeFileSync(path.join(stageDir, "mcp.json"), mcpJsonText, { mode: 0o600 });
 		}
@@ -1867,6 +2093,8 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 				requiredEnv,
 				missingEnv: requiredEnv.filter((k) => !presentEnv.has(k)),
 				disabledItems,
+				...(validated.warnings.length ? { warnings: validated.warnings } : {}),
+				...(validated.ignoredComponents.length ? { ignoredComponents: validated.ignoredComponents } : {}),
 				dryRun: true,
 			};
 		}
@@ -1976,7 +2204,10 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 
 			const importedMcp: Record<string, McpServerConfig> = {};
 			for (const [name, server] of Object.entries(mcp?.mcpServers ?? {})) {
-				const resolved = makeMissingEnvSoft(resolvePlaceholders(server), presentEnv) as McpServerConfig;
+				const expanded = resolveMcpServerPlaceholders(server, placeholderVars, validated.mcpStrict === true, (kind) => {
+					if (kind === "data") usesPluginData = true;
+				});
+				const resolved = makeMissingEnvSoft(expanded, presentEnv) as McpServerConfig;
 				importedMcp[name] = resolved;
 			}
 			if (usesPluginData) fs.mkdirSync(pluginData, { recursive: true, mode: 0o700 });
@@ -2041,6 +2272,8 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 				requiredEnv,
 				missingEnv,
 				disabledItems,
+				...(validated.warnings.length ? { warnings: validated.warnings } : {}),
+				...(validated.ignoredComponents.length ? { ignoredComponents: validated.ignoredComponents } : {}),
 				dryRun: false,
 			};
 		} catch (e) {
@@ -2127,6 +2360,8 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 				mcpServers: mcpServerNames,
 				requiredEnv,
 				missingEnv: requiredEnv.filter((k) => !presentEnv.has(k)),
+				...(validated.warnings.length ? { warnings: validated.warnings } : {}),
+				...(validated.ignoredComponents.length ? { ignoredComponents: validated.ignoredComponents } : {}),
 				dryRun: true,
 			};
 		}
@@ -2179,17 +2414,14 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 				PLUGIN_ROOT: pluginRoot,
 				PLUGIN_DATA: pluginData,
 			};
-			const resolvePlaceholders = (v: unknown): unknown =>
-				mapStrings(v, (s) => {
-					if (s.includes("${PLUGIN_ROOT}")) usesPluginRoot = true;
-					if (s.includes("${PLUGIN_DATA}")) usesPluginData = true;
-					return resolvePathPlaceholders(s, placeholderVars);
-				});
-
 			const attachedMcp: Record<string, McpServerConfig> = {};
 			for (const name of mcpServerNames) {
 				const server = mcp!.mcpServers[name];
-				attachedMcp[name] = makeMissingEnvSoft(resolvePlaceholders(server), presentEnv) as McpServerConfig;
+				const expanded = resolveMcpServerPlaceholders(server, placeholderVars, validated.mcpStrict === true, (kind) => {
+					if (kind === "root") usesPluginRoot = true;
+					if (kind === "data") usesPluginData = true;
+				});
+				attachedMcp[name] = makeMissingEnvSoft(expanded, presentEnv) as McpServerConfig;
 			}
 			if (usesPluginRoot) fs.mkdirSync(pluginRoot, { recursive: true, mode: 0o700 });
 			if (usesPluginData) fs.mkdirSync(pluginData, { recursive: true, mode: 0o700 });
@@ -2244,6 +2476,8 @@ export async function attachPluginToAgent(cfg: PineConfig, source: string, optio
 				mcpServers: mcpServerNames,
 				requiredEnv,
 				missingEnv,
+				...(validated.warnings.length ? { warnings: validated.warnings } : {}),
+				...(validated.ignoredComponents.length ? { ignoredComponents: validated.ignoredComponents } : {}),
 				dryRun: false,
 			};
 		} catch (e) {

@@ -640,6 +640,8 @@ export interface AgentImportResult {
 	missingEnv: string[];
 	automations: AgentImportAutomations;
 	disabledItems: AgentImportAutomations;
+	warnings?: string[];
+	ignoredComponents?: string[];
 	dryRun: boolean;
 }
 
@@ -867,6 +869,8 @@ export interface CatalogAttachPluginResult {
 	mcpServers: string[];
 	requiredEnv: string[];
 	missingEnv: string[];
+	warnings?: string[];
+	ignoredComponents?: string[];
 	dryRun: boolean;
 }
 

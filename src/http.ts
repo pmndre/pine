@@ -1408,6 +1408,8 @@ export class HttpServer {
 						missingEnv: imported.missingEnv,
 						automations: imported.disabledItems,
 						disabledItems: imported.disabledItems,
+						...(imported.warnings?.length ? { warnings: imported.warnings } : {}),
+						...(imported.ignoredComponents?.length ? { ignoredComponents: imported.ignoredComponents } : {}),
 						dryRun: imported.dryRun,
 					});
 				} catch (e) {

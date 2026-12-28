@@ -6,6 +6,8 @@ import path from "node:path";
 import { test } from "node:test";
 import zlib from "node:zlib";
 import {
+	AGENT_PLUGIN_MCP_SCHEMA,
+	AGENT_PLUGIN_MCP_SCHEMA_1_0,
 	AGENT_PLUGIN_SCHEMA,
 	AGENT_PLUGIN_SCHEMA_1_0,
 	ATTACHED_PLUGINS_FILE,
@@ -18,6 +20,7 @@ import {
 	ORIGIN_FILE,
 	PINE_EXTENSION_KEY,
 	PINE_TEMPLATE_REL,
+	resolveMcpServerPlaceholders,
 	resolvePathPlaceholders,
 	validateAgentBundle,
 } from "../src/agent-bundle.ts";
@@ -175,7 +178,26 @@ test("plugin.json 1.1.0 validation: valid manifest, unknown top-level fields tol
 	);
 	assert.throws(() => validateAgentBundle(traversal), /escapes root/);
 
-	// Path traversal in mcp.json ${PLUGIN_ROOT}/../... rejected.
+	// Non-object namespace value in plugin.json extensions rejected (Agent Plugins 1.1.0).
+	const badExtNs = path.join(dir, "bad-ext-ns");
+	fs.mkdirSync(badExtNs);
+	fs.writeFileSync(
+		path.join(badExtNs, "plugin.json"),
+		JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "extns", version: "1.0.0", extensions: { "com.example.tool": "invalid" } }),
+	);
+	assert.throws(() => validateAgentBundle(badExtNs), /extensions\["com\.example\.tool"\] must be an object/);
+
+	// Strict mcp.json $schema version mismatch with plugin.json rejected.
+	const badMcpSchemaVer = path.join(dir, "bad-mcp-schema-ver");
+	fs.mkdirSync(badMcpSchemaVer);
+	fs.writeFileSync(path.join(badMcpSchemaVer, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "ver", version: "1.0.0" }));
+	fs.writeFileSync(
+		path.join(badMcpSchemaVer, "mcp.json"),
+		JSON.stringify({ $schema: AGENT_PLUGIN_MCP_SCHEMA_1_0, mcpServers: { docs: { url: "https://mcp.example.com" } } }),
+	);
+	assert.throws(() => validateAgentBundle(badMcpSchemaVer), /does not match plugin\.json \$schema version/);
+
+	// Path traversal in mcp.json ${PLUGIN_ROOT}/../... and ${PLUGIN_DATA}/../... rejected.
 	const mcpTraversal = path.join(dir, "mcp-traversal");
 	fs.mkdirSync(mcpTraversal);
 	fs.writeFileSync(path.join(mcpTraversal, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "mcpt", version: "1.0.0" }));
@@ -184,6 +206,15 @@ test("plugin.json 1.1.0 validation: valid manifest, unknown top-level fields tol
 		JSON.stringify({ mcpServers: { srv: { command: "node", args: ["${PLUGIN_ROOT}/../../etc/passwd"] } } }),
 	);
 	assert.throws(() => validateAgentBundle(mcpTraversal), /escapes root/);
+
+	const mcpDataTraversal = path.join(dir, "mcp-data-traversal");
+	fs.mkdirSync(mcpDataTraversal);
+	fs.writeFileSync(path.join(mcpDataTraversal, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "mcpdt", version: "1.0.0" }));
+	fs.writeFileSync(
+		path.join(mcpDataTraversal, "mcp.json"),
+		JSON.stringify({ mcpServers: { srv: { command: "node", args: ["${PLUGIN_DATA}/../../etc/passwd"] } } }),
+	);
+	assert.throws(() => validateAgentBundle(mcpDataTraversal), /escapes root/);
 
 	// Escaping symlink inside pluginRoot rejected (§4.1).
 	const symlinked = path.join(dir, "symlinked");
@@ -246,8 +277,9 @@ test("export security: excludes private files by default, rejects secrets and .e
 	assert.match(exportedTools, /Agent-only tool note/);
 	assert.doesNotMatch(exportedTools, /Do not leak global tools/);
 
-	// MCP keeps placeholder, never expands .env secret value, records requiredEnv.
+	// MCP emits canonical 1.1.0 $schema, keeps placeholder, never expands .env secret value, records requiredEnv.
 	const mcpText = fs.readFileSync(path.join(outDir, "mcp.json"), "utf8");
+	assert.equal(JSON.parse(mcpText).$schema, AGENT_PLUGIN_MCP_SCHEMA);
 	assert.match(mcpText, /\$\{MCP_API_KEY\}/);
 	assert.doesNotMatch(mcpText, /super_secret_mcp_value_112233/);
 	assert.deepEqual(exported.requiredEnv, ["MCP_API_KEY"]);
@@ -1366,11 +1398,52 @@ test("agent bundle: .mcp.json skips unconfigured empty placeholders and normaliz
 	fs.writeFileSync(path.join(badHttpDir, ".mcp.json"), JSON.stringify({ mcpServers: { bad: { url: "http://evil.example.com/mcp" } } }));
 	assert.throws(() => validateAgentBundle(badHttpDir), /must use https/);
 
-	// Strict root mcp.json must still reject empty-endpoint entries and spaced names.
+	// Strict root mcp.json isolates invalid entries with warnings while keeping valid sibling servers
+	// and restricting ${PLUGIN_ROOT}/${PLUGIN_DATA} to args/env/cwd (while .mcp.json still expands command).
 	const strictDir = path.join(dir, "strict-plugin");
 	fs.mkdirSync(strictDir, { recursive: true });
 	fs.writeFileSync(path.join(strictDir, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "strict-plugin", version: "1.0.0" }));
-	fs.writeFileSync(path.join(strictDir, "mcp.json"), JSON.stringify({ mcpServers: { snowflake: { url: "" } } }));
-	assert.throws(() => validateAgentBundle(strictDir), /needs "command", "url", or "pine"/);
+	fs.writeFileSync(
+		path.join(strictDir, "mcp.json"),
+		JSON.stringify({
+			$schema: AGENT_PLUGIN_MCP_SCHEMA,
+			mcpServers: {
+				snowflake: { url: "" },
+				badCmdPlaceholder: { command: "${PLUGIN_ROOT}/bin/srv", args: [] },
+				valid: { command: "node", args: ["${PLUGIN_ROOT}/server.mjs"], env: { DATA: "${PLUGIN_DATA}" }, cwd: "${PLUGIN_ROOT}" },
+			},
+		}),
+	);
+	const strictValidated = validateAgentBundle(strictDir);
+	assert.deepEqual(Object.keys(strictValidated.mcp?.mcpServers ?? {}), ["valid"]);
+	assert.equal(strictValidated.mcpStrict, true);
+	assert.ok(strictValidated.warnings.some((w) => /snowflake.*needs "command", "url", or "pine"/.test(w)));
+	assert.ok(strictValidated.warnings.some((w) => /badCmdPlaceholder.*only allowed in args, env, and cwd/.test(w)));
+
+	const vars = { PINE_WORKSPACE: "/ws", PINE_HOME: "/home", PLUGIN_ROOT: "/root", PLUGIN_DATA: "/data" };
+	const strictExpanded = resolveMcpServerPlaceholders(
+		{ command: "${PLUGIN_ROOT}/bin/srv", args: ["${PLUGIN_ROOT}/a.js"], env: { D: "${PLUGIN_DATA}" }, cwd: "${PLUGIN_ROOT}" },
+		vars,
+		true,
+	);
+	assert.equal(strictExpanded.command, "${PLUGIN_ROOT}/bin/srv");
+	assert.deepEqual(strictExpanded.args, ["/root/a.js"]);
+	assert.deepEqual(strictExpanded.env, { D: "/data" });
+	assert.equal(strictExpanded.cwd, "/root");
+	const claudeExpanded = resolveMcpServerPlaceholders({ command: "${PLUGIN_ROOT}/bin/srv" }, vars, false);
+	assert.equal(claudeExpanded.command, "/root/bin/srv");
+
+	// Claude-only plugin with hooks/commands/agents/.lsp.json and 0 installable skills/MCP surfaces clear warnings.
+	const claudeOnlyDir = path.join(dir, "claude-only");
+	fs.mkdirSync(path.join(claudeOnlyDir, ".claude-plugin"), { recursive: true });
+	fs.mkdirSync(path.join(claudeOnlyDir, "hooks"), { recursive: true });
+	fs.mkdirSync(path.join(claudeOnlyDir, "commands"), { recursive: true });
+	fs.writeFileSync(path.join(claudeOnlyDir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "claude-only", version: "1.0.0" }));
+	fs.writeFileSync(path.join(claudeOnlyDir, "hooks", "hooks.json"), "{}");
+	fs.writeFileSync(path.join(claudeOnlyDir, "commands", "review.md"), "# review");
+	fs.writeFileSync(path.join(claudeOnlyDir, ".lsp.json"), "{}");
+	const claudeOnlyValidated = validateAgentBundle(claudeOnlyDir);
+	assert.deepEqual(claudeOnlyValidated.ignoredComponents, ["hooks", "commands", "LSP servers"]);
+	assert.ok(claudeOnlyValidated.warnings.some((w) => /No installable skills or MCP servers/.test(w) && w.includes("hooks")));
 });
 
