@@ -1053,6 +1053,7 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 		t.after(() => host.close());
 
 		const worker = await harness({
+			pine: { http: { host: "127.0.0.1", port: 0, token: "worker-multi-sec-token" } },
 			agents: {
 				social: { persona: "# Social (worker)\n", agent: { mode: "auto", a2a: { enabled: true } } },
 			},
@@ -1235,6 +1236,13 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 				() => worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", board: "qa" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
+			// Control API board endpoints must also return 403 once room is downgraded.
+			const wBase = `http://127.0.0.1:${worker.pine.http!.port}`;
+			const wAuth = { Authorization: "Bearer worker-multi-sec-token" };
+			const deniedList = await fetch(`${wBase}/shares/remote/${encodeURIComponent(joined.id)}/boards`, { headers: wAuth });
+			assert.equal(deniedList.status, 403);
+			const deniedRead = await fetch(`${wBase}/shares/remote/${encodeURIComponent(joined.id)}/boards/read?board=qa`, { headers: wAuth });
+			assert.equal(deniedRead.status, 403);
 		} finally {
 			outsider.channel.close();
 		}

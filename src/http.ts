@@ -797,6 +797,42 @@ export class HttpServer {
 							throw err;
 						}
 					}
+					if (parts.length === 4 && parts[3] === "boards") {
+						res.setTimeout(0);
+						try {
+							return send(200, await this.remoteShares.boardList(parts[2]));
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (parts.length === 5 && parts[3] === "boards" && parts[4] === "read") {
+						res.setTimeout(0);
+						const boardParam = q.get("board");
+						const idParam = q.get("id");
+						const parsedId = idParam !== null && idParam.trim() !== "" ? Number(idParam) : undefined;
+						if (parsedId !== undefined && (!Number.isInteger(parsedId) || parsedId <= 0)) {
+							throw new HttpError(400, "id must be a positive integer");
+						}
+						try {
+							return send(
+								200,
+								await this.remoteShares.boardRead(parts[2], {
+									...(boardParam !== null ? { board: boardParam } : {}),
+									...(parsedId !== undefined ? { id: parsedId } : {}),
+								}),
+							);
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
 					if (parts.length === 5 && parts[3] === "a2a" && parts[4] === "card") {
 						res.setTimeout(0);
 						const agent = q.get("agent")?.trim() || undefined;

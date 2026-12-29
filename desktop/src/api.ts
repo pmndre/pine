@@ -2093,6 +2093,34 @@ export const api = {
 	remoteShareCanvasSend: (shareId: string, body: { id: string; text?: string; data?: unknown; target?: string }) =>
 		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/canvas/send", { shareId, ...body }),
 	remoteShareDesign: (id: string) => get<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>(`/shares/remote/${e(id)}/design`),
+	remoteShareBoards: (id: string) =>
+		get<{
+			boards: Array<{
+				id: number;
+				name: string;
+				counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+			}>;
+		}>(`/shares/remote/${e(id)}/boards`),
+	remoteShareBoardRead: (id: string, opts?: { board?: string; id?: number }) => {
+		const params = new URLSearchParams();
+		if (opts?.board !== undefined) params.set("board", opts.board);
+		if (opts?.id !== undefined) params.set("id", String(opts.id));
+		const qs = params.toString();
+		return get<{
+			boardId?: number;
+			boardName?: string;
+			counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+			items: Array<{
+				id: number;
+				board: number;
+				kind: "task" | "note";
+				text: string;
+				state?: "open" | "taken" | "done" | "failed" | "blocked";
+				by: string;
+				holder?: string;
+			}>;
+		}>(`/shares/remote/${e(id)}/boards/read${qs ? `?${qs}` : ""}`);
+	},
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 	remoteShareA2ACards: (id: string, agent?: string) =>
@@ -2266,6 +2294,8 @@ export interface RemoteShareSummary {
 	lastSeenAt: number;
 	online: boolean;
 	revoked?: boolean;
+	/** True when this room is verified locally and on host as an owner-peer-only room. */
+	ownerRoom?: boolean;
 	snapshot?: GuestShareSnapshot;
 }
 

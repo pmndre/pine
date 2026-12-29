@@ -727,6 +727,7 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 		t.after(() => mbp2.close());
 
 		const mm = await harness({
+			pine: { http: { host: "127.0.0.1", port: 0, token: "mm-multi-board-token" } },
 			mockOptions: {
 				pick: ({ user, messages }: { user: string; messages: Array<{ role?: string; content?: unknown }> }) => {
 					if (user.includes("MULTI_JOIN")) return [{ text: "mm joined multi-board room" }];
@@ -871,6 +872,25 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 
 		const rendersBoard = hostRoomBoards.find((b) => b.name === "renders")!;
 		assert.equal(mbp2.pine.agents.boards.items(rendersBoard.id).length, 2, "second post without scope must hit existing room board");
+
+		// 2b. Verify peer's HTTP control API exposes synchronized room boards & items for @board / @board:<name>#<id> composer autocomplete.
+		const mmBase = `http://127.0.0.1:${mm.pine.http!.port}`;
+		const mmAuth = { Authorization: "Bearer mm-multi-board-token" };
+		const httpBoardsRes = await fetch(`${mmBase}/shares/remote/${encodeURIComponent(joined.id)}/boards`, { headers: mmAuth });
+		assert.equal(httpBoardsRes.status, 200);
+		const httpBoardsBody = (await httpBoardsRes.json()) as { boards: Array<{ id: number; name: string }> };
+		assert.deepEqual(
+			httpBoardsBody.boards.map((b) => b.name).sort(),
+			["", "qa", "renders"],
+		);
+		const httpRendersRes = await fetch(`${mmBase}/shares/remote/${encodeURIComponent(joined.id)}/boards/read?board=renders`, { headers: mmAuth });
+		assert.equal(httpRendersRes.status, 200);
+		const httpRendersBody = (await httpRendersRes.json()) as { boardName: string; items: Array<{ text: string }> };
+		assert.equal(httpRendersBody.boardName, "renders");
+		assert.deepEqual(
+			httpRendersBody.items.map((i) => i.text),
+			["Render shot A", "Render shot B"],
+		);
 
 		// 3. Peer claims & settles ONLY on "qa", removes 1 item from "renders", and removes the "qa" board cleanly.
 		const cleanupRes = await mbp2.pine.shares.askGuestBroughtAgent({

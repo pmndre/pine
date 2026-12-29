@@ -685,7 +685,7 @@ export class RemoteShareManager {
 							: [];
 					const ownerTrusted = this.isOwnerPeerHost(id, agentId);
 					const effectiveInstruction = ownerTrusted
-						? `${roomInstruction ? `${roomInstruction}\n` : ""}Owner-peer room board: this room shares a synchronized board hosted by ${rec.hostName}. Call board_read, board_post, board_claim, board_progress, board_done, or board_answer with "board" omitted to coordinate tasks.`
+						? `${roomInstruction ? `${roomInstruction}\n` : ""}Owner-peer room boards: this room shares 0..N synchronized local boards hosted by ${rec.hostName} (unnamed default @board plus named @board:<name> boards; @board:<name>#<id> or @board#<id> refers to an item). Use boards, board_read, board_post (scope: "local" for new named room boards), board_claim, board_progress, board_done, board_answer, or board_remove.`
 						: roomInstruction;
 					let markedWorking = false;
 					const setWorking = (active: boolean) => {
@@ -1699,7 +1699,7 @@ export class RemoteShareManager {
 		return name ? `room board "${name}" in "${rec.title}" on ${rec.hostName}` : `room board "${rec.title}" on ${rec.hostName}`;
 	}
 
-	private async requireOwnerBoardChannel(shareId: string, agentId: string): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
+	private async requireOwnerBoardChannel(shareId: string, agentId?: string): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
 		const rec = this.shares.get(shareId);
 		if (!rec || rec.revoked || rec.role !== "chat") {
 			throw new PeerError("forbidden", "shared room is not available for distributed boards");
@@ -1712,20 +1712,20 @@ export class RemoteShareManager {
 	}
 
 	/** List all 0..N synchronized local boards in an owner-peer shared room (`room.board.list`). */
-	async boardList(shareId: string, opts: { agentId: string }): Promise<RoomBoardListResponse> {
-		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+	async boardList(shareId: string, opts?: { agentId?: string }): Promise<RoomBoardListResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts?.agentId);
 		return await channel.call<RoomBoardListResponse>("room.board.list", {
-			agentId: opts.agentId,
+			...(opts?.agentId ? { agentId: opts.agentId } : {}),
 		});
 	}
 
 	/** Read one of the host's synchronized room boards (`room.board.read`). */
-	async boardRead(shareId: string, opts: { agentId: string; board?: string; id?: number }): Promise<RoomBoardReadResponse> {
-		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+	async boardRead(shareId: string, opts?: { agentId?: string; board?: string; id?: number }): Promise<RoomBoardReadResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts?.agentId);
 		return await channel.call<RoomBoardReadResponse>("room.board.read", {
-			agentId: opts.agentId,
-			...(opts.board !== undefined ? { board: opts.board } : {}),
-			...(opts.id !== undefined ? { id: opts.id } : {}),
+			...(opts?.agentId ? { agentId: opts.agentId } : {}),
+			...(opts?.board !== undefined ? { board: opts.board } : {}),
+			...(opts?.id !== undefined ? { id: opts.id } : {}),
 		});
 	}
 

@@ -21,6 +21,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type BoardOverallTask, boardOverallProgress, sortBoardTasks } from "../../src/boards.ts";
+import { boardMentionToken } from "../../src/board-mentions.ts";
 import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
@@ -194,6 +195,7 @@ function TaskTitle({ task, shown, details }: { task: BoardItem; shown: boolean; 
 export interface BoardActions {
 	post(text: string): Promise<unknown> | void;
 	act(item: number, action: "reopen" | "answer" | "done" | "remove", text?: string): Promise<unknown> | void;
+	mention?: (token: string) => void;
 }
 
 /** What is on a board: its tasks, each with where it stands and what the owner can do with it, then the notes. */
@@ -243,6 +245,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 											</DropdownMenuTrigger>
 											<DropdownMenuContent align="end">
 												<DropdownMenuGroup>
+													{actions.mention ? <DropdownMenuItem onClick={() => actions.mention!(boardMentionToken(view.board.name, t.id))}>Mention in chat</DropdownMenuItem> : null}
 													{t.state === "taken" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Take it back</DropdownMenuItem> : null}
 													{t.state === "done" || t.state === "failed" || t.state === "blocked" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Reopen</DropdownMenuItem> : null}
 													{t.state !== "done" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "done")}>Mark as done</DropdownMenuItem> : null}
@@ -317,6 +320,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	const actions: BoardActions = {
 		post: (text) => store.attempt(() => api.boardPost(board ? board.id : { agent: tab.agent, session: tab.session }, text)).then(done),
 		act: (item, action, text) => store.attempt(() => api.boardAct(item, action, text)).then(done),
+		mention: (token) => tab.insertMention(token),
 	};
 	const add = (
 		<div className="flex-none border-t border-line-soft p-2">
