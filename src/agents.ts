@@ -354,6 +354,12 @@ export type UiSidebarFavorite =
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
 	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
 
+/** User-defined sidebar exclusion rule (plain substring or `/regex/flags`). */
+export interface UiHideRule {
+	pattern: string;
+	enabled: boolean;
+}
+
 /** Durable owner sidebar configuration synced across devices via `/ui/sidebar` (ephemeral navigation stays local). */
 export interface UiSidebar {
 	colored?: Record<string, string>;
@@ -363,6 +369,7 @@ export interface UiSidebar {
 	onlyShowInZones?: boolean;
 	showArchive?: boolean;
 	showEphemeral?: boolean;
+	hideRules?: UiHideRule[];
 	zoneViews?: Record<string, UiZoneView>;
 	foldedZones?: string[];
 	grouped?: Record<string, string>;
@@ -537,6 +544,22 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 	const grouped = cleanUiViewMap(r.grouped);
 	const sorted = cleanUiViewMap(r.sorted);
 	const favorites = cleanUiFavorites(r.favorites);
+	let hideRules: UiHideRule[] | undefined;
+	if (Array.isArray(r.hideRules)) {
+		const out: UiHideRule[] = [];
+		const seen = new Set<string>();
+		for (const entry of r.hideRules) {
+			if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+			const item = entry as Record<string, unknown>;
+			if (typeof item.pattern !== "string") continue;
+			const pattern = item.pattern.trim();
+			if (!pattern || pattern.length > 200 || pattern.includes("\0") || seen.has(pattern)) continue;
+			seen.add(pattern);
+			out.push({ pattern, enabled: item.enabled !== false });
+			if (out.length >= 50) break;
+		}
+		if (out.length) hideRules = out;
+	}
 	return {
 		...(colored ? { colored } : {}),
 		...(named ? { named } : {}),
@@ -545,6 +568,7 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
+		...(hideRules ? { hideRules } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(foldedZones.length ? { foldedZones } : {}),
 		...(grouped ? { grouped } : {}),
