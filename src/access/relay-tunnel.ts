@@ -424,53 +424,88 @@ export async function acceptRelayTunnel(
  * Client side of `pine-relay-v1`: sends ephemeral X25519 key, verifies the host's pinned Ed25519
  * identity (`SHA-256(hostBlob) === expectedMachineId`) and signature over both ephemeral keys,
  * and returns encrypted channels. Throws before transmitting any plaintext on mismatch.
+ *
+ * Verification, key derivation, and `buildEncryptedTunnel()` run synchronously inside the
+ * `message` handler when `SERVER_HELLO` arrives so a back-to-back encrypted record delivered in the
+ * same TCP read (e.g. `pine-access-v2` `hello` on fast loopback) is never dropped across a microtask.
  */
-export async function dialRelayTunnel(
+export function dialRelayTunnel(
 	ws: WebSocket,
 	expectedMachineId: string,
 	timeoutMs = RELAY_HANDSHAKE_TIMEOUT_MS,
 ): Promise<RelayTunnel> {
 	const { priv, pubRaw: clientEphPub } = generateEphemeralX25519();
-	if (ws.readyState !== 1) throw new Error("relay socket is not open");
-	const serverHelloP = nextBinaryMessage(ws, timeoutMs);
-	ws.send(Buffer.concat([Buffer.from([RELAY_VERSION]), clientEphPub]));
+	if (ws.readyState !== 1) return Promise.reject(new Error("relay socket is not open"));
 
-	const serverHello = await serverHelloP;
-	if (serverHello.length !== RELAY_SERVER_HELLO_BYTES || serverHello[0] !== RELAY_VERSION) {
-		try {
-			ws.close(1002);
-		} catch {}
-		throw new Error("invalid relay server hello");
-	}
-	const hostEphPub = serverHello.subarray(1, 33);
-	const hostBlob = serverHello.subarray(33, 84);
-	const hostSig = serverHello.subarray(84, 148);
+	return new Promise<RelayTunnel>((resolve, reject) => {
+		let settled = false;
+		const cleanup = () => {
+			clearTimeout(timer);
+			ws.off("message", onMessage);
+			ws.off("close", onClose);
+			ws.off("error", onError);
+		};
+		const fail = (err: Error, closeCode?: number) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			if (closeCode !== undefined) {
+				try {
+					ws.close(closeCode);
+				} catch {}
+			}
+			reject(err);
+		};
+		const timer = setTimeout(() => fail(new Error("relay handshake timed out")), timeoutMs);
+		timer.unref?.();
 
-	const seenId = crypto.createHash("sha256").update(hostBlob).digest("base64url");
-	if (seenId !== expectedMachineId) {
-		try {
-			ws.close(1008);
-		} catch {}
-		throw new Error(`relay host identity mismatch (expected ${expectedMachineId}, got ${seenId})`);
-	}
-	const rawEd = parseEd25519Blob(hostBlob);
-	if (!rawEd) {
-		try {
-			ws.close(1008);
-		} catch {}
-		throw new Error("invalid host Ed25519 public key blob in relay server hello");
-	}
-	const transcript = relayHandshakeTranscript(expectedMachineId, clientEphPub, hostEphPub);
-	const edPub = crypto.createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, rawEd]), format: "der", type: "spki" });
-	if (!crypto.verify(null, transcript, edPub, hostSig)) {
-		try {
-			ws.close(1008);
-		} catch {}
-		throw new Error("relay host Ed25519 signature verification failed");
-	}
+		const onMessage = (data: unknown, isBinary: boolean) => {
+			if (settled) return;
+			if (!isBinary) return fail(new Error("unexpected text frame during relay handshake"), 1002);
+			const serverHello = toBuffer(data);
+			if (!serverHello || serverHello.length !== RELAY_SERVER_HELLO_BYTES || serverHello[0] !== RELAY_VERSION) {
+				return fail(new Error("invalid relay server hello"), 1002);
+			}
+			const hostEphPub = serverHello.subarray(1, 33);
+			const hostBlob = serverHello.subarray(33, 84);
+			const hostSig = serverHello.subarray(84, 148);
 
-	const keys = deriveTrafficKeys("client", priv, hostEphPub, transcript);
-	return buildEncryptedTunnel(ws, keys);
+			const seenId = crypto.createHash("sha256").update(hostBlob).digest("base64url");
+			if (seenId !== expectedMachineId) {
+				return fail(new Error(`relay host identity mismatch (expected ${expectedMachineId}, got ${seenId})`), 1008);
+			}
+			const rawEd = parseEd25519Blob(hostBlob);
+			if (!rawEd) {
+				return fail(new Error("invalid host Ed25519 public key blob in relay server hello"), 1008);
+			}
+			const transcript = relayHandshakeTranscript(expectedMachineId, clientEphPub, hostEphPub);
+			const edPub = crypto.createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, rawEd]), format: "der", type: "spki" });
+			if (!crypto.verify(null, transcript, edPub, hostSig)) {
+				return fail(new Error("relay host Ed25519 signature verification failed"), 1008);
+			}
+			let keys: TrafficKeys;
+			try {
+				keys = deriveTrafficKeys("client", priv, hostEphPub, transcript);
+			} catch (err) {
+				return fail(err instanceof Error ? err : new Error(String(err)), 1008);
+			}
+			settled = true;
+			cleanup();
+			const tunnel = buildEncryptedTunnel(ws, keys);
+			resolve(tunnel);
+		};
+		const onClose = () => fail(new Error("relay closed during handshake"));
+		const onError = (err: Error) => fail(err);
+
+		ws.on("message", onMessage);
+		ws.once("close", onClose);
+		ws.once("error", onError);
+		try {
+			ws.send(Buffer.concat([Buffer.from([RELAY_VERSION]), clientEphPub]));
+		} catch (err) {
+			fail(err instanceof Error ? err : new Error(String(err)));
+		}
+	});
 }
 
 /** Single-stream convenience wrapper for `MeetHost` (`src/peer-transport.ts`). */
