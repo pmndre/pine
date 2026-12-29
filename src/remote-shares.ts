@@ -66,8 +66,10 @@ import {
 	type RoomBoardAnswerResponse,
 	type RoomBoardClaimResponse,
 	type RoomBoardItemResponse,
+	type RoomBoardListResponse,
 	type RoomBoardPostResponse,
 	type RoomBoardReadResponse,
+	type RoomBoardRemoveResponse,
 	type ShareAgentMeta,
 	sniffShareMedia,
 } from "./shares.ts";
@@ -1690,11 +1692,11 @@ export class RemoteShareManager {
 		return true;
 	}
 
-	/** Display label for a remote owner-peer room's shared board. */
-	roomBoardLabel(shareId: string): string | undefined {
+	/** Display label for a remote owner-peer room's shared board (default or named). */
+	roomBoardLabel(shareId: string, name?: string): string | undefined {
 		const rec = this.shares.get(shareId);
 		if (!rec) return undefined;
-		return `room board "${rec.title}" on ${rec.hostName}`;
+		return name ? `room board "${name}" in "${rec.title}" on ${rec.hostName}` : `room board "${rec.title}" on ${rec.hostName}`;
 	}
 
 	private async requireOwnerBoardChannel(shareId: string, agentId: string): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
@@ -1709,23 +1711,34 @@ export class RemoteShareManager {
 		return { rec, channel };
 	}
 
-	/** Read the host's synchronized board for an owner-peer shared room (`room.board.read`). */
-	async boardRead(shareId: string, opts: { agentId: string; id?: number }): Promise<RoomBoardReadResponse> {
+	/** List all 0..N synchronized local boards in an owner-peer shared room (`room.board.list`). */
+	async boardList(shareId: string, opts: { agentId: string }): Promise<RoomBoardListResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+		return await channel.call<RoomBoardListResponse>("room.board.list", {
+			agentId: opts.agentId,
+		});
+	}
+
+	/** Read one of the host's synchronized room boards (`room.board.read`). */
+	async boardRead(shareId: string, opts: { agentId: string; board?: string; id?: number }): Promise<RoomBoardReadResponse> {
 		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
 		return await channel.call<RoomBoardReadResponse>("room.board.read", {
 			agentId: opts.agentId,
+			...(opts.board !== undefined ? { board: opts.board } : {}),
 			...(opts.id !== undefined ? { id: opts.id } : {}),
 		});
 	}
 
-	/** Post a task or note to the host's synchronized board for an owner-peer shared room (`room.board.post`). */
+	/** Post a task or note to one of the host's synchronized room boards (`room.board.post`). */
 	async boardPost(
 		shareId: string,
-		opts: { agentId: string; kind: "task" | "note"; text: string; after?: number[]; about?: number; tainted?: string },
+		opts: { agentId: string; board?: string; create?: boolean; kind: "task" | "note"; text: string; after?: number[]; about?: number; tainted?: string },
 	): Promise<RoomBoardPostResponse> {
 		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
 		return await channel.call<RoomBoardPostResponse>("room.board.post", {
 			agentId: opts.agentId,
+			...(opts.board !== undefined ? { board: opts.board } : {}),
+			...(opts.create ? { create: true } : {}),
 			kind: opts.kind,
 			text: opts.text,
 			...(opts.after?.length ? { after: opts.after } : {}),
@@ -1734,15 +1747,16 @@ export class RemoteShareManager {
 		});
 	}
 
-	/** Atomically claim a ready task on the host's synchronized room board (`room.board.claim`). */
+	/** Atomically claim a ready task on one of the host's synchronized room boards (`room.board.claim`). */
 	async boardClaim(
 		shareId: string,
-		opts: { agentId: string; runKey: string; id?: number },
+		opts: { agentId: string; runKey: string; board?: string; id?: number },
 	): Promise<RoomBoardClaimResponse> {
 		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
 		const res = await channel.call<RoomBoardClaimResponse>("room.board.claim", {
 			agentId: opts.agentId,
 			runKey: opts.runKey,
+			...(opts.board !== undefined ? { board: opts.board } : {}),
 			...(opts.id !== undefined ? { id: opts.id } : {}),
 		});
 		if (res.item) {
@@ -1806,6 +1820,19 @@ export class RemoteShareManager {
 			text: opts.text,
 			...(opts.all ? { all: true } : {}),
 			...(opts.tainted ? { tainted: opts.tainted } : {}),
+		});
+	}
+
+	/** Remove a board or one item from an owner-peer shared room (`room.board.remove`). */
+	async boardRemove(
+		shareId: string,
+		opts: { agentId: string; board?: string; id?: number },
+	): Promise<RoomBoardRemoveResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+		return await channel.call<RoomBoardRemoveResponse>("room.board.remove", {
+			agentId: opts.agentId,
+			...(opts.board !== undefined ? { board: opts.board } : {}),
+			...(opts.id !== undefined ? { id: opts.id } : {}),
 		});
 	}
 

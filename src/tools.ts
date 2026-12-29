@@ -4612,7 +4612,7 @@ ${found.description}`,
 			if (!sid) return undefined;
 			return manager.remoteShares?.isOwnerPeerHost(sid, agent.id) ? sid : undefined;
 		};
-		const remoteBoardLabel = (sid: string) => manager.remoteShares?.roomBoardLabel(sid) ?? "the shared room board";
+		const remoteBoardLabel = (sid: string, name?: string) => manager.remoteShares?.roomBoardLabel(sid, name) ?? (name ? `room board "${name}"` : "the shared room board");
 		const shownRemote = (label: string, items: BoardItem[]) => {
 			const outside = items.find((x) => x.tainted || x.trust === "untrusted");
 			if (outside) live.taint(`a post on ${label} (${outside.tainted ?? "written by a run that an event from outside started"})`);
@@ -4661,9 +4661,11 @@ ${found.description}`,
 					const lines: string[] = [];
 					const remoteSid = activeRemoteRoomShareId();
 					if (remoteSid) {
-						const remote = await manager.remoteShares!.boardRead(remoteSid, { agentId: agent.id });
-						const c = remote.counts;
-						lines.push(`- (room board): ${remoteBoardLabel(remoteSid)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`);
+						const { boards: remoteBoards } = await manager.remoteShares!.boardList(remoteSid, { agentId: agent.id });
+						for (const rb of remoteBoards) {
+							const c = rb.counts;
+							lines.push(`- ${rb.name || "(room board)"}: ${remoteBoardLabel(remoteSid, rb.name)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`);
+						}
 					}
 					const all = boards.visible(who);
 					for (const b of all) {
@@ -4683,13 +4685,17 @@ ${found.description}`,
 					id: Type.Optional(Type.Number({ description: "The number of one task or note, to read it in full" })),
 				}),
 				execute: async (_id, p) => {
-					const hasBoardName = p.board !== undefined && String(p.board).trim() !== "";
-					const remoteSid = !hasBoardName ? activeRemoteRoomShareId() : undefined;
+					const wanted = p.board === undefined || p.board === null || String(p.board).trim() === "" ? "" : boardName(p.board);
+					const remoteSid = activeRemoteRoomShareId();
 					if (p.id !== undefined) {
 						if (remoteSid) {
 							try {
-								const remote = await manager.remoteShares!.boardRead(remoteSid, { agentId: agent.id, id: Number(p.id) });
-								if (remote.item) return ok(formatRemoteItem(remoteBoardLabel(remoteSid), remote.item, remote.about ?? []));
+								const remote = await manager.remoteShares!.boardRead(remoteSid, {
+									agentId: agent.id,
+									...(wanted ? { board: wanted } : {}),
+									id: Number(p.id),
+								});
+								if (remote.item) return ok(formatRemoteItem(remoteBoardLabel(remoteSid, remote.boardName), remote.item, remote.about ?? []));
 							} catch (err) {
 								const local = boards.item(Number(p.id));
 								const localBoard = local ? boards.get(local.board) : undefined;
@@ -4703,11 +4709,14 @@ ${found.description}`,
 						return ok([head, item.text, ...(item.data ? [`Fields: ${JSON.stringify(item.data)}`] : []), ...(item.result ? [`${item.state === "blocked" ? "It waits for an answer to" : item.state === "failed" ? "Why it failed" : "Result"}:\n${item.result}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : [])].join("\n"));
 					}
 					if (remoteSid) {
-						const remote = await manager.remoteShares!.boardRead(remoteSid, { agentId: agent.id });
-						if (!remote.items.length) return ok("The shared room board is empty: nothing was posted yet.");
-						return ok(formatRemoteBoard(remoteBoardLabel(remoteSid), remote.items, remote.counts));
+						const remote = await manager.remoteShares!.boardRead(remoteSid, { agentId: agent.id, board: wanted });
+						if (remote.boardId !== undefined) {
+							if (!remote.items.length) return ok(`The ${remoteBoardLabel(remoteSid, remote.boardName)} is empty: nothing was posted yet.`);
+							return ok(formatRemoteBoard(remoteBoardLabel(remoteSid, remote.boardName), remote.items, remote.counts));
+						}
+						if (!wanted) return ok("The shared room board is empty: nothing was posted yet.");
 					}
-					const board = boards.resolve(who, hasBoardName ? boardName(p.board) : "");
+					const board = boards.resolve(who, wanted);
 					if (!board) return ok(p.board ? `There is no board "${p.board}" that you can use. The boards list says which there are. ${notThere()}` : "The board of this conversation is empty: nothing was posted yet.");
 					return ok(boardText(board));
 				},
@@ -4729,20 +4738,30 @@ ${found.description}`,
 					const wanted = p.board === undefined || String(p.board).trim() === "" ? "" : boardName(p.board);
 					const asked = p.scope === undefined || String(p.scope).trim() === "" ? undefined : scopeOfBoard(p.scope);
 					if (asked && asked !== "local" && !wanted) throw new Error(`a board for ${asked === "global" ? "all agents" : "all your conversations"} needs a name: give "board" too`);
-					const remoteSid = !wanted && (!asked || asked === "local") ? activeRemoteRoomShareId() : undefined;
+					const remoteSid = !asked || asked === "local" ? activeRemoteRoomShareId() : undefined;
 					if (remoteSid) {
-						const kind: "task" | "note" = p.type;
-						const { item } = await manager.remoteShares!.boardPost(remoteSid, {
-							agentId: agent.id,
-							kind,
-							text: String(p.text ?? ""),
-							after: p.after,
-							about: p.on,
-							tainted: live.tainted,
-						});
-						const label = remoteBoardLabel(remoteSid);
-						const said = kind === "task" ? `Posted task #${item.id} on ${label}${item.after.length ? `; it can be taken when ${item.after.map((a) => `#${a}`).join(", ")} ${item.after.length === 1 ? "is" : "are"} done` : ""}.` : `Posted note #${item.id} on ${label}.`;
-						return ok(said);
+						let useRemote = !wanted || asked === "local";
+						if (!useRemote && wanted) {
+							const { boards: remoteBoards } = await manager.remoteShares!.boardList(remoteSid, { agentId: agent.id });
+							useRemote = remoteBoards.some((b) => b.name === wanted);
+						}
+						if (useRemote) {
+							const kind: "task" | "note" = p.type;
+							const { item, boardName: postedBoard, created } = await manager.remoteShares!.boardPost(remoteSid, {
+								agentId: agent.id,
+								board: wanted,
+								create: asked === "local",
+								kind,
+								text: String(p.text ?? ""),
+								after: p.after,
+								about: p.on,
+								tainted: live.tainted,
+							});
+							const label = remoteBoardLabel(remoteSid, postedBoard);
+							const madeRemote = created && postedBoard ? " The board is new and shared across this room." : "";
+							const said = kind === "task" ? `Posted task #${item.id} on ${label}${item.after.length ? `; it can be taken when ${item.after.map((a) => `#${a}`).join(", ")} ${item.after.length === 1 ? "is" : "are"} done` : ""}.` : `Posted note #${item.id} on ${label}.`;
+							return ok(`${said}${madeRemote}`);
+						}
 					}
 					const place = (scope: BoardScope): [BoardScope, string, string, string] => (scope === "local" ? ["local", who.conversation.agent, who.conversation.session, wanted] : [scope, agent.id, "", wanted]);
 					// With "scope" the board of exactly that place is meant, not a nearer one of the same name.
@@ -4780,19 +4799,34 @@ ${found.description}`,
 				}),
 				execute: async (_id, p) => {
 					const r = run();
-					const hasBoardName = p.board !== undefined && String(p.board).trim() !== "";
-					const remoteSid = !hasBoardName ? activeRemoteRoomShareId() : undefined;
+					const wanted = p.board === undefined || p.board === null || String(p.board).trim() === "" ? "" : boardName(p.board);
+					const remoteSid = activeRemoteRoomShareId();
 					if (remoteSid) {
-						const res = await manager.remoteShares!.boardClaim(remoteSid, {
-							agentId: agent.id,
-							runKey: String(r.task.id),
-							id: p.id === undefined ? undefined : Number(p.id),
-						});
-						if (!res.item) return ok(`Nothing taken: ${res.reason ?? "no task available"}.`);
-						const label = remoteBoardLabel(remoteSid);
-						const about = res.about ?? [];
-						shownRemote(label, [res.item, ...about]);
-						return ok([`You have task #${res.item.id} of ${label}, posted by ${res.item.by}:`, res.item.text, ...(res.item.data ? [`Fields: ${JSON.stringify(res.item.data)}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${res.item.id} and the result.`].join("\n"));
+						try {
+							const res = await manager.remoteShares!.boardClaim(remoteSid, {
+								agentId: agent.id,
+								runKey: String(r.task.id),
+								...(wanted ? { board: wanted } : {}),
+								id: p.id === undefined ? undefined : Number(p.id),
+							});
+							if (res.item) {
+								const label = remoteBoardLabel(remoteSid, res.boardName);
+								const about = res.about ?? [];
+								shownRemote(label, [res.item, ...about]);
+								return ok([`You have task #${res.item.id} of ${label}, posted by ${res.item.by}:`, res.item.text, ...(res.item.data ? [`Fields: ${JSON.stringify(res.item.data)}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${res.item.id} and the result.`].join("\n"));
+							}
+							if (!res.boardMissing || !wanted || !boards.resolve(who, wanted)) {
+								return ok(`Nothing taken: ${res.reason ?? "no task available"}.`);
+							}
+						} catch (err) {
+							if (p.id !== undefined) {
+								const local = boards.item(Number(p.id));
+								const localBoard = local ? boards.get(local.board) : undefined;
+								if (!local || !localBoard || !boards.may(localBoard, who)) throw err;
+							} else {
+								throw err;
+							}
+						}
 					}
 					const board = p.id !== undefined ? itemOf(p.id).board : boardOf(p.board);
 					const got = boards.claim(board, { id: p.id === undefined ? undefined : Number(p.id), holder: agent.id, run: r.task.id, cause: causeOf() });
@@ -4963,6 +4997,36 @@ ${found.description}`,
 				}),
 				execute: async (_id, p, signal) => {
 					run();
+					const remoteSid = activeRemoteRoomShareId();
+					if (remoteSid) {
+						const wanted = p.board === undefined || p.board === null || String(p.board).trim() === "" ? "" : boardName(p.board);
+						if (p.id !== undefined) {
+							try {
+								const res = await manager.remoteShares!.boardRemove(remoteSid, {
+									agentId: agent.id,
+									...(wanted ? { board: wanted } : {}),
+									id: Number(p.id),
+								});
+								if (res.removed && res.item) {
+									const label = remoteBoardLabel(remoteSid, res.boardName);
+									return ok(`${res.item.kind === "task" ? "Task" : "Note"} #${res.item.id} is removed from ${label}${res.item.kind === "task" ? ", with the notes about it" : ""}.`);
+								}
+							} catch (err) {
+								const local = boards.item(Number(p.id));
+								const localBoard = local ? boards.get(local.board) : undefined;
+								if (!local || !localBoard || !boards.may(localBoard, who)) throw err;
+							}
+						} else {
+							const res = await manager.remoteShares!.boardRemove(remoteSid, { agentId: agent.id, board: wanted });
+							if (res.removed) {
+								const label = remoteBoardLabel(remoteSid, res.boardName);
+								const c = res.counts ?? { open: 0, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 };
+								const n = c.open + c.taken + c.done + c.failed + c.blocked;
+								return ok(`Removed ${label} (${n} task${n === 1 ? "" : "s"}, ${c.notes} note${c.notes === 1 ? "" : "s"}).`);
+							}
+							if (!wanted) throw new Error("this shared room has no default board: there is nothing to remove.");
+						}
+					}
 					const target =
 						p.id !== undefined
 							? itemOf(p.id)

@@ -700,4 +700,204 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 		assert.equal(mbp2.pine.agents.boards.item(t3.id)?.state, "open", "boardsAfter must release unreturned remote claims via room.board.release_run");
 		assert.equal(mbp2.pine.agents.boards.item(t3.id)?.holder, undefined);
 	});
+
+	it("supports 0..N local boards per shared room across paired Pine daemons (list, named boards, remove)", async (t) => {
+		let initialListOut = "";
+		let populatedListOut = "";
+		let qaClaimedId: number | undefined;
+		let renderTask1Id: number | undefined;
+
+		const lastToolOutput = (messages: Array<{ role?: string; content?: unknown }>): string => {
+			for (let i = messages.length - 1; i >= 0; i--) {
+				const m = messages[i];
+				if (m?.role !== "tool") continue;
+				return typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "");
+			}
+			return "";
+		};
+
+		const mbp2 = await harness({
+			agents: {
+				"pine-social": {
+					persona: "# Pine Social (mbp2)\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+			},
+		});
+		t.after(() => mbp2.close());
+
+		const mm = await harness({
+			mockOptions: {
+				pick: ({ user, messages }: { user: string; messages: Array<{ role?: string; content?: unknown }> }) => {
+					if (user.includes("MULTI_JOIN")) return [{ text: "mm joined multi-board room" }];
+					if (user.includes("CHECK_EMPTY_BOARDS")) {
+						const out = lastToolOutput(messages);
+						if (out) initialListOut = out;
+						return [
+							{ tools: [{ name: "boards", args: {} }] },
+							{ text: "checked empty boards" },
+						];
+					}
+					if (user.includes("CREATE_THREE_BOARDS")) {
+						for (const m of messages) {
+							if (m?.role !== "tool") continue;
+							const txt = typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "");
+							const match = txt.match(/Posted task #(\d+) on room board "renders"/);
+							if (match && !renderTask1Id) renderTask1Id = Number(match[1]);
+							if (txt.includes("renders") && txt.includes("qa") && txt.includes("(room board)")) {
+								populatedListOut = txt;
+							}
+						}
+						return [
+							{
+								tools: [
+									{ name: "board_post", args: { type: "task", text: "Default room task" } },
+									{ name: "board_post", args: { board: "renders", scope: "local", type: "task", text: "Render shot A" } },
+									{ name: "board_post", args: { board: "qa", scope: "local", type: "task", text: "Check audio levels" } },
+								],
+							},
+							// Post a second task on existing "renders" board WITHOUT scope (must resolve to room board).
+							{ tools: [{ name: "board_post", args: { board: "renders", type: "task", text: "Render shot B" } }] },
+							{ tools: [{ name: "boards", args: {} }] },
+							{ text: "created three room boards" },
+						];
+					}
+					if (user.includes("CLAIM_QA_AND_CLEANUP")) {
+						const out = lastToolOutput(messages);
+						const cm = out.match(/You have task #(\d+)/);
+						if (cm) qaClaimedId = Number(cm[1]);
+						return [
+							{ tools: [{ name: "board_claim", args: { board: "qa" } }] },
+							{
+								tools: [
+									{ name: "board_progress", args: { id: qaClaimedId ?? 0, current: 1, total: 1, unit: "checks", label: "lufs" } },
+									{ name: "board_done", args: { id: qaClaimedId ?? 0, outcome: "done", result: "audio ok (-14 LUFS)" } },
+								],
+							},
+							{
+								tools: [
+									{ name: "board_remove", args: { id: renderTask1Id ?? 0 } },
+									{ name: "board_remove", args: { board: "qa" } },
+								],
+							},
+							{ text: "claimed qa and cleaned up" },
+						];
+					}
+					return undefined;
+				},
+			},
+			agents: {
+				"pine-social": {
+					persona: "# Pine Social (mm)\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+			},
+		});
+		t.after(() => mm.close());
+
+		const peerInv = mbp2.pine.peers.createInvite({ name: "mm", trust: "owner", approval: "auto", agents: ["*"] });
+		await mm.pine.peers.joinInvite({
+			link: peerInv.link,
+			name: "mbp2",
+			trust: "owner",
+			approval: "auto",
+			agents: ["*"],
+			dialOverride: async () => {
+				const [c, s] = duplexPair();
+				void mbp2.pine.peers.acceptStream(s, { sshOwner: false }).catch(() => {});
+				return c;
+			},
+		});
+		mm.pine.remoteShares.setDialer(async () => {
+			const [c, s] = duplexPair();
+			void (async () => {
+				const auth = await authenticateChannel(s, mbp2.pine.peers.identity, (ri) => mbp2.pine.shares.prepareGuestAuth(ri));
+				const grant = mbp2.pine.shares.commitGuestAuth(auth.meta);
+				mbp2.pine.shares.attachGuestChannel(grant, s, auth.reader);
+			})().catch(() => {
+				if (!s.destroyed) s.destroy();
+			});
+			return c;
+		});
+
+		mbp2.pine.agents.ensureConversation("pine-social", "multi-board-room");
+		const shareInv = mbp2.pine.shares.createInvite("pine-social", "multi-board-room", {
+			service: "https://pine.example",
+			peerId: mbp2.pine.peers.identity.peerId,
+			role: "chat",
+		});
+		const joined = await mm.pine.remoteShares.redeem(shareInv.link, { displayName: "mm" });
+		await mm.pine.remoteShares.runLocalAgent(joined.id, "pine-social", "MULTI_JOIN");
+		const hostGrant = mbp2.pine.shares.list({ agent: "pine-social", session: "multi-board-room" })[0].grants[0];
+
+		// 1. Room starts with 0 boards.
+		const emptyRes = await mbp2.pine.shares.askGuestBroughtAgent({
+			agent: "pine-social",
+			session: "multi-board-room",
+			grantId: hostGrant.id,
+			remoteAgent: "pine-social",
+			text: "CHECK_EMPTY_BOARDS",
+			from: "mbp2",
+		});
+		assert.equal(emptyRes.answer, "checked empty boards");
+		assert.match(initialListOut, /There is no board yet/i);
+		assert.equal(
+			mbp2.pine.agents.boards.list().filter((b) => b.scope === "local" && b.agent === "pine-social" && b.session === "multi-board-room").length,
+			0,
+		);
+
+		// 2. Peer creates default "" + named "renders" + named "qa" boards in the same shared room, and lists all 3.
+		const createRes = await mbp2.pine.shares.askGuestBroughtAgent({
+			agent: "pine-social",
+			session: "multi-board-room",
+			grantId: hostGrant.id,
+			remoteAgent: "pine-social",
+			text: "CREATE_THREE_BOARDS",
+			from: "mbp2",
+		});
+		assert.equal(createRes.answer, "created three room boards");
+		assert.match(populatedListOut, /\(room board\)/);
+		assert.match(populatedListOut, /- renders:/);
+		assert.match(populatedListOut, /- qa:/);
+
+		const hostRoomBoards = mbp2.pine.agents.boards
+			.list()
+			.filter((b) => b.scope === "local" && b.agent === "pine-social" && b.session === "multi-board-room");
+		assert.deepEqual(
+			hostRoomBoards.map((b) => b.name).sort(),
+			["", "qa", "renders"],
+		);
+		assert.equal(mm.pine.agents.boards.list().length, 0, "room boards must live authoritatively on the host only");
+
+		const rendersBoard = hostRoomBoards.find((b) => b.name === "renders")!;
+		assert.equal(mbp2.pine.agents.boards.items(rendersBoard.id).length, 2, "second post without scope must hit existing room board");
+
+		// 3. Peer claims & settles ONLY on "qa", removes 1 item from "renders", and removes the "qa" board cleanly.
+		const cleanupRes = await mbp2.pine.shares.askGuestBroughtAgent({
+			agent: "pine-social",
+			session: "multi-board-room",
+			grantId: hostGrant.id,
+			remoteAgent: "pine-social",
+			text: "CLAIM_QA_AND_CLEANUP",
+			from: "mbp2",
+		});
+		assert.equal(cleanupRes.answer, "claimed qa and cleaned up");
+		assert.ok(qaClaimedId, "qa task should have been claimed");
+		assert.ok(renderTask1Id, "first renders task ID should have been captured");
+
+		// "qa" board is removed; "" and "renders" stay intact (with only shot B remaining on "renders").
+		const afterBoards = mbp2.pine.agents.boards
+			.list()
+			.filter((b) => b.scope === "local" && b.agent === "pine-social" && b.session === "multi-board-room");
+		assert.deepEqual(
+			afterBoards.map((b) => b.name).sort(),
+			["", "renders"],
+		);
+		const remainingRenders = mbp2.pine.agents.boards.items(rendersBoard.id);
+		assert.equal(remainingRenders.length, 1);
+		assert.equal(remainingRenders[0].text, "Render shot B");
+		const defaultBoard = afterBoards.find((b) => b.name === "")!;
+		assert.equal(mbp2.pine.agents.boards.items(defaultBoard.id).length, 1);
+		assert.equal(mbp2.pine.agents.boards.items(defaultBoard.id)[0].state, "open");
+	});
 });

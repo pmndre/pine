@@ -1043,4 +1043,200 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 		}
 		assert.equal(graceBoards.item(gPost.item.id)?.state, "open", "disconnect grace timer must reopen unreturned remote claims");
 	});
+
+	it("enforces 0..N room board isolation across agent/global/other-session scopes, cross-board refs, and invalid board names", async (t) => {
+		const host = await harness({
+			agents: {
+				social: { persona: "# Social (host)\n", agent: { mode: "auto", a2a: { enabled: true } } },
+			},
+		});
+		t.after(() => host.close());
+
+		const worker = await harness({
+			agents: {
+				social: { persona: "# Social (worker)\n", agent: { mode: "auto", a2a: { enabled: true } } },
+			},
+		});
+		t.after(() => worker.close());
+
+		const peerInv = host.pine.peers.createInvite({ name: "mm", trust: "owner", approval: "auto", agents: ["*"] });
+		await worker.pine.peers.joinInvite({
+			link: peerInv.link,
+			name: "mbp2",
+			trust: "owner",
+			approval: "auto",
+			agents: ["*"],
+			dialOverride: async () => {
+				const [c, s] = duplexPair();
+				void host.pine.peers.acceptStream(s, { sshOwner: false }).catch(() => {});
+				return c;
+			},
+		});
+		worker.pine.remoteShares.setDialer(async () => {
+			const [c, s] = duplexPair();
+			void (async () => {
+				const auth = await authenticateChannel(s, host.pine.peers.identity, (ri) => host.pine.shares.prepareGuestAuth(ri));
+				const grant = host.pine.shares.commitGuestAuth(auth.meta);
+				host.pine.shares.attachGuestChannel(grant, s, auth.reader);
+			})().catch(() => {
+				if (!s.destroyed) s.destroy();
+			});
+			return c;
+		});
+
+		// Seed same-named "renders" boards in all 3 forbidden scopes on host.
+		const agentBoard = host.pine.agents.boards.ensure("agent", "social", "", "renders");
+		const agentTask = host.pine.agents.boards.post(agentBoard, { kind: "task", text: "SECRET_AGENT_RENDER", by: "social", trust: "owner" });
+		const globalBoard = host.pine.agents.boards.ensure("global", "", "", "renders");
+		const globalTask = host.pine.agents.boards.post(globalBoard, { kind: "task", text: "SECRET_GLOBAL_RENDER", by: "main", trust: "owner" });
+		host.pine.agents.ensureConversation("social", "other-session");
+		const otherSessionBoard = host.pine.agents.boards.ensure("local", "social", "other-session", "renders");
+		const otherSessionTask = host.pine.agents.boards.post(otherSessionBoard, { kind: "task", text: "SECRET_OTHER_SESSION_RENDER", by: "social", trust: "owner" });
+
+		// Create owner-peer shared room with 0 local boards initially.
+		host.pine.agents.ensureConversation("social", "multi-sec-room");
+		const chatInv = host.pine.shares.createInvite("social", "multi-sec-room", {
+			service: "https://pine.example",
+			peerId: host.pine.peers.identity.peerId,
+			role: "chat",
+		});
+		const joined = await worker.pine.remoteShares.redeem(chatInv.link, { displayName: "mm" });
+		await worker.pine.remoteShares.runLocalAgent(joined.id, "social", mockMsg([{ text: "joined" }], "join"));
+
+		// 1. room.board.list starts empty and never leaks agent/global/other-session boards.
+		const initialList = await worker.pine.remoteShares.boardList(joined.id, { agentId: "social" });
+		assert.deepEqual(initialList.boards, []);
+
+		// 2. Reading same-named "renders" does not leak forbidden scopes.
+		const readMissing = await worker.pine.remoteShares.boardRead(joined.id, { agentId: "social", board: "renders" });
+		assert.equal(readMissing.boardId, undefined);
+		assert.deepEqual(readMissing.items, []);
+
+		// 3. Posting to a non-existent named board without create:true is rejected.
+		await assert.rejects(
+			() => worker.pine.remoteShares.boardPost(joined.id, { agentId: "social", board: "renders", kind: "task", text: "implicit" }),
+			(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+		);
+
+		// 4. Empty-after-normalization board names are rejected on read/post/claim/remove.
+		for (const badName of ["!!!", "###", "@@@"]) {
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardRead(joined.id, { agentId: "social", board: badName }),
+				(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+			);
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardPost(joined.id, { agentId: "social", board: badName, create: true, kind: "task", text: "x" }),
+				(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+			);
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardClaim(joined.id, { agentId: "social", runKey: "r1", board: badName }),
+				(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+			);
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", board: badName }),
+				(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+			);
+		}
+
+		// 5. Create room boards "renders" and "qa" cleanly.
+		const rPost = await worker.pine.remoteShares.boardPost(joined.id, {
+			agentId: "social",
+			board: "renders",
+			create: true,
+			kind: "task",
+			text: "Room render task",
+		});
+		assert.equal(rPost.boardName, "renders");
+		assert.equal(rPost.created, true);
+
+		const qPost = await worker.pine.remoteShares.boardPost(joined.id, {
+			agentId: "social",
+			board: "qa",
+			create: true,
+			kind: "task",
+			text: "Room QA task",
+		});
+		assert.equal(qPost.boardName, "qa");
+		assert.equal(qPost.created, true);
+
+		const listTwo = await worker.pine.remoteShares.boardList(joined.id, { agentId: "social" });
+		assert.deepEqual(listTwo.boards.map((b) => b.name), ["qa", "renders"]);
+
+		// 6. Cross-board `after` and `about` references inside the same room are rejected.
+		await assert.rejects(
+			() =>
+				worker.pine.remoteShares.boardPost(joined.id, {
+					agentId: "social",
+					board: "qa",
+					kind: "task",
+					text: "Cross-board dep",
+					after: [rPost.item.id],
+				}),
+			(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+		);
+		await assert.rejects(
+			() =>
+				worker.pine.remoteShares.boardPost(joined.id, {
+					agentId: "social",
+					board: "qa",
+					kind: "note",
+					text: "Cross-board note",
+					about: rPost.item.id,
+				}),
+			(e: unknown) => e instanceof PeerError && e.code === "bad_request",
+		);
+
+		// 7. Board+ID mismatch is rejected on read, claim, and remove.
+		await assert.rejects(
+			() => worker.pine.remoteShares.boardRead(joined.id, { agentId: "social", board: "qa", id: rPost.item.id }),
+			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+		);
+		await assert.rejects(
+			() => worker.pine.remoteShares.boardClaim(joined.id, { agentId: "social", runKey: "r-mis", board: "qa", id: rPost.item.id }),
+			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+		);
+		await assert.rejects(
+			() => worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", board: "qa", id: rPost.item.id }),
+			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+		);
+
+		// 8. Removing items on forbidden boards (agent/global/other-session) is rejected.
+		for (const forbiddenId of [agentTask.id, globalTask.id, otherSessionTask.id]) {
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", id: forbiddenId }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+		}
+
+		// 9. Removing the room's "renders" board removes ONLY the room's local board; all 3 forbidden "renders" boards stay intact.
+		const removedRenders = await worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", board: "renders" });
+		assert.equal(removedRenders.removed, true);
+		assert.equal(removedRenders.boardName, "renders");
+		assert.ok(host.pine.agents.boards.item(agentTask.id), "agent-scoped renders board must remain untouched");
+		assert.ok(host.pine.agents.boards.item(globalTask.id), "global-scoped renders board must remain untouched");
+		assert.ok(host.pine.agents.boards.item(otherSessionTask.id), "other-session renders board must remain untouched");
+
+		// 10. Untrusted guest join blocks room.board.list and room.board.remove as well.
+		const outsider = await connectGuest(host, "social", "multi-sec-room", "chat", "outsider");
+		try {
+			await assert.rejects(
+				() => outsider.channel.call("room.board.list", { agentId: "social" }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+			await assert.rejects(
+				() => outsider.channel.call("room.board.remove", { agentId: "social", board: "qa" }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardList(joined.id, { agentId: "social" }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", board: "qa" }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+		} finally {
+			outsider.channel.close();
+		}
+	});
 });
