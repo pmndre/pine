@@ -89,6 +89,31 @@ export interface AskedQuestion {
 	when?: number;
 }
 
+export interface MemoryUpdate {
+	/** Compact unified diff lines (`+`/`-`, separated by `@@ ... @@` when multi-hunk) for `DiffBlock`. */
+	diff: string;
+	/** Count of added lines. */
+	added: number;
+	/** Count of removed lines. */
+	removed: number;
+	/** Normalized `MEMORY.md` text before this turn modified it. */
+	before: string;
+	/** Normalized `MEMORY.md` text after this turn (or after an owner inline edit). */
+	after: string;
+	/** Original changed excerpt (empty on pure addition). */
+	snippetBefore: string;
+	/** Updated changed excerpt (empty on pure deletion). */
+	snippetAfter: string;
+	/** Up to two context lines immediately preceding a single hunk, used to anchor targeted edits/reverts. */
+	anchorBefore?: string;
+	/** True when changes span multiple hunks or created/replaced the entire file. */
+	wholeFile?: true;
+	/** Lifecycle state of this inline memory card. */
+	state: "applied" | "reverted" | "edited";
+	/** Timestamp (ms) of the last change. */
+	at: number;
+}
+
 export interface TaskMeta {
 	/**
 	 * For a task another agent handed on: the files its run gave back with give_files, as the copies
@@ -99,6 +124,8 @@ export interface TaskMeta {
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
 	designTouches?: DesignTouch[];
+	/** Persistent diff of `MEMORY.md` modified during this owner turn (never forwarded to guests/peers). */
+	memoryUpdate?: MemoryUpdate;
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),
