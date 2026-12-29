@@ -55,6 +55,10 @@ export interface DesignChipProps {
 	version?: number;
 	/** Shimmer while the agent is actively updating this frame. */
 	processing?: boolean;
+	/** Composer callout action: clicking the chip face inserts a mention into the prompt (and moves `onOpen` to the icon/thumbnail). */
+	onCallout?: (event: MouseEvent<HTMLButtonElement>) => void;
+	/** Display token inserted by `onCallout` (for accessible labeling). */
+	calloutToken?: string;
 	/** Click action: opens Design pane and focuses the workspace, frame, or zone. */
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
 	/** Optional feedback hook when an exported file download succeeds or fails. */
@@ -688,6 +692,20 @@ function variantIcon(variant: DesignChipVariant) {
 	}
 }
 
+function openLabelFor(variant: DesignChipVariant): string {
+	switch (variant) {
+		case "pin":
+			return "Go to pin";
+		case "selection":
+		case "zone":
+			return "Go to selection";
+		case "export":
+			return "Open export";
+		default:
+			return "Go to design";
+	}
+}
+
 /**
  * Unified Design chip composed from stock shadcn `Attachment` + `HoverCard`.
  * Used consistently across the Composer (selections, pins, `@` frame refs), sent owner messages,
@@ -709,6 +727,8 @@ export function DesignChip({
 	note,
 	version,
 	processing,
+	onCallout,
+	calloutToken,
 	onOpen,
 	onExportNotice,
 	lightbox,
@@ -767,12 +787,19 @@ export function DesignChip({
 	};
 
 	const hasAction = Boolean(onOpen || isExportImage || canDownloadExport);
+	const openLabel = openLabelFor(variant);
 	const trigger = (
 		<AttachmentTrigger
 			onMouseDown={(e) => e.preventDefault()}
-			onClick={hasAction ? handleClick : undefined}
-			data-action="open"
-			aria-label={hasAction ? `Open design: ${title} (${description})` : `Design: ${title} (${description})`}
+			onClick={onCallout ?? (hasAction ? handleClick : undefined)}
+			data-action={onCallout ? "callout" : "open"}
+			aria-label={
+				onCallout
+					? `Mention ${calloutToken || title} in the message`
+					: hasAction
+						? `Open design: ${title} (${description})`
+						: `Design: ${title} (${description})`
+			}
 		/>
 	);
 
@@ -819,12 +846,61 @@ export function DesignChip({
 			{showImageThumb && workspace && file ? (() => {
 				const thumbUrl = media.designAsset(agent, workspace, file, version, { session, scope });
 				const thumbSrcSet = mediaSrcSet(thumbUrl);
-				return (
-					<AttachmentMedia variant="image">
-						<img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" loading="lazy" />
-					</AttachmentMedia>
-				);
-			})() : (
+				const img = <img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" draggable={false} loading="lazy" />;
+				if (onCallout && hasAction) {
+					return (
+						<AttachmentMedia variant="image" className="z-20">
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<button
+											type="button"
+											data-action="open"
+											aria-label={`${openLabel}: ${title}`}
+											className={cn(
+												"block size-full rounded-[inherit] outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+												isExportImage ? "cursor-zoom-in" : "cursor-pointer",
+											)}
+											onMouseDown={(e) => e.preventDefault()}
+											onClick={(e) => {
+												e.stopPropagation();
+												handleClick(e);
+											}}
+										/>
+									}
+								>
+									{img}
+								</TooltipTrigger>
+								<TooltipContent>{openLabel}</TooltipContent>
+							</HoverTooltip>
+						</AttachmentMedia>
+					);
+				}
+				return <AttachmentMedia variant="image">{img}</AttachmentMedia>;
+			})() : onCallout && hasAction ? (
+				<AttachmentMedia className="z-20 bg-primary/15 text-primary">
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<button
+									type="button"
+									data-action="open"
+									aria-label={`${openLabel}: ${title}`}
+									className="flex size-full cursor-pointer items-center justify-center rounded-[inherit] outline-none transition-colors hover:bg-foreground/10 active:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+									onMouseDown={(e) => e.preventDefault()}
+									onClick={(e) => {
+										e.stopPropagation();
+										handleClick(e);
+									}}
+								/>
+							}
+						>
+							<Icon />
+						</TooltipTrigger>
+						<TooltipContent>{openLabel}</TooltipContent>
+					</HoverTooltip>
+				</AttachmentMedia>
+			) : (
 				<AttachmentMedia className="bg-primary/15 text-primary">
 					<Icon />
 				</AttachmentMedia>

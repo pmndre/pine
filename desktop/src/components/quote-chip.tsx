@@ -16,17 +16,64 @@ export function opening(text: string, max = 40): string {
 	return line.length > max ? `${line.slice(0, max).trimEnd()}…` : line;
 }
 
-export function QuoteChip({ text, reply, replying, onOpen, onReply, onRemove, className }: { text: string; reply?: string; replying?: boolean; onOpen?: (event: MouseEvent<HTMLButtonElement>) => void; onReply?: () => void; onRemove?: () => void; className?: string }) {
+export function QuoteChip({ text, reply, replying, onCallout, calloutToken, onOpen, onReply, onRemove, className }: { text: string; reply?: string; replying?: boolean; onCallout?: (event: MouseEvent<HTMLButtonElement>) => void; calloutToken?: string; onOpen?: (event: MouseEvent<HTMLButtonElement>) => void; onReply?: () => void; onRemove?: () => void; className?: string }) {
 	const said = reply?.trim();
 	return (
 		<Attachment size="sm" data-slot="quote-chip" data-replying={replying || undefined} className={cn("max-w-[min(18rem,100%)] min-w-0", className)}>
 			<HoverTooltip>
-				<TooltipTrigger render={<AttachmentTrigger onClick={onOpen} data-action="open" aria-label={onOpen ? `Go to the quoted text: ${opening(text)}` : `Quoted text: ${opening(text)}`} />} />
+				<TooltipTrigger
+					render={
+						<AttachmentTrigger
+							onMouseDown={onCallout ? (e) => e.preventDefault() : undefined}
+							onClick={onCallout ?? onOpen}
+							data-action={onCallout ? "callout" : "open"}
+							aria-label={
+								onCallout
+									? `Mention ${calloutToken || opening(text)} in the message`
+									: onOpen
+										? `Go to the quoted text: ${opening(text)}`
+										: `Quoted text: ${opening(text)}`
+							}
+						/>
+					}
+				/>
 				<TooltipContent className="max-w-sm">
-					<QuoteText text={text} />
+					{onCallout && calloutToken ? (
+						<div className="flex min-w-0 flex-col gap-1">
+							<QuoteText text={text} />
+							<span>Insert {calloutToken} into the message</span>
+						</div>
+					) : (
+						<QuoteText text={text} />
+					)}
 				</TooltipContent>
 			</HoverTooltip>
-			<AttachmentMedia><QuoteIcon /></AttachmentMedia>
+			{onCallout && onOpen ? (
+				<AttachmentMedia className="z-20">
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<button
+									type="button"
+									data-action="open"
+									aria-label={`Go to the quoted text: ${opening(text)}`}
+									className="flex size-full cursor-pointer items-center justify-center rounded-[inherit] outline-none transition-colors hover:bg-foreground/10 active:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+									onMouseDown={(e) => e.preventDefault()}
+									onClick={(e) => {
+										e.stopPropagation();
+										onOpen(e);
+									}}
+								/>
+							}
+						>
+							<QuoteIcon />
+						</TooltipTrigger>
+						<TooltipContent>Go to quoted text</TooltipContent>
+					</HoverTooltip>
+				</AttachmentMedia>
+			) : (
+				<AttachmentMedia><QuoteIcon /></AttachmentMedia>
+			)}
 			<AttachmentContent>
 				<AttachmentTitle>{opening(text)}</AttachmentTitle>
 				{said && onReply ? (

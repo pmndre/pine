@@ -24,6 +24,10 @@ export interface ConversationChipProps {
 	metadata?: PreviewMetadata;
 	/** Called when the hover card opens so the caller can lazily fetch the conversation preview. */
 	onPreview?: () => void;
+	/** Composer callout action: clicking the chip face inserts a mention into the prompt (and moves `onOpen` to the icon). */
+	onCallout?: (event: MouseEvent<HTMLButtonElement>) => void;
+	/** Display token inserted by `onCallout` (for accessible labeling). */
+	calloutToken?: string;
 	/** Click action: opens the referenced conversation in a tab. */
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
 	/** Remove action (shown in composer, omitted in sent transcript messages). */
@@ -46,6 +50,8 @@ export function ConversationChip({
 	attention,
 	metadata,
 	onPreview,
+	onCallout,
+	calloutToken,
 	onOpen,
 	onRemove,
 	showPreview = true,
@@ -60,9 +66,15 @@ export function ConversationChip({
 	const trigger = (
 		<AttachmentTrigger
 			onMouseDown={(e) => e.preventDefault()}
-			onClick={onOpen}
-			data-action="open"
-			aria-label={onOpen ? `Open referenced conversation: ${label} (${meta})` : `Referenced conversation: ${label} (${meta})`}
+			onClick={onCallout ?? onOpen}
+			data-action={onCallout ? "callout" : "open"}
+			aria-label={
+				onCallout
+					? `Mention ${calloutToken || label} in the message`
+					: onOpen
+						? `Open referenced conversation: ${label} (${meta})`
+						: `Referenced conversation: ${label} (${meta})`
+			}
 		/>
 	);
 
@@ -93,9 +105,34 @@ export function ConversationChip({
 			) : (
 				trigger
 			)}
-			<AttachmentMedia className="bg-info/15 text-info">
-				<MessageSquareIcon />
-			</AttachmentMedia>
+			{onCallout && onOpen ? (
+				<AttachmentMedia className="z-20 bg-info/15 text-info">
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<button
+									type="button"
+									data-action="open"
+									aria-label={`Open referenced conversation: ${label} (${meta})`}
+									className="flex size-full cursor-pointer items-center justify-center rounded-[inherit] outline-none transition-colors hover:bg-foreground/10 active:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+									onMouseDown={(e) => e.preventDefault()}
+									onClick={(e) => {
+										e.stopPropagation();
+										onOpen(e);
+									}}
+								/>
+							}
+						>
+							<MessageSquareIcon />
+						</TooltipTrigger>
+						<TooltipContent>Open conversation</TooltipContent>
+					</HoverTooltip>
+				</AttachmentMedia>
+			) : (
+				<AttachmentMedia className="bg-info/15 text-info">
+					<MessageSquareIcon />
+				</AttachmentMedia>
+			)}
 			<AttachmentContent>
 				<AttachmentTitle>{label}</AttachmentTitle>
 				<AttachmentDescription>{meta}</AttachmentDescription>
