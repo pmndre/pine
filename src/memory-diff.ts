@@ -1,4 +1,30 @@
-import type { MemoryUpdate } from "./types.ts";
+/** Recorded `MEMORY.md` update attached to a top-level owner turn (Node-free, shared with UIs). */
+export interface MemoryUpdate {
+	/** Compact unified diff lines (`+`/`-`, separated by `@@ ... @@` when multi-hunk) for `DiffBlock`. */
+	diff: string;
+	/** Count of added lines. */
+	added: number;
+	/** Count of removed lines. */
+	removed: number;
+	/** Normalized `MEMORY.md` text before this turn modified it. */
+	before: string;
+	/** Normalized `MEMORY.md` text after this turn (or after an owner inline edit). */
+	after: string;
+	/** Original changed excerpt (empty on pure addition). */
+	snippetBefore: string;
+	/** Updated changed excerpt (empty on pure deletion). */
+	snippetAfter: string;
+	/** Up to two context lines immediately preceding a single hunk, used to anchor targeted edits/reverts. */
+	anchorBefore?: string;
+	/** True when changes span multiple hunks or created/replaced the entire file. */
+	wholeFile?: true;
+	/** Lifecycle state of this inline memory card. */
+	state: "applied" | "reverted" | "edited";
+	/** True once the owner has modified this update inline (preserved across undo/restore). */
+	edited?: boolean;
+	/** Timestamp (ms) of the last change. */
+	at: number;
+}
 
 const MAX_LCS_CELLS = 160_000;
 

@@ -9,7 +9,7 @@ import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import type { ComputerActivity, ComputerMode, ComputerPointer, ComputerState } from "../../src/computer-view.ts";
-import type { MemoryUpdate } from "../../src/types.ts";
+import type { MemoryUpdate } from "../../src/memory-diff.ts";
 
 export type { MemoryUpdate };
 

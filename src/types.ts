@@ -4,6 +4,9 @@ import type { DesignTouch, SentDesignChip } from "./design.ts";
 import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
+import type { MemoryUpdate } from "./memory-diff.ts";
+
+export type { MemoryUpdate };
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
 export interface ReplyTarget {
 	topic: string;
@@ -87,33 +90,6 @@ export interface AskedQuestion {
 	multiSelect?: true;
 	/** When it was asked (ms): a message of the owner's steered into the turn after this answers it, one before does not. */
 	when?: number;
-}
-
-export interface MemoryUpdate {
-	/** Compact unified diff lines (`+`/`-`, separated by `@@ ... @@` when multi-hunk) for `DiffBlock`. */
-	diff: string;
-	/** Count of added lines. */
-	added: number;
-	/** Count of removed lines. */
-	removed: number;
-	/** Normalized `MEMORY.md` text before this turn modified it. */
-	before: string;
-	/** Normalized `MEMORY.md` text after this turn (or after an owner inline edit). */
-	after: string;
-	/** Original changed excerpt (empty on pure addition). */
-	snippetBefore: string;
-	/** Updated changed excerpt (empty on pure deletion). */
-	snippetAfter: string;
-	/** Up to two context lines immediately preceding a single hunk, used to anchor targeted edits/reverts. */
-	anchorBefore?: string;
-	/** True when changes span multiple hunks or created/replaced the entire file. */
-	wholeFile?: true;
-	/** Lifecycle state of this inline memory card. */
-	state: "applied" | "reverted" | "edited";
-	/** True once the owner has modified this update inline (preserved across undo/restore). */
-	edited?: boolean;
-	/** Timestamp (ms) of the last change. */
-	at: number;
 }
 
 export interface TaskMeta {
