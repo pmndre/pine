@@ -1,4 +1,4 @@
-import { CrosshairIcon, DownloadIcon, LayoutTemplateIcon, MapPinIcon, PaletteIcon, XIcon } from "lucide-react";
+import { AtSignIcon, CrosshairIcon, DownloadIcon, LayoutTemplateIcon, MapPinIcon, PaletteIcon, XIcon } from "lucide-react";
 import { type MouseEvent, type MouseEventHandler, useEffect, useRef, useState } from "react";
 import {
 	type DesignFrameKind,
@@ -55,9 +55,9 @@ export interface DesignChipProps {
 	version?: number;
 	/** Shimmer while the agent is actively updating this frame. */
 	processing?: boolean;
-	/** Composer callout action: clicking the chip face inserts a mention into the prompt (and moves `onOpen` to the icon/thumbnail). */
+	/** Composer callout action: adds an `@` button in `AttachmentActions` that inserts a mention into the prompt. */
 	onCallout?: (event: MouseEvent<HTMLButtonElement>) => void;
-	/** Display token inserted by `onCallout` (for accessible labeling). */
+	/** Display token inserted by `onCallout` (for accessible labeling and tooltip). */
 	calloutToken?: string;
 	/** Click action: opens Design pane and focuses the workspace, frame, or zone. */
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -692,20 +692,6 @@ function variantIcon(variant: DesignChipVariant) {
 	}
 }
 
-function openLabelFor(variant: DesignChipVariant): string {
-	switch (variant) {
-		case "pin":
-			return "Go to pin";
-		case "selection":
-		case "zone":
-			return "Go to selection";
-		case "export":
-			return "Open export";
-		default:
-			return "Go to design";
-	}
-}
-
 /**
  * Unified Design chip composed from stock shadcn `Attachment` + `HoverCard`.
  * Used consistently across the Composer (selections, pins, `@` frame refs), sent owner messages,
@@ -787,19 +773,11 @@ export function DesignChip({
 	};
 
 	const hasAction = Boolean(onOpen || isExportImage || canDownloadExport);
-	const openLabel = openLabelFor(variant);
 	const trigger = (
 		<AttachmentTrigger
-			onMouseDown={(e) => e.preventDefault()}
-			onClick={onCallout ?? (hasAction ? handleClick : undefined)}
-			data-action={onCallout ? "callout" : "open"}
-			aria-label={
-				onCallout
-					? `Mention ${calloutToken || title} in the message`
-					: hasAction
-						? `Open design: ${title} (${description})`
-						: `Design: ${title} (${description})`
-			}
+			onClick={hasAction ? handleClick : undefined}
+			data-action="open"
+			aria-label={hasAction ? `Open design: ${title} (${description})` : `Design: ${title} (${description})`}
 		/>
 	);
 
@@ -846,61 +824,12 @@ export function DesignChip({
 			{showImageThumb && workspace && file ? (() => {
 				const thumbUrl = media.designAsset(agent, workspace, file, version, { session, scope });
 				const thumbSrcSet = mediaSrcSet(thumbUrl);
-				const img = <img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" draggable={false} loading="lazy" />;
-				if (onCallout && hasAction) {
-					return (
-						<AttachmentMedia variant="image" className="z-20">
-							<HoverTooltip>
-								<TooltipTrigger
-									render={
-										<button
-											type="button"
-											data-action="open"
-											aria-label={`${openLabel}: ${title}`}
-											className={cn(
-												"block size-full rounded-[inherit] outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-												isExportImage ? "cursor-zoom-in" : "cursor-pointer",
-											)}
-											onMouseDown={(e) => e.preventDefault()}
-											onClick={(e) => {
-												e.stopPropagation();
-												handleClick(e);
-											}}
-										/>
-									}
-								>
-									{img}
-								</TooltipTrigger>
-								<TooltipContent>{openLabel}</TooltipContent>
-							</HoverTooltip>
-						</AttachmentMedia>
-					);
-				}
-				return <AttachmentMedia variant="image">{img}</AttachmentMedia>;
-			})() : onCallout && hasAction ? (
-				<AttachmentMedia className="z-20 bg-primary/15 text-primary">
-					<HoverTooltip>
-						<TooltipTrigger
-							render={
-								<button
-									type="button"
-									data-action="open"
-									aria-label={`${openLabel}: ${title}`}
-									className="flex size-full cursor-pointer items-center justify-center rounded-[inherit] outline-none transition-colors hover:bg-foreground/10 active:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-									onMouseDown={(e) => e.preventDefault()}
-									onClick={(e) => {
-										e.stopPropagation();
-										handleClick(e);
-									}}
-								/>
-							}
-						>
-							<Icon />
-						</TooltipTrigger>
-						<TooltipContent>{openLabel}</TooltipContent>
-					</HoverTooltip>
-				</AttachmentMedia>
-			) : (
+				return (
+					<AttachmentMedia variant="image">
+						<img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" draggable={false} loading="lazy" />
+					</AttachmentMedia>
+				);
+			})() : (
 				<AttachmentMedia className="bg-primary/15 text-primary">
 					<Icon />
 				</AttachmentMedia>
@@ -909,14 +838,33 @@ export function DesignChip({
 				<AttachmentTitle>{title}</AttachmentTitle>
 				<AttachmentDescription>{description}</AttachmentDescription>
 			</AttachmentContent>
-			{onRemove ? (
+			{onCallout || onRemove ? (
 				<AttachmentActions>
-					<HoverTooltip>
-						<TooltipTrigger render={<AttachmentAction onClick={onRemove} data-action="remove" aria-label={`Remove ${title}`} />}>
-							<XIcon />
-						</TooltipTrigger>
-						<TooltipContent>Remove</TooltipContent>
-					</HoverTooltip>
+					{onCallout ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<AttachmentAction
+										onMouseDown={(e) => e.preventDefault()}
+										onClick={onCallout}
+										data-action="callout"
+										aria-label={`Mention ${calloutToken || title} in the message`}
+									/>
+								}
+							>
+								<AtSignIcon />
+							</TooltipTrigger>
+							<TooltipContent>Insert {calloutToken || title} into the message</TooltipContent>
+						</HoverTooltip>
+					) : null}
+					{onRemove ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<AttachmentAction onClick={onRemove} data-action="remove" aria-label={`Remove ${title}`} />}>
+								<XIcon />
+							</TooltipTrigger>
+							<TooltipContent>Remove</TooltipContent>
+						</HoverTooltip>
+					) : null}
 				</AttachmentActions>
 			) : null}
 			{exportImageUrl && !gallery ? (

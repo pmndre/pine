@@ -1,4 +1,4 @@
-import { MessageSquareIcon, XIcon } from "lucide-react";
+import { AtSignIcon, MessageSquareIcon, XIcon } from "lucide-react";
 import type { MouseEvent } from "react";
 import { ConversationPreview, PREVIEW_POPOVER_CLASS } from "@/components/conversation-preview";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
@@ -24,9 +24,9 @@ export interface ConversationChipProps {
 	metadata?: PreviewMetadata;
 	/** Called when the hover card opens so the caller can lazily fetch the conversation preview. */
 	onPreview?: () => void;
-	/** Composer callout action: clicking the chip face inserts a mention into the prompt (and moves `onOpen` to the icon). */
+	/** Composer callout action: adds an `@` button in `AttachmentActions` that inserts a mention into the prompt. */
 	onCallout?: (event: MouseEvent<HTMLButtonElement>) => void;
-	/** Display token inserted by `onCallout` (for accessible labeling). */
+	/** Display token inserted by `onCallout` (for accessible labeling and tooltip). */
 	calloutToken?: string;
 	/** Click action: opens the referenced conversation in a tab. */
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -65,16 +65,9 @@ export function ConversationChip({
 
 	const trigger = (
 		<AttachmentTrigger
-			onMouseDown={(e) => e.preventDefault()}
-			onClick={onCallout ?? onOpen}
-			data-action={onCallout ? "callout" : "open"}
-			aria-label={
-				onCallout
-					? `Mention ${calloutToken || label} in the message`
-					: onOpen
-						? `Open referenced conversation: ${label} (${meta})`
-						: `Referenced conversation: ${label} (${meta})`
-			}
+			onClick={onOpen}
+			data-action="open"
+			aria-label={onOpen ? `Open referenced conversation: ${label} (${meta})` : `Referenced conversation: ${label} (${meta})`}
 		/>
 	);
 
@@ -105,44 +98,38 @@ export function ConversationChip({
 			) : (
 				trigger
 			)}
-			{onCallout && onOpen ? (
-				<AttachmentMedia className="z-20 bg-info/15 text-info">
-					<HoverTooltip>
-						<TooltipTrigger
-							render={
-								<button
-									type="button"
-									data-action="open"
-									aria-label={`Open referenced conversation: ${label} (${meta})`}
-									className="flex size-full cursor-pointer items-center justify-center rounded-[inherit] outline-none transition-colors hover:bg-foreground/10 active:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-									onMouseDown={(e) => e.preventDefault()}
-									onClick={(e) => {
-										e.stopPropagation();
-										onOpen(e);
-									}}
-								/>
-							}
-						>
-							<MessageSquareIcon />
-						</TooltipTrigger>
-						<TooltipContent>Open conversation</TooltipContent>
-					</HoverTooltip>
-				</AttachmentMedia>
-			) : (
-				<AttachmentMedia className="bg-info/15 text-info">
-					<MessageSquareIcon />
-				</AttachmentMedia>
-			)}
+			<AttachmentMedia className="bg-info/15 text-info">
+				<MessageSquareIcon />
+			</AttachmentMedia>
 			<AttachmentContent>
 				<AttachmentTitle>{label}</AttachmentTitle>
 				<AttachmentDescription>{meta}</AttachmentDescription>
 			</AttachmentContent>
-			{onRemove ? (
+			{onCallout || onRemove ? (
 				<AttachmentActions>
-					<HoverTooltip>
-						<TooltipTrigger render={<AttachmentAction onClick={onRemove} data-action="remove" aria-label={`Remove reference ${label}`} />}><XIcon /></TooltipTrigger>
-						<TooltipContent>Remove reference</TooltipContent>
-					</HoverTooltip>
+					{onCallout ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<AttachmentAction
+										onMouseDown={(e) => e.preventDefault()}
+										onClick={onCallout}
+										data-action="callout"
+										aria-label={`Mention ${calloutToken || label} in the message`}
+									/>
+								}
+							>
+								<AtSignIcon />
+							</TooltipTrigger>
+							<TooltipContent>Insert {calloutToken || label} into the message</TooltipContent>
+						</HoverTooltip>
+					) : null}
+					{onRemove ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<AttachmentAction onClick={onRemove} data-action="remove" aria-label={`Remove reference ${label}`} />}><XIcon /></TooltipTrigger>
+							<TooltipContent>Remove reference</TooltipContent>
+						</HoverTooltip>
+					) : null}
 				</AttachmentActions>
 			) : null}
 		</Attachment>

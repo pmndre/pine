@@ -1,4 +1,4 @@
-import { CheckIcon, QuoteIcon, ReplyIcon, XIcon } from "lucide-react";
+import { AtSignIcon, CheckIcon, QuoteIcon, ReplyIcon, XIcon } from "lucide-react";
 import type { KeyboardEvent, MouseEvent, Ref } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -24,56 +24,17 @@ export function QuoteChip({ text, reply, replying, onCallout, calloutToken, onOp
 				<TooltipTrigger
 					render={
 						<AttachmentTrigger
-							onMouseDown={onCallout ? (e) => e.preventDefault() : undefined}
-							onClick={onCallout ?? onOpen}
-							data-action={onCallout ? "callout" : "open"}
-							aria-label={
-								onCallout
-									? `Mention ${calloutToken || opening(text)} in the message`
-									: onOpen
-										? `Go to the quoted text: ${opening(text)}`
-										: `Quoted text: ${opening(text)}`
-							}
+							onClick={onOpen}
+							data-action={onOpen ? "open" : undefined}
+							aria-label={onOpen ? `Go to the quoted text: ${opening(text)}` : `Quoted text: ${opening(text)}`}
 						/>
 					}
 				/>
 				<TooltipContent className="max-w-sm">
-					{onCallout && calloutToken ? (
-						<div className="flex min-w-0 flex-col gap-1">
-							<QuoteText text={text} />
-							<span>Insert {calloutToken} into the message</span>
-						</div>
-					) : (
-						<QuoteText text={text} />
-					)}
+					<QuoteText text={text} />
 				</TooltipContent>
 			</HoverTooltip>
-			{onCallout && onOpen ? (
-				<AttachmentMedia className="z-20">
-					<HoverTooltip>
-						<TooltipTrigger
-							render={
-								<button
-									type="button"
-									data-action="open"
-									aria-label={`Go to the quoted text: ${opening(text)}`}
-									className="flex size-full cursor-pointer items-center justify-center rounded-[inherit] outline-none transition-colors hover:bg-foreground/10 active:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-									onMouseDown={(e) => e.preventDefault()}
-									onClick={(e) => {
-										e.stopPropagation();
-										onOpen(e);
-									}}
-								/>
-							}
-						>
-							<QuoteIcon />
-						</TooltipTrigger>
-						<TooltipContent>Go to quoted text</TooltipContent>
-					</HoverTooltip>
-				</AttachmentMedia>
-			) : (
-				<AttachmentMedia><QuoteIcon /></AttachmentMedia>
-			)}
+			<AttachmentMedia><QuoteIcon /></AttachmentMedia>
 			<AttachmentContent>
 				<AttachmentTitle>{opening(text)}</AttachmentTitle>
 				{said && onReply ? (
@@ -88,8 +49,25 @@ export function QuoteChip({ text, reply, replying, onCallout, calloutToken, onOp
 					</span>
 				) : null}
 			</AttachmentContent>
-			{onReply || onRemove ? (
+			{onCallout || onReply || onRemove ? (
 				<AttachmentActions>
+					{onCallout ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<AttachmentAction
+										onMouseDown={(e) => e.preventDefault()}
+										onClick={onCallout}
+										data-action="callout"
+										aria-label={`Mention ${calloutToken || opening(text)} in the message`}
+									/>
+								}
+							>
+								<AtSignIcon />
+							</TooltipTrigger>
+							<TooltipContent>Insert {calloutToken || opening(text)} into the message</TooltipContent>
+						</HoverTooltip>
+					) : null}
 					{onReply ? (
 						<HoverTooltip>
 							<TooltipTrigger render={<AttachmentAction onClick={onReply} aria-label={said ? "Edit your reply to this quote" : "Reply to this quote"} />}><ReplyIcon /></TooltipTrigger>

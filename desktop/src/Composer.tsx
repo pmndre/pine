@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ArrowUpRightIcon, AtSignIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, ListEndIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -1549,47 +1549,40 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 											<TooltipTrigger
 												render={
 													<AttachmentTrigger
-														onMouseDown={(e) => e.preventDefault()}
-														onClick={() => calloutToken(token)}
-														data-action="callout"
-														aria-label={`Mention ${token} in the message`}
+														onClick={() => store.focusQuestion(tab, chip.task, chip.index)}
+														data-action="open"
+														aria-label={`Edit answer for ${label}`}
 													/>
 												}
 											/>
 											<TooltipContent>
-												<div className="flex min-w-0 flex-col gap-1">
-													<span>{chip.several ? `${questionLabel(chip.num)} · ` : ""}{chip.question}</span>
-													<span>Insert {token} into the message</span>
-												</div>
+												{chip.several ? `${questionLabel(chip.num)} · ` : ""}
+												{chip.question}
 											</TooltipContent>
 										</HoverTooltip>
-										<AttachmentMedia className="z-20">
-											<HoverTooltip>
-												<TooltipTrigger
-													render={
-														<button
-															type="button"
-															data-action="open"
-															aria-label={`Edit answer for ${label}`}
-															className="flex size-full cursor-pointer items-center justify-center rounded-[inherit] outline-none transition-colors hover:bg-foreground/10 active:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-															onMouseDown={(e) => e.preventDefault()}
-															onClick={(e) => {
-																e.stopPropagation();
-																store.focusQuestion(tab, chip.task, chip.index);
-															}}
-														/>
-													}
-												>
-													<MessageCircleQuestionIcon />
-												</TooltipTrigger>
-												<TooltipContent>Edit answer for {label}</TooltipContent>
-											</HoverTooltip>
+										<AttachmentMedia>
+											<MessageCircleQuestionIcon />
 										</AttachmentMedia>
 										<AttachmentContent>
 											<AttachmentTitle>{chip.title}</AttachmentTitle>
 											<AttachmentDescription>{chip.answer}</AttachmentDescription>
 										</AttachmentContent>
 										<AttachmentActions>
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<AttachmentAction
+															onMouseDown={(e) => e.preventDefault()}
+															onClick={() => calloutToken(token)}
+															data-action="callout"
+															aria-label={`Mention ${token} in the message`}
+														/>
+													}
+												>
+													<AtSignIcon />
+												</TooltipTrigger>
+												<TooltipContent>Insert {token} into the message</TooltipContent>
+											</HoverTooltip>
 											<HoverTooltip>
 												<TooltipTrigger
 													render={
@@ -1696,31 +1689,24 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									const slideIndex = f.preview ? imageIdx++ : -1;
 									return (
 										<Chip size="sm" key={`${f.name}:${i}`}>
-											<HoverTooltip>
-												<TooltipTrigger render={<AttachmentTrigger onMouseDown={(e) => e.preventDefault()} onClick={() => callout(f.name)} data-action="callout" aria-label={`Mention ${token} in the message`} />} />
-												<TooltipContent>Insert {token} into the message</TooltipContent>
-											</HoverTooltip>
 											{f.preview ? (
-												<AttachmentMedia variant="image" className="z-20">
-													<HoverTooltip>
-														<TooltipTrigger
-															render={
-																<button
-																	type="button"
-																	data-action="preview"
-																	aria-label={`Preview ${f.name}`}
-																	className="block size-full cursor-zoom-in rounded-[inherit] outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-																	onClick={(e) => {
-																		e.stopPropagation();
-																		setLightbox({ tabKey: tab.key, index: slideIndex });
-																	}}
-																/>
-															}
-														>
-															<img src={f.preview} alt="" draggable={false} className="size-full object-cover" />
-														</TooltipTrigger>
-														<TooltipContent>Preview {f.name}</TooltipContent>
-													</HoverTooltip>
+												<HoverTooltip>
+													<TooltipTrigger
+														render={
+															<AttachmentTrigger
+																onClick={() => setLightbox({ tabKey: tab.key, index: slideIndex })}
+																data-action="preview"
+																className="cursor-zoom-in"
+																aria-label={`Preview ${f.name}`}
+															/>
+														}
+													/>
+													<TooltipContent>Preview {f.name}</TooltipContent>
+												</HoverTooltip>
+											) : null}
+											{f.preview ? (
+												<AttachmentMedia variant="image">
+													<img src={f.preview} alt="" draggable={false} className="size-full object-cover" />
 												</AttachmentMedia>
 											) : (
 												<AttachmentMedia variant="icon"><Kind /></AttachmentMedia>
@@ -1730,6 +1716,21 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 												<AttachmentDescription>{size(f.size)}</AttachmentDescription>
 											</AttachmentContent>
 											<AttachmentActions>
+												<HoverTooltip>
+													<TooltipTrigger
+														render={
+															<AttachmentAction
+																onMouseDown={(e) => e.preventDefault()}
+																onClick={() => callout(f.name)}
+																data-action="callout"
+																aria-label={`Mention ${token} in the message`}
+															/>
+														}
+													>
+														<AtSignIcon />
+													</TooltipTrigger>
+													<TooltipContent>Insert {token} into the message</TooltipContent>
+												</HoverTooltip>
 												<HoverTooltip>
 													<TooltipTrigger render={<AttachmentAction onClick={() => {
 														const [removed] = tab.attachments.splice(i, 1);

@@ -14,7 +14,7 @@ const samplePreview = {
 	messages: [{ id: "a1", role: "assistant" as const, text: "Done: checkout session created server-side, webhook verifies signature, tests pass." }],
 };
 
-/** In the composer: clicking the chip inserts its callout, clicking the icon opens it, and X removes it. */
+/** In the composer: clicking the chip opens it, `@` inserts its callout into the prompt, and X removes it. */
 export const InComposer: Story = {
 	args: {
 		reference: ref,
