@@ -892,6 +892,79 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 			["Render shot A", "Render shot B"],
 		);
 
+		// 2c. Verify live `share.board` push notifications and owner-peer HTTP board UI actions (`post`, `act`, `remove`).
+		const pushedBoardEvents: Array<{ what?: string; boardName?: string; boards?: Array<{ name: string; counts: { open: number; done: number } }> }> = [];
+		const unsubBoard = mm.pine.bus.subscribe("pine/remote-share-event", (ev) => {
+			const p = ev.payload as { id?: string; kind?: string; board?: { what?: string; boardName?: string; boards?: Array<{ name: string; counts: { open: number; done: number } }> } } | undefined;
+			if (p?.id === joined.id && p.kind === "board" && p.board) pushedBoardEvents.push(p.board);
+		});
+		try {
+			const jsonHeaders = { ...mmAuth, "Content-Type": "application/json" };
+			// Owner UI posts a task to "renders" over PeerChannel -> host persists with by="owner" and pushes live `share.board`.
+			const postUiRes = await fetch(`${mmBase}/shares/remote/boards/post`, {
+				method: "POST",
+				headers: jsonHeaders,
+				body: JSON.stringify({ shareId: joined.id, board: "renders", kind: "task", text: "UI posted task" }),
+			});
+			assert.equal(postUiRes.status, 200);
+			const postUiBody = (await postUiRes.json()) as { item: { id: number; by: string; state: string } };
+			assert.equal(postUiBody.item.by, "owner");
+			assert.equal(postUiBody.item.state, "open");
+
+			// Wait briefly for WebRTC `share.board` notification to arrive on `mm.pine.bus`.
+			const pushDeadline = Date.now() + 2000;
+			while (!pushedBoardEvents.some((e) => e.what === "posted" && e.boardName === "renders") && Date.now() < pushDeadline) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			const postedPush = pushedBoardEvents.find((e) => e.what === "posted" && e.boardName === "renders");
+			assert.ok(postedPush, "peer must receive live share.board push when host room board changes");
+			assert.equal(postedPush.boards?.find((b) => b.name === "renders")?.counts.open, 3);
+
+			// Owner UI settles -> reopens -> removes that task via `POST /shares/remote/boards/act`.
+			const doneUiRes = await fetch(`${mmBase}/shares/remote/boards/act`, {
+				method: "POST",
+				headers: jsonHeaders,
+				body: JSON.stringify({ shareId: joined.id, id: postUiBody.item.id, action: "done", text: "approved in UI" }),
+			});
+			assert.equal(doneUiRes.status, 200);
+			assert.equal(mbp2.pine.agents.boards.item(postUiBody.item.id)?.state, "done");
+
+			const reopenUiRes = await fetch(`${mmBase}/shares/remote/boards/act`, {
+				method: "POST",
+				headers: jsonHeaders,
+				body: JSON.stringify({ shareId: joined.id, id: postUiBody.item.id, action: "reopen" }),
+			});
+			assert.equal(reopenUiRes.status, 200);
+			assert.equal(mbp2.pine.agents.boards.item(postUiBody.item.id)?.state, "open");
+
+			const removeItemUiRes = await fetch(`${mmBase}/shares/remote/boards/act`, {
+				method: "POST",
+				headers: jsonHeaders,
+				body: JSON.stringify({ shareId: joined.id, id: postUiBody.item.id, action: "remove" }),
+			});
+			assert.equal(removeItemUiRes.status, 200);
+			assert.equal(mbp2.pine.agents.boards.item(postUiBody.item.id), undefined);
+
+			// Owner UI creates and then clears a temporary named room board via `POST /shares/remote/boards/remove`.
+			const tempPostRes = await fetch(`${mmBase}/shares/remote/boards/post`, {
+				method: "POST",
+				headers: jsonHeaders,
+				body: JSON.stringify({ shareId: joined.id, board: "scratch", create: true, kind: "task", text: "temp UI task" }),
+			});
+			assert.equal(tempPostRes.status, 200);
+			const tempRemoveRes = await fetch(`${mmBase}/shares/remote/boards/remove`, {
+				method: "POST",
+				headers: jsonHeaders,
+				body: JSON.stringify({ shareId: joined.id, board: "scratch" }),
+			});
+			assert.equal(tempRemoveRes.status, 200);
+			const tempRemoveBody = (await tempRemoveRes.json()) as { removed: boolean; boardName?: string };
+			assert.equal(tempRemoveBody.removed, true);
+			assert.equal(tempRemoveBody.boardName, "scratch");
+		} finally {
+			unsubBoard();
+		}
+
 		// 3. Peer claims & settles ONLY on "qa", removes 1 item from "renders", and removes the "qa" board cleanly.
 		const cleanupRes = await mbp2.pine.shares.askGuestBroughtAgent({
 			agent: "pine-social",

@@ -181,9 +181,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const [nameDraft, setNameDraft] = useState(s.guestDisplayName);
 	const [confirmLeave, setConfirmLeave] = useState(false);
 	const [a2aCards, setA2ACards] = useState<A2AAgentCard[]>([]);
-	const [remoteBoards, setRemoteBoards] = useState<BoardMentionBoard[]>([]);
 	const [remoteBoardItems, setRemoteBoardItems] = useState<Record<string, BoardMentionItem[]>>({});
-	const remoteBoardRefreshRef = useRef(0);
 	const remoteBoardFetchKeyRef = useRef("");
 	const endRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -254,13 +252,15 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		setNameDraft(s.guestDisplayName);
 	}, [s.guestDisplayName]);
 
-	// Allow CodePanel > Participants hovercards to insert @handle mentions into this composer.
+	// Allow CodePanel > Participants hovercards and CodePanel > Board to insert @handle / @board#id mentions into this composer.
 	useEffect(() => {
 		if (!share) return;
 		const onRoomMention = (event: Event) => {
-			const detail = (event as CustomEvent<{ shareId?: string; handle?: string }>).detail;
-			if (!detail || detail.shareId !== share.id || !detail.handle) return;
-			const prefix = `@${detail.handle} `;
+			const detail = (event as CustomEvent<{ shareId?: string; handle?: string; token?: string }>).detail;
+			if (!detail || detail.shareId !== share.id) return;
+			const rawToken = detail.token?.trim() || (detail.handle ? `@${detail.handle}` : "");
+			if (!rawToken) return;
+			const prefix = `${rawToken} `;
 			setDraft((prev) => (prev.startsWith(prefix) ? prev : prev.trim() ? `${prev.trimEnd()} ${prefix}` : prefix));
 			requestAnimationFrame(() => inputRef.current?.focus());
 		};
@@ -290,33 +290,25 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		};
 	}, [share?.id, share?.online, share?.revoked]);
 
-	// Quietly load synchronized 0..N room boards for owner-peer shared rooms (`@board` / `@board:<name>#<id>` autocomplete).
+	// Synchronized 0..N room boards for owner-peer shared rooms (`@board` / `@board:<name>#<id>` autocomplete), kept live via `share.board` pushes.
 	const ownerRoomBoardsAvailable = Boolean(share && share.online && !share.revoked && share.role === "chat" && share.ownerRoom);
+	const remoteBoardTick = share ? s.liveShareBoardTickOf(share.id) : 0;
+	const remoteBoards: BoardMentionBoard[] =
+		share && ownerRoomBoardsAvailable
+			? s.liveShareBoardsOf(share.id).map((b) => ({ id: b.id, name: b.name, scope: "local" as const, counts: b.counts }))
+			: [];
 	useEffect(() => {
 		if (!share || !ownerRoomBoardsAvailable) {
-			setRemoteBoards([]);
 			setRemoteBoardItems({});
 			remoteBoardFetchKeyRef.current = "";
 			return;
 		}
-		let cancelled = false;
-		void api
-			.remoteShareBoards(share.id)
-			.then((res) => {
-				if (cancelled) return;
-				setRemoteBoards(
-					Array.isArray(res?.boards)
-						? res.boards.map((b) => ({ id: b.id, name: b.name, scope: "local" as const, counts: b.counts }))
-						: [],
-				);
-			})
-			.catch(() => {
-				if (!cancelled) setRemoteBoards([]);
-			});
-		return () => {
-			cancelled = true;
-		};
+		void store.refreshLiveShareBoards(share.id);
 	}, [share?.id, ownerRoomBoardsAvailable]);
+	useEffect(() => {
+		setRemoteBoardItems({});
+		remoteBoardFetchKeyRef.current = "";
+	}, [share?.id, remoteBoardTick]);
 
 	const turns: GuestShareTurn[] = snapshot?.turns ?? [];
 	const turnCount = turns.length;
@@ -477,29 +469,26 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const parsedBoardMention = rawMentionAfterAt !== null ? parseBoardMentionQuery(rawMentionAfterAt) : null;
 	const mentionQuery = parsedBoardMention ? (parsedBoardMention.mode === "all" ? parsedBoardMention.query : parsedBoardMention.boardQuery) : null;
 
-	// Refresh room boards and lazily load matching board items when the user opens `@` / `#` autocomplete in an owner-peer room.
+	// Lazily load matching board items when the user opens `@` / `#` autocomplete in an owner-peer room.
 	useEffect(() => {
 		if (!share || !ownerRoomBoardsAvailable || !parsedBoardMention) return;
+		const wantItems = parsedBoardMention.mode === "items" || parsedBoardMention.query.length > 0;
+		if (!wantItems || !remoteBoards.length) return;
+		const matched = matchBoardsForMention(remoteBoards, parsedBoardMention).slice(0, 6);
+		const targetBoards = matched.length ? matched : parsedBoardMention.mode === "all" ? remoteBoards.slice(0, 4) : [];
+		if (!targetBoards.length) return;
+		const key = `${share.id}:${remoteBoardTick}:${targetBoards.map((b) => b.name).join(",")}`;
+		if (remoteBoardFetchKeyRef.current === key) return;
+		remoteBoardFetchKeyRef.current = key;
 		let cancelled = false;
-		const now = Date.now();
-		const needsBoardList = now - remoteBoardRefreshRef.current > 2000;
-		const fetchItemsFor = async (boards: BoardMentionBoard[]) => {
-			const wantItems = parsedBoardMention.mode === "items" || parsedBoardMention.query.length > 0;
-			if (!wantItems || !boards.length) return;
-			const matched = matchBoardsForMention(boards, parsedBoardMention).slice(0, 6);
-			const targetBoards = matched.length ? matched : parsedBoardMention.mode === "all" ? boards.slice(0, 4) : [];
-			if (!targetBoards.length) return;
-			const key = `${share.id}:${targetBoards.map((b) => b.name).join(",")}`;
-			if (remoteBoardFetchKeyRef.current === key && !needsBoardList) return;
-			remoteBoardFetchKeyRef.current = key;
-			const reads = await Promise.all(
-				targetBoards.map((b) =>
-					api
-						.remoteShareBoardRead(share.id, { board: b.name })
-						.then((res) => ({ board: b, res }))
-						.catch(() => undefined),
-				),
-			);
+		void Promise.all(
+			targetBoards.map((b) =>
+				api
+					.remoteShareBoardRead(share.id, { board: b.name })
+					.then((res) => ({ board: b, res }))
+					.catch(() => undefined),
+			),
+		).then((reads) => {
 			if (cancelled) return;
 			setRemoteBoardItems((prev) => {
 				const next = { ...prev };
@@ -512,30 +501,17 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 						boardName: bName,
 						kind: it.kind,
 						text: it.text,
-						state: it.state,
+						state: it.state || undefined,
 						holder: it.holder,
 					}));
 				}
 				return next;
 			});
-		};
-		void (async () => {
-			let boards = remoteBoards;
-			if (needsBoardList) {
-				remoteBoardRefreshRef.current = now;
-				const res = await api.remoteShareBoards(share.id).catch(() => undefined);
-				if (cancelled) return;
-				if (res && Array.isArray(res.boards)) {
-					boards = res.boards.map((b) => ({ id: b.id, name: b.name, scope: "local" as const, counts: b.counts }));
-					setRemoteBoards(boards);
-				}
-			}
-			await fetchItemsFor(boards);
-		})();
+		});
 		return () => {
 			cancelled = true;
 		};
-	}, [share?.id, ownerRoomBoardsAvailable, rawMentionAfterAt]);
+	}, [share?.id, ownerRoomBoardsAvailable, rawMentionAfterAt, remoteBoardTick, remoteBoards.length]);
 
 	const matchedRemoteBoards =
 		ownerRoomBoardsAvailable && parsedBoardMention ? matchBoardsForMention(remoteBoards, parsedBoardMention) : [];

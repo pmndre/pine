@@ -9201,6 +9201,14 @@ export class AgentManager {
 			},
 			{ persist: false, source: "pine" },
 		);
+		if (board.scope === "local") {
+			this.shares?.notifyBoardChanged(board.agent, board.session, {
+				what,
+				boardId: board.id,
+				boardName: board.name,
+				...(item ? { itemId: item.id } : {}),
+			});
+		}
 		if (board.scope === "local" || !board.name || !item || what === "removed" || what === "taken" || what === "progress") return;
 		// A task that can be taken (new, or open again), a note, or what became of a task.
 		const kind = what === "settled" ? item.state : item.kind === "note" ? "note" : this.boards.ready(item) ? "task" : undefined;

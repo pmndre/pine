@@ -1201,10 +1201,14 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 		);
 
-		// 8. Removing items on forbidden boards (agent/global/other-session) is rejected.
+		// 8. Removing or acting on items on forbidden boards (agent/global/other-session) is rejected.
 		for (const forbiddenId of [agentTask.id, globalTask.id, otherSessionTask.id]) {
 			await assert.rejects(
 				() => worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", id: forbiddenId }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardAct(joined.id, { id: forbiddenId, action: "done" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
 		}
@@ -1236,13 +1240,49 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 				() => worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", board: "qa" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
-			// Control API board endpoints must also return 403 once room is downgraded.
+			// Control API board endpoints (GET + POST) must also return 403 once room is downgraded.
 			const wBase = `http://127.0.0.1:${worker.pine.http!.port}`;
 			const wAuth = { Authorization: "Bearer worker-multi-sec-token" };
+			const wJson = { ...wAuth, "Content-Type": "application/json" };
 			const deniedList = await fetch(`${wBase}/shares/remote/${encodeURIComponent(joined.id)}/boards`, { headers: wAuth });
 			assert.equal(deniedList.status, 403);
 			const deniedRead = await fetch(`${wBase}/shares/remote/${encodeURIComponent(joined.id)}/boards/read?board=qa`, { headers: wAuth });
 			assert.equal(deniedRead.status, 403);
+			const deniedPost = await fetch(`${wBase}/shares/remote/boards/post`, {
+				method: "POST",
+				headers: wJson,
+				body: JSON.stringify({ shareId: joined.id, board: "qa", kind: "task", text: "blocked post" }),
+			});
+			assert.equal(deniedPost.status, 403);
+			const deniedAct = await fetch(`${wBase}/shares/remote/boards/act`, {
+				method: "POST",
+				headers: wJson,
+				body: JSON.stringify({ shareId: joined.id, id: qPost.item.id, action: "done" }),
+			});
+			assert.equal(deniedAct.status, 403);
+			const deniedRemove = await fetch(`${wBase}/shares/remote/boards/remove`, {
+				method: "POST",
+				headers: wJson,
+				body: JSON.stringify({ shareId: joined.id, board: "qa" }),
+			});
+			assert.equal(deniedRemove.status, 403);
+
+			// Live `share.board` push must NEVER fire to downgraded peers or external guests.
+			const leakedBoardPushes: unknown[] = [];
+			const unsubLeak = worker.pine.bus.subscribe("pine/remote-share-event", (ev) => {
+				const p = ev.payload as { id?: string; kind?: string } | undefined;
+				if (p?.id === joined.id && p.kind === "board") leakedBoardPushes.push(p);
+			});
+			try {
+				const qaBoard = host.pine.agents.boards
+					.list()
+					.find((b) => b.scope === "local" && b.agent === "social" && b.session === "multi-sec-room" && b.name === "qa")!;
+				host.pine.agents.boards.post(qaBoard, { kind: "task", text: "HOST_SECRET_AFTER_DOWNGRADE", by: "owner", trust: "owner" });
+				await new Promise((r) => setTimeout(r, 150));
+				assert.equal(leakedBoardPushes.length, 0, "downgraded room must never receive live share.board pushes");
+			} finally {
+				unsubLeak();
+			}
 		} finally {
 			outsider.channel.close();
 		}

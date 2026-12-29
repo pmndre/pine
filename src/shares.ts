@@ -525,6 +525,10 @@ export interface ShareDataProvider {
 	sessionLevel?(agent: string, session: string): Level | undefined;
 	/** Host's authoritative SQLite Boards store for owner-peer distributed room boards (`room.board.*`). */
 	boards?: Boards;
+	/** Optional host-side board action hook (also cancels any host sub-agent working on the item). */
+	boardAct?(itemId: number, action: "reopen" | "answer" | "done" | "remove", text?: string): void;
+	/** Optional host-side board removal hook (also cancels any host sub-agents working on the board). */
+	boardRemove?(boardId: number): boolean;
 }
 
 export const DEFAULT_ROOM_BOARD_RATE = 120;
@@ -581,6 +585,14 @@ export interface RoomBoardRemoveResponse {
 	boardName?: string;
 	item?: BoardItem;
 	counts?: Counts;
+}
+
+export interface RoomBoardUpdateEvent {
+	what: "posted" | "taken" | "released" | "settled" | "removed" | "progress";
+	boardId: number;
+	boardName: string;
+	itemId?: number;
+	boards: RoomBoardBrief[];
 }
 
 function sanitizeRoomBoardItem(item: BoardItem, redact?: (text: string) => string): BoardItem {
@@ -1455,6 +1467,43 @@ export class ShareManager {
 					} catch {}
 				}
 			}
+		}
+	}
+
+	/** Notify connected owner-peer grants in `(agent, session)` that a local room board changed. */
+	notifyBoardChanged(
+		agent: string,
+		session: string,
+		ev: { what: RoomBoardUpdateEvent["what"]; boardId: number; boardName: string; itemId?: number },
+	): void {
+		const boards = this.provider?.boards;
+		if (!boards || !this.isOwnerPeerRoom(agent, session)) return;
+		const targets: PeerChannel[] = [];
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session || g.role !== "chat" || !this.isOwnerPeerGrant(g.id)) continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) {
+				if (!conn.channel.isClosed) targets.push(conn.channel);
+			}
+		}
+		if (!targets.length) return;
+		const list: RoomBoardBrief[] = boards
+			.list()
+			.filter((b) => b.scope === "local" && b.agent === agent && b.session === session)
+			.sort((a, b) => (a.name === "" ? -1 : b.name === "" ? 1 : a.name.localeCompare(b.name)))
+			.map((b) => ({ id: b.id, name: b.name, counts: boards.counts(b.id) }));
+		const payload: RoomBoardUpdateEvent = {
+			what: ev.what,
+			boardId: ev.boardId,
+			boardName: ev.boardName,
+			...(ev.itemId !== undefined ? { itemId: ev.itemId } : {}),
+			boards: list,
+		};
+		for (const ch of targets) {
+			try {
+				ch.notify("share.board", payload);
+			} catch {}
 		}
 	}
 
@@ -3653,7 +3702,7 @@ export class ShareManager {
 				}
 
 				if (method === "room.board.post") {
-					const { actor } = resolveActor(true);
+					const actor = typeof p.agentId === "string" && p.agentId.trim() ? resolveActor(true).actor : "owner";
 					const kind = p.kind === "task" || p.kind === "note" ? p.kind : undefined;
 					if (!kind) throw new PeerError("bad_request", 'kind must be "task" or "note"');
 					const text = typeof p.text === "string" ? p.text : "";
@@ -3813,7 +3862,7 @@ export class ShareManager {
 				}
 
 				if (method === "room.board.remove") {
-					resolveActor(true);
+					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(true);
 					const hasBoardParam = p.board !== undefined && p.board !== null && String(p.board).trim() !== "";
 					const wantedName = parseRoomBoardName(p.board);
 					if (p.id !== undefined) {
@@ -3821,7 +3870,13 @@ export class ShareManager {
 						if (hasBoardParam && roomBoard.name !== wantedName) {
 							throw new PeerError("forbidden", `item #${item.id} is not on board "${wantedName}"`);
 						}
-						const removed = boards.removeItem(item.id);
+						let removed: boolean;
+						if (this.provider?.boardAct) {
+							this.provider.boardAct(item.id, "remove");
+							removed = true;
+						} else {
+							removed = boards.removeItem(item.id);
+						}
 						return {
 							removed,
 							boardId: roomBoard.id,
@@ -3834,13 +3889,40 @@ export class ShareManager {
 						return { removed: false } satisfies RoomBoardRemoveResponse;
 					}
 					const counts = boards.counts(roomBoard.id);
-					const removed = boards.remove(roomBoard.id);
+					const removed = this.provider?.boardRemove ? this.provider.boardRemove(roomBoard.id) : boards.remove(roomBoard.id);
 					return {
 						removed,
 						boardId: roomBoard.id,
 						boardName: roomBoard.name,
 						counts,
 					} satisfies RoomBoardRemoveResponse;
+				}
+
+				if (method === "room.board.act") {
+					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(true);
+					const { item } = requireRoomBoardItem(p.id);
+					const action = p.action === "reopen" || p.action === "answer" || p.action === "done" || p.action === "remove" ? p.action : undefined;
+					if (!action) throw new PeerError("bad_request", 'action must be "reopen", "answer", "done", or "remove"');
+					const rawText = typeof p.text === "string" ? scrub(p.text) : undefined;
+					try {
+						if (this.provider?.boardAct) {
+							this.provider.boardAct(item.id, action, rawText);
+						} else if (action === "remove") {
+							boards.removeItem(item.id);
+						} else if (item.kind !== "task") {
+							throw new Error("that is a note: it can only be removed");
+						} else if (action === "reopen") {
+							boards.reopen(item.id);
+						} else if (action === "answer") {
+							if (!rawText?.trim()) throw new Error("give the answer");
+							boards.answer(item.id, rawText, { by: "owner", trust: "owner" });
+						} else if (action === "done") {
+							boards.settle(item.id, "done", rawText?.trim() || "settled by the owner");
+						}
+						return { ok: true };
+					} catch (e) {
+						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
+					}
 				}
 
 				if (method === "room.board.release_run") {
