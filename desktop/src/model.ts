@@ -285,6 +285,12 @@ function revokeAttachments(list: Attachment[]): void {
 /** How an attached file is named as a callout in a message: `@foo.png`, or quoted when the name holds whitespace. */
 export const attachmentMention = (name: string): string => (/\s/.test(name) ? `@"${name}"` : `@${name}`);
 
+/** How any composer chip (conversation, design, quote, question) is named as a callout in a message. */
+export const chipMention = (label: string): string => {
+	const clean = label.replace(/\s+/g, " ").trim().replace(/"/g, "'");
+	return clean ? attachmentMention(clean) : "";
+};
+
 export type { Bookmark, DesignTouch, MemoryUpdate, QuoteSource, SentDesignChip, SentQuote, SentReference };
 
 export interface ReferenceCandidate {
@@ -492,6 +498,8 @@ export interface DraftOptions {
 	reuse?: boolean;
 	/** When true, fall back to the repo's HEAD/default branch if `base` no longer exists. */
 	validateBase?: boolean;
+	/** Optional initial text pre-filled in the composer (never auto-sent). */
+	draft?: string;
 }
 
 function firstQueued(queue: Map<number, QueuedTask> | undefined): QueuedTask | undefined {
@@ -854,20 +862,25 @@ export class Tab extends Model {
 		this.touchDraft();
 	}
 
-	/** Insert an `@` reference to an attached file at the caret (or end) with single-space boundaries, returning the new caret position. */
-	mentionAttachment(name: string, start = this.draft.length, end = start): number {
+	/** Insert an `@` callout token at the caret (or end) with single-space boundaries, returning the new caret position. */
+	insertMention(token: string, start = this.draft.length, end = start): number {
 		const from = Math.max(0, Math.min(start, this.draft.length));
 		const to = Math.max(from, Math.min(end, this.draft.length));
+		if (!token) return to;
 		let before = this.draft.slice(0, from);
 		const after = this.draft.slice(to);
 		// Replacing a lone `@` just typed before clicking avoids `@ @foo.png`.
 		if (/(?:^|\s)@$/.test(before)) before = before.slice(0, -1);
-		const token = attachmentMention(name);
 		const lead = before && !/\s$/.test(before) ? " " : "";
 		const trail = after && /^\s/.test(after) ? "" : " ";
 		this.draft = `${before}${lead}${token}${trail}${after}`;
 		this.touchDraft();
 		return before.length + lead.length + token.length + trail.length;
+	}
+
+	/** Insert an `@` reference to an attached file at the caret (or end) with single-space boundaries, returning the new caret position. */
+	mentionAttachment(name: string, start = this.draft.length, end = start): number {
+		return this.insertMention(attachmentMention(name), start, end);
 	}
 
 	add<T extends Item["t"]>(item: Omit<Of<T>, "id" | "v"> & { t: T }): Of<T> {
@@ -9833,6 +9846,11 @@ export class Store extends Model {
 			};
 			const reusable = (this.active && matches(this.active) ? this.active : undefined) ?? this.tabs.find(matches);
 			if (reusable) {
+				if (opts.draft !== undefined && !reusable.draft.trim()) {
+					reusable.draft = opts.draft;
+					reusable.touchDraft();
+					reusable.touch();
+				}
 				if (this.active !== reusable) this.activate(reusable);
 				this.ask_("focus-input");
 				return reusable;
@@ -9850,6 +9868,10 @@ export class Store extends Model {
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
 		if (!tab) return undefined;
 		tab.draftSetup = draftSetup;
+		if (opts.draft !== undefined) {
+			tab.draft = opts.draft;
+			tab.touchDraft();
+		}
 		if (folder) {
 			await this.setDraftFolder(tab, folder, { worktree, base, validateBase: opts.validateBase });
 		}
