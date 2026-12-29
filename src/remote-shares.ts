@@ -111,6 +111,8 @@ export interface RemoteShareSummary {
 	title: string;
 	agentMeta?: ShareAgentMeta;
 	broughtAgents?: string[];
+	/** True only when both host and local peer-trust verify every room chat grant is a paired `trust: "owner"` peer. */
+	ownerRoom?: boolean;
 	addedAt: number;
 	lastSeenAt: number;
 	online: boolean;
@@ -316,6 +318,7 @@ export class RemoteShareManager {
 			title: rec.title,
 			...(rec.agentMeta ? { agentMeta: rec.agentMeta } : {}),
 			...(rec.broughtAgents?.length ? { broughtAgents: rec.broughtAgents } : {}),
+			...(this.isOwnerPeerHost(rec.id) ? { ownerRoom: true } : {}),
 			addedAt: rec.addedAt,
 			lastSeenAt: rec.lastSeenAt,
 			online: this.isOnline(rec.id),
