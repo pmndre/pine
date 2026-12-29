@@ -278,13 +278,14 @@ export function applyMemoryEdit(currentRaw: string, update: MemoryUpdate, nextSn
 	}
 	// Preserve focused inline editing mode if the edit stayed localized on the original snippet.
 	if (!update.wholeFile && !rebuilt.wholeFile) {
-		return { ok: true, nextText, nextUpdate: rebuilt };
+		return { ok: true, nextText, nextUpdate: { ...rebuilt, edited: true } };
 	}
 	return {
 		ok: true,
 		nextText,
 		nextUpdate: {
 			...rebuilt,
+			edited: true,
 			...(update.wholeFile ? { wholeFile: true } : { snippetBefore: update.snippetBefore, snippetAfter: nextSnippet, wholeFile: undefined }),
 		},
 	};
@@ -326,6 +327,6 @@ export function restoreMemoryUpdate(currentRaw: string, update: MemoryUpdate, at
 	return {
 		ok: true,
 		nextText,
-		nextUpdate: { ...update, state: "applied", at },
+		nextUpdate: { ...update, state: update.edited ? "edited" : "applied", at },
 	};
 }

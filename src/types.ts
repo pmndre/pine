@@ -110,6 +110,8 @@ export interface MemoryUpdate {
 	wholeFile?: true;
 	/** Lifecycle state of this inline memory card. */
 	state: "applied" | "reverted" | "edited";
+	/** True once the owner has modified this update inline (preserved across undo/restore). */
+	edited?: boolean;
 	/** Timestamp (ms) of the last change. */
 	at: number;
 }
