@@ -30,6 +30,7 @@ import {
 	PINE_A2A_ROOM_CHAT_EXTENSION_URI,
 	type ShareA2AProvider,
 } from "./a2a-webrtc.ts";
+import type { BoardProgress } from "./boards.ts";
 import {
 	extractMentionedHandles,
 	formatHotRoomInstruction,
@@ -62,6 +63,11 @@ import {
 	type GuestStreamEvent,
 	MAX_SHARE_MEDIA_BYTES,
 	MAX_SHARE_MESSAGE_BYTES,
+	type RoomBoardAnswerResponse,
+	type RoomBoardClaimResponse,
+	type RoomBoardItemResponse,
+	type RoomBoardPostResponse,
+	type RoomBoardReadResponse,
 	type ShareAgentMeta,
 	sniffShareMedia,
 } from "./shares.ts";
@@ -207,6 +213,7 @@ export class RemoteShareManager {
 	private mediaCache = new Map<string, { mime: string; bytes: Buffer }>();
 	private mediaCacheBytes = 0;
 	private mediaInFlight = new Map<string, Promise<{ mime: string; bytes: Buffer }>>();
+	private activeBoardRuns = new Map<string, Set<string>>();
 	private guestDisplayName: string;
 
 	constructor(opts: {
@@ -675,6 +682,9 @@ export class RemoteShareManager {
 							? await this.fetchRoomImages(channel, rawMediaRefs)
 							: [];
 					const ownerTrusted = this.isOwnerPeerHost(id, agentId);
+					const effectiveInstruction = ownerTrusted
+						? `${roomInstruction ? `${roomInstruction}\n` : ""}Owner-peer room board: this room shares a synchronized board hosted by ${rec.hostName}. Call board_read, board_post, board_claim, board_progress, board_done, or board_answer with "board" omitted to coordinate tasks.`
+						: roomInstruction;
 					let markedWorking = false;
 					const setWorking = (active: boolean) => {
 						if (active) {
@@ -695,13 +705,14 @@ export class RemoteShareManager {
 							params: p,
 							trust: ownerTrusted ? "owner" : "untrusted",
 							keepAliveOnChannelClose: ownerTrusted && parsed.returnImmediately,
-							...(extObj
+							...(extObj || ownerTrusted
 								? {
 										room: {
 											guestName: from,
 											...(roomContext ? { roomContext } : {}),
-											...(roomInstruction ? { roomInstruction } : {}),
+											...(effectiveInstruction ? { roomInstruction: effectiveInstruction } : {}),
 											...(images.length ? { images } : {}),
+											...(ownerTrusted ? { remoteShareId: id } : {}),
 										},
 									}
 								: {}),
@@ -1663,6 +1674,7 @@ export class RemoteShareManager {
 		} catch {}
 		this.shares.delete(id);
 		this.a2aCardCache.delete(id);
+		this.activeBoardRuns.delete(id);
 		this.clearMediaCache(id);
 		this.a2aCardCache.delete(id);
 		const ch = this.live.get(id);
@@ -1676,6 +1688,146 @@ export class RemoteShareManager {
 			this.provider?.onLeft?.(id);
 		} catch {}
 		return true;
+	}
+
+	/** Display label for a remote owner-peer room's shared board. */
+	roomBoardLabel(shareId: string): string | undefined {
+		const rec = this.shares.get(shareId);
+		if (!rec) return undefined;
+		return `room board "${rec.title}" on ${rec.hostName}`;
+	}
+
+	private async requireOwnerBoardChannel(shareId: string, agentId: string): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked || rec.role !== "chat") {
+			throw new PeerError("forbidden", "shared room is not available for distributed boards");
+		}
+		if (!this.isOwnerPeerHost(shareId, agentId)) {
+			throw new PeerError("forbidden", "distributed room boards require an owner-peer-only shared room");
+		}
+		const channel = await this.ensureChannel(rec);
+		return { rec, channel };
+	}
+
+	/** Read the host's synchronized board for an owner-peer shared room (`room.board.read`). */
+	async boardRead(shareId: string, opts: { agentId: string; id?: number }): Promise<RoomBoardReadResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+		return await channel.call<RoomBoardReadResponse>("room.board.read", {
+			agentId: opts.agentId,
+			...(opts.id !== undefined ? { id: opts.id } : {}),
+		});
+	}
+
+	/** Post a task or note to the host's synchronized board for an owner-peer shared room (`room.board.post`). */
+	async boardPost(
+		shareId: string,
+		opts: { agentId: string; kind: "task" | "note"; text: string; after?: number[]; about?: number; tainted?: string },
+	): Promise<RoomBoardPostResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+		return await channel.call<RoomBoardPostResponse>("room.board.post", {
+			agentId: opts.agentId,
+			kind: opts.kind,
+			text: opts.text,
+			...(opts.after?.length ? { after: opts.after } : {}),
+			...(opts.about !== undefined ? { about: opts.about } : {}),
+			...(opts.tainted ? { tainted: opts.tainted } : {}),
+		});
+	}
+
+	/** Atomically claim a ready task on the host's synchronized room board (`room.board.claim`). */
+	async boardClaim(
+		shareId: string,
+		opts: { agentId: string; runKey: string; id?: number },
+	): Promise<RoomBoardClaimResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+		const res = await channel.call<RoomBoardClaimResponse>("room.board.claim", {
+			agentId: opts.agentId,
+			runKey: opts.runKey,
+			...(opts.id !== undefined ? { id: opts.id } : {}),
+		});
+		if (res.item) {
+			let set = this.activeBoardRuns.get(shareId);
+			if (!set) {
+				set = new Set();
+				this.activeBoardRuns.set(shareId, set);
+			}
+			set.add(opts.runKey);
+		}
+		return res;
+	}
+
+	/** Update live numeric progress on a claimed task on the host's room board (`room.board.progress`). */
+	async boardProgress(
+		shareId: string,
+		opts: { agentId: string; runKey: string; id: number; progress: BoardProgress; tainted?: string },
+	): Promise<RoomBoardItemResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+		return await channel.call<RoomBoardItemResponse>("room.board.progress", {
+			agentId: opts.agentId,
+			runKey: opts.runKey,
+			id: opts.id,
+			progress: opts.progress,
+			...(opts.tainted ? { tainted: opts.tainted } : {}),
+		});
+	}
+
+	/** Settle or reopen a claimed task on the host's room board (`room.board.done`). */
+	async boardDone(
+		shareId: string,
+		opts: {
+			agentId: string;
+			runKey: string;
+			id: number;
+			outcome: "done" | "failed" | "blocked" | "open";
+			result?: string;
+			tainted?: string;
+		},
+	): Promise<RoomBoardItemResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+		return await channel.call<RoomBoardItemResponse>("room.board.done", {
+			agentId: opts.agentId,
+			runKey: opts.runKey,
+			id: opts.id,
+			outcome: opts.outcome,
+			...(opts.result !== undefined ? { result: opts.result } : {}),
+			...(opts.tainted ? { tainted: opts.tainted } : {}),
+		});
+	}
+
+	/** Answer a blocked task on the host's room board (`room.board.answer`). */
+	async boardAnswer(
+		shareId: string,
+		opts: { agentId: string; id: number; text: string; all?: boolean; tainted?: string },
+	): Promise<RoomBoardAnswerResponse> {
+		const { channel } = await this.requireOwnerBoardChannel(shareId, opts.agentId);
+		return await channel.call<RoomBoardAnswerResponse>("room.board.answer", {
+			agentId: opts.agentId,
+			id: opts.id,
+			text: opts.text,
+			...(opts.all ? { all: true } : {}),
+			...(opts.tainted ? { tainted: opts.tainted } : {}),
+		});
+	}
+
+	/** Whether `runKey` claimed at least one task on `shareId`'s room board during this run. */
+	hasBoardClaimsForRun(shareId: string, runKey: string): boolean {
+		return this.activeBoardRuns.get(shareId)?.has(runKey) ?? false;
+	}
+
+	/** Release any still-held room board claims when a local run ends without calling `board_done`. */
+	async releaseBoardRun(shareId: string, runKey: string): Promise<void> {
+		const set = this.activeBoardRuns.get(shareId);
+		if (!set?.has(runKey)) return;
+		set.delete(runKey);
+		if (set.size === 0) this.activeBoardRuns.delete(shareId);
+		const rec = this.shares.get(shareId);
+		if (!rec || rec.revoked) return;
+		const ch = this.live.get(shareId);
+		if (ch && !ch.isClosed) {
+			try {
+				await ch.call("room.board.release_run", { runKey });
+			} catch {}
+		}
 	}
 
 	/** Lifecycle: drop a deleted local agent from any rooms it had joined. */
@@ -1710,6 +1862,7 @@ export class RemoteShareManager {
 	stop(): void {
 		this.clearMediaCache();
 		this.mediaInFlight.clear();
+		this.activeBoardRuns.clear();
 		for (const ch of this.live.values()) ch.close();
 		this.live.clear();
 		this.connecting.clear();

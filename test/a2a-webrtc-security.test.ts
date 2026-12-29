@@ -16,9 +16,12 @@ import {
 	redactSecrets,
 } from "../src/a2a-webrtc.ts";
 import { isA2ASession } from "../src/agents.ts";
+import { Boards } from "../src/boards.ts";
 import { ConfigError, loadConfig } from "../src/config.ts";
 import { parseLiveShareLink } from "../src/live-links.ts";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
+import { ShareManager } from "../src/shares.ts";
+import { openDb } from "../src/store.ts";
 import type { Task } from "../src/types.ts";
 import { harness, mockMsg } from "./support/harness.ts";
 
@@ -807,5 +810,237 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 		} finally {
 			outsider.channel.close();
 		}
+	});
+
+	it("enforces owner-peer trust, room-board isolation, runKey ownership, untrusted-join release, and disconnect grace expiry for room.board.*", async (t) => {
+		const boardSecret = "ROOM_BOARD_TOP_SECRET_VALUE_999";
+		const host = await harness({
+			files: { ".env": `ROOM_BOARD_SECRET=${boardSecret}\n` },
+			agents: {
+				social: {
+					persona: "# Social Host\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+			},
+		});
+		t.after(() => host.close());
+		const worker = await harness({
+			agents: {
+				social: {
+					persona: "# Social Worker\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+				unbrought: {
+					persona: "# Unbrought\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+			},
+		});
+		t.after(() => worker.close());
+
+		// Pair host <-> worker mutually with trust: "owner", approval: "auto".
+		const peerInv = host.pine.peers.createInvite({ name: "mm", trust: "owner", approval: "auto", agents: ["*"] });
+		await worker.pine.peers.joinInvite({
+			link: peerInv.link,
+			name: "mbp2",
+			trust: "owner",
+			approval: "auto",
+			agents: ["*"],
+			dialOverride: async () => {
+				const [c, s] = duplexPair();
+				void host.pine.peers.acceptStream(s, { sshOwner: false }).catch(() => {});
+				return c;
+			},
+		});
+		worker.pine.remoteShares.setDialer(async () => {
+			const [c, s] = duplexPair();
+			void (async () => {
+				const auth = await authenticateChannel(s, host.pine.peers.identity, (ri) => host.pine.shares.prepareGuestAuth(ri));
+				const grant = host.pine.shares.commitGuestAuth(auth.meta);
+				host.pine.shares.attachGuestChannel(grant, s, auth.reader);
+			})().catch(() => {
+				if (!s.destroyed) s.destroy();
+			});
+			return c;
+		});
+
+		// Seed an unrelated host board item in another conversation to verify strict cross-board isolation.
+		host.pine.agents.ensureConversation("social", "private-session");
+		const privateBoard = host.pine.agents.boards.ensure("local", "social", "private-session", "");
+		const privateTask = host.pine.agents.boards.post(privateBoard, { kind: "task", text: "TOP_SECRET_PRIVATE_TASK", by: "social", trust: "owner" });
+
+		// Create owner-peer shared room and join with worker.
+		host.pine.agents.ensureConversation("social", "shared-board-room");
+		const chatInv = host.pine.shares.createInvite("social", "shared-board-room", {
+			service: "https://pine.example",
+			peerId: host.pine.peers.identity.peerId,
+			role: "chat",
+		});
+		const joined = await worker.pine.remoteShares.redeem(chatInv.link, { displayName: "mm" });
+		await worker.pine.remoteShares.runLocalAgent(joined.id, "social", mockMsg([{ text: "joined" }], "join"));
+
+		// 1. Non-brought agent cannot post/claim on room board.
+		await assert.rejects(
+			() => worker.pine.remoteShares.boardPost(joined.id, { agentId: "unbrought", kind: "task", text: "nope" }),
+			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+		);
+
+		// 2. Paired viewer-role grant cannot access room.board.* even on an owner-peer room.
+		const viewerInv = host.pine.shares.createInvite("social", "shared-board-room", {
+			service: "https://pine.example",
+			peerId: host.pine.peers.identity.peerId,
+			role: "viewer",
+		});
+		const viewerSecret = parseLiveShareLink(viewerInv.link)!.secret;
+		const [vc, vs] = duplexPair();
+		const vServer = (async () => {
+			const auth = await authenticateChannel(vs, host.pine.peers.identity, (ri) => host.pine.shares.prepareGuestAuth(ri));
+			const grant = host.pine.shares.commitGuestAuth(auth.meta);
+			host.pine.shares.attachGuestChannel(grant, vs, auth.reader);
+		})();
+		const vAuth = await authenticateChannel(
+			vc,
+			worker.pine.peers.identity,
+			() => ({ accept: true, peerId: host.pine.peers.identity.peerId, publicKey: host.pine.peers.identity.publicKey }),
+			{ purpose: "share", shareSecret: viewerSecret, device: "mm-viewer" },
+		);
+		await vServer;
+		const viewerCh = new PeerChannel(vc, vAuth.reader, async () => undefined);
+		try {
+			await assert.rejects(
+				() => viewerCh.call("room.board.read", { agentId: "social" }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+		} finally {
+			viewerCh.close();
+		}
+
+		// 3. Cross-board item ID access is strictly rejected.
+		await assert.rejects(
+			() => worker.pine.remoteShares.boardRead(joined.id, { agentId: "social", id: privateTask.id }),
+			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+		);
+		await assert.rejects(
+			() => worker.pine.remoteShares.boardClaim(joined.id, { agentId: "social", runKey: "run-1", id: privateTask.id }),
+			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+		);
+
+		// 4. Server stamps authoritative attribution (`agentId:device`), redacts secrets, and enforces `runKey` ownership.
+		const posted = await worker.pine.remoteShares.boardPost(joined.id, {
+			agentId: "social",
+			kind: "task",
+			text: `Render PR #900 with token ${boardSecret}`,
+		});
+		assert.equal(posted.item.by, "social:mm");
+		assert.ok(!posted.item.text.includes(boardSecret), "host must redact secrets on room.board.post");
+
+		const claimed = await worker.pine.remoteShares.boardClaim(joined.id, {
+			agentId: "social",
+			runKey: "run-A",
+			id: posted.item.id,
+		});
+		assert.equal(claimed.item?.id, posted.item.id);
+		assert.equal(claimed.item?.holder, "social:mm");
+		assert.ok((claimed.item?.run ?? 0) < 0, "remote board claims must use negative monotonic run IDs");
+
+		// A different runKey cannot mutate progress or settle run-A's claim.
+		await assert.rejects(
+			() =>
+				worker.pine.remoteShares.boardProgress(joined.id, {
+					agentId: "social",
+					runKey: "run-B",
+					id: posted.item.id,
+					progress: { current: 1, total: 10, updatedAt: Date.now() },
+				}),
+			(e: unknown) => e instanceof PeerError,
+		);
+		await assert.rejects(
+			() =>
+				worker.pine.remoteShares.boardDone(joined.id, {
+					agentId: "social",
+					runKey: "run-B",
+					id: posted.item.id,
+					outcome: "done",
+					result: "hijacked",
+				}),
+			(e: unknown) => e instanceof PeerError,
+		);
+
+		// 5. Untrusted guest joining the room immediately reopens held remote claims AND blocks room.board.* for all peers.
+		const outsider = await connectGuest(host, "social", "shared-board-room", "chat", "outsider");
+		try {
+			const reopened = host.pine.agents.boards.item(posted.item.id);
+			assert.equal(reopened?.state, "open", "untrusted join must immediately reopen all remote room board leases");
+			assert.equal(reopened?.holder, undefined);
+
+			await assert.rejects(
+				() => outsider.channel.call("room.board.read", { agentId: "social" }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+			await assert.rejects(
+				() => outsider.channel.call("room.board.claim", { agentId: "social", runKey: "evil-1" }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+			await assert.rejects(
+				() => worker.pine.remoteShares.boardRead(joined.id, { agentId: "social" }),
+				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
+			);
+		} finally {
+			outsider.channel.close();
+		}
+
+		// 6. Disconnect grace timer reopens unreturned claims after `remoteBoardLeaseGraceMs`.
+		const graceDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-board-grace-"));
+		t.after(() => fs.rmSync(graceDir, { recursive: true, force: true }));
+		const graceDb = openDb(path.join(graceDir, "pine.db"));
+		t.after(() => graceDb.close());
+		const graceBoards = new Boards(graceDb);
+		const hostId = generatePeerIdentity();
+		const peerId = generatePeerIdentity();
+		const graceShares = new ShareManager({
+			dataDir: graceDir,
+			remoteBoardLeaseGraceMs: 80,
+			provider: {
+				hasAgent: (id) => id === "social",
+				conversationInfo: (a, s) => (a === "social" && s === "q" ? { session: "q" } : undefined),
+				listTasks: () => [],
+				transcript: () => undefined,
+				liveEvents: () => ({ events: [], running: [] }),
+				taskImage: () => undefined,
+				toolImage: () => undefined,
+				boards: graceBoards,
+				peerTrust: (pid) => ({ owner: pid === peerId.peerId }),
+			},
+		});
+		t.after(() => graceShares.stop());
+		const gInv = graceShares.createInvite("social", "q", { service: "https://pine.example", peerId: hostId.peerId, role: "chat" });
+		const gSecret = parseLiveShareLink(gInv.link)!.secret;
+		const [gc, gs] = duplexPair();
+		const gServer = (async () => {
+			const auth = await authenticateChannel(gs, hostId, (ri) => graceShares.prepareGuestAuth(ri));
+			const grant = graceShares.commitGuestAuth(auth.meta);
+			graceShares.attachGuestChannel(grant, gs, auth.reader);
+		})();
+		const gAuth = await authenticateChannel(
+			gc,
+			peerId,
+			() => ({ accept: true, peerId: hostId.peerId, publicKey: hostId.publicKey }),
+			{ purpose: "share", shareSecret: gSecret, device: "mm" },
+		);
+		await gServer;
+		const gCh = new PeerChannel(gc, gAuth.reader, async () => undefined);
+		await gCh.call("share.agent_join", { agent: "social" });
+		const gPost = await gCh.call<{ item: { id: number } }>("room.board.post", { agentId: "social", kind: "task", text: "grace-task" });
+		await gCh.call("room.board.claim", { agentId: "social", runKey: "grace-run", id: gPost.item.id });
+		assert.equal(graceBoards.item(gPost.item.id)?.state, "taken");
+
+		// Drop the channel abruptly without releasing the claim.
+		gCh.close();
+		// Still taken immediately (inside grace window), then reopened once grace expires.
+		const graceDeadline = Date.now() + 2000;
+		while (graceBoards.item(gPost.item.id)?.state === "taken" && Date.now() < graceDeadline) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		assert.equal(graceBoards.item(gPost.item.id)?.state, "open", "disconnect grace timer must reopen unreturned remote claims");
 	});
 });

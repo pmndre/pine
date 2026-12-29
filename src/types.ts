@@ -137,6 +137,8 @@ export interface TaskMeta {
 	peerFrom?: string;
 	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
 	guestShare?: true;
+	/** Remote share id when this owner-trusted turn runs inside a paired owner-peer shared room (transparently routes default board tools to the host's room board). */
+	remoteRoomShareId?: string;
 	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */
 	participant?: ChatParticipantMeta;
 	/** Responder attribution when a prompt in this chat was answered by an invited local or remote agent. */

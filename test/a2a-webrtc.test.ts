@@ -389,7 +389,7 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 		}
 	});
 
-	it("collaborates end-to-end across two paired Pine daemons in a shared room via async reverse A2A with real owner tools", async () => {
+	it("collaborates end-to-end across two paired Pine daemons in a shared room via async reverse A2A with real owner tools", async (t) => {
 		let mmRenderFile = "";
 		let mbp2StateFile = "";
 		const mbp2 = await harness({
@@ -414,6 +414,7 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 				},
 			},
 		});
+		t.after(() => mbp2.close());
 		const mm = await harness({
 			mockOptions: {
 				pick: ({ user }: { user: string }) => {
@@ -436,6 +437,7 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 				},
 			},
 		});
+		t.after(() => mm.close());
 
 		// Pair mbp2 <-> mm mutually with Ed25519 `trust: "owner"`, `approval: "auto"`.
 		const peerInv = mbp2.pine.peers.createInvite({ name: "mm", trust: "owner", approval: "auto", agents: ["*"] });
@@ -514,5 +516,188 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 		assert.equal(mmReply.meta?.responder?.sandboxed, false, "owner-peer remote turn must not be flagged sandboxed");
 		const mbp2FollowUp = roomTurns.find((t) => t.result?.includes("PR #818 consolidated in gallery Gist."));
 		assert.ok(mbp2FollowUp, "mbp2's consolidated reply must be posted to the shared room");
+	});
+
+	it("shares a host-authoritative distributed room board across paired Pine daemons (atomic claim, progress, done, auto-release)", async (t) => {
+		let mmClaimedId: number | undefined;
+		let mbp2ClaimedId: number | undefined;
+		let observedLiveProgress: { current: number; total?: number; label?: string } | undefined;
+
+		const claimedIdFrom = (messages: Array<{ role?: string; content?: unknown }>): number | undefined => {
+			for (let i = messages.length - 1; i >= 0; i--) {
+				const m = messages[i];
+				if (m?.role !== "tool") continue;
+				const txt = typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "");
+				const match = txt.match(/You have task #(\d+)/);
+				if (match) return Number(match[1]);
+			}
+			return undefined;
+		};
+
+		const mbp2 = await harness({
+			mockOptions: {
+				pick: ({ user, messages }: { user: string; messages: Array<{ role?: string; content?: unknown }> }) => {
+					if (user.includes("CLAIM_AND_FINISH_MBP2")) {
+						const id = claimedIdFrom(messages);
+						if (id) mbp2ClaimedId = id;
+						return [
+							{ tools: [{ name: "board_claim", args: {} }] },
+							{
+								tools: [
+									{ name: "board_progress", args: { id: id ?? 0, current: 100, total: 100, unit: "frames", label: "done-mbp2" } },
+									{ name: "board_done", args: { id: id ?? 0, outcome: "done", result: `rendered-on-mbp2-task-${id ?? 0}` } },
+								],
+							},
+							{ text: "mbp2 finished its claimed board task" },
+						];
+					}
+					return undefined;
+				},
+			},
+			agents: {
+				"pine-social": {
+					persona: "# Pine Social (mbp2)\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+			},
+		});
+		t.after(() => mbp2.close());
+
+		const mm = await harness({
+			mockOptions: {
+				pick: ({ user, messages }: { user: string; messages: Array<{ role?: string; content?: unknown }> }) => {
+					if (user.includes("MM_JOIN_BOARD_ROOM")) return [{ text: "mm joined board room" }];
+					if (user.includes("CLAIM_AND_FINISH_MM")) {
+						const id = claimedIdFrom(messages);
+						if (id) {
+							mmClaimedId = id;
+							const mid = mbp2.pine.agents.boards.item(id);
+							if (mid?.progress) observedLiveProgress = mid.progress;
+						}
+						return [
+							{ tools: [{ name: "board_claim", args: {} }] },
+							{ tools: [{ name: "board_progress", args: { id: id ?? 0, current: 50, total: 100, unit: "frames", label: "blender-cycles" } }] },
+							{ tools: [{ name: "board_done", args: { id: id ?? 0, outcome: "done", result: `https://pub.r2.dev/task-${id ?? 0}-mm.mp4` } }] },
+							{ text: "mm finished its claimed board task" },
+						];
+					}
+					if (user.includes("CLAIM_AND_FORGET_MM")) {
+						return [
+							{ tools: [{ name: "board_claim", args: {} }] },
+							{ text: "oops forgot to call board_done" },
+						];
+					}
+					return undefined;
+				},
+			},
+			agents: {
+				"pine-social": {
+					persona: "# Pine Social (mm)\n",
+					agent: { mode: "auto", a2a: { enabled: true } },
+				},
+			},
+		});
+		t.after(() => mm.close());
+
+		// Pair mbp2 <-> mm mutually with owner trust.
+		const peerInv = mbp2.pine.peers.createInvite({ name: "mm", trust: "owner", approval: "auto", agents: ["*"] });
+		await mm.pine.peers.joinInvite({
+			link: peerInv.link,
+			name: "mbp2",
+			trust: "owner",
+			approval: "auto",
+			agents: ["*"],
+			dialOverride: async () => {
+				const [c, s] = duplexPair();
+				void mbp2.pine.peers.acceptStream(s, { sshOwner: false }).catch(() => {});
+				return c;
+			},
+		});
+		mm.pine.remoteShares.setDialer(async () => {
+			const [c, s] = duplexPair();
+			void (async () => {
+				const auth = await authenticateChannel(s, mbp2.pine.peers.identity, (ri) => mbp2.pine.shares.prepareGuestAuth(ri));
+				const grant = mbp2.pine.shares.commitGuestAuth(auth.meta);
+				mbp2.pine.shares.attachGuestChannel(grant, s, auth.reader);
+			})().catch(() => {
+				if (!s.destroyed) s.destroy();
+			});
+			return c;
+		});
+
+		// Host creates the shared queue room; mm joins and brings `pine-social`.
+		mbp2.pine.agents.ensureConversation("pine-social", "pr-reels-queue");
+		const shareInv = mbp2.pine.shares.createInvite("pine-social", "pr-reels-queue", {
+			service: "https://pine.example",
+			peerId: mbp2.pine.peers.identity.peerId,
+			role: "chat",
+		});
+		const joined = await mm.pine.remoteShares.redeem(shareInv.link, { displayName: "mm" });
+		await mm.pine.remoteShares.runLocalAgent(joined.id, "pine-social", "MM_JOIN_BOARD_ROOM");
+		const hostGrant = mbp2.pine.shares.list({ agent: "pine-social", session: "pr-reels-queue" })[0].grants[0];
+
+		// Post 2 render tasks directly onto mbp2's room conversation board.
+		const roomBoard = mbp2.pine.agents.boards.ensure("local", "pine-social", "pr-reels-queue", "");
+		const t1 = mbp2.pine.agents.boards.post(roomBoard, { kind: "task", text: "Render PR #818", by: "pine-social", trust: "owner" });
+		const t2 = mbp2.pine.agents.boards.post(roomBoard, { kind: "task", text: "Render PR #819", by: "pine-social", trust: "owner" });
+
+		// Run mbp2 locally AND mm remotely via reverse A2A CONCURRENTLY; both call `board_claim` with `board` omitted.
+		const mbp2Run = mbp2.pine.agents.submit({
+			agent: "pine-social",
+			session: "pr-reels-queue",
+			kind: "prompt",
+			trust: "owner",
+			prompt: "CLAIM_AND_FINISH_MBP2",
+		});
+		const [mbp2Res, mmRes] = await Promise.all([
+			mbp2.pine.agents.wait(mbp2Run.id),
+			mbp2.pine.shares.askGuestBroughtAgent({
+				agent: "pine-social",
+				session: "pr-reels-queue",
+				grantId: hostGrant.id,
+				remoteAgent: "pine-social",
+				text: "CLAIM_AND_FINISH_MM",
+				from: "mbp2",
+			}),
+		]);
+		assert.equal(mbp2Res.status, "done");
+		assert.equal(mmRes.answer, "mm finished its claimed board task");
+
+		// Atomic zero-duplicate claim verification.
+		assert.ok(mbp2ClaimedId === t1.id || mbp2ClaimedId === t2.id, `unexpected mbp2 claimed id: ${mbp2ClaimedId}`);
+		assert.ok(mmClaimedId === t1.id || mmClaimedId === t2.id, `unexpected mm claimed id: ${mmClaimedId}`);
+		assert.notEqual(mbp2ClaimedId, mmClaimedId, "mbp2 and mm must never claim the same task");
+
+		const mmItem = mbp2.pine.agents.boards.item(mmClaimedId!);
+		assert.equal(mmItem?.state, "done");
+		assert.equal(mmItem?.holder, "pine-social:mm");
+		assert.equal(observedLiveProgress?.current, 50, "live board_progress must update host SQLite while task is taken");
+		assert.equal(observedLiveProgress?.total, 100);
+		assert.equal(observedLiveProgress?.label, "blender-cycles");
+		assert.equal(mmItem?.result, `https://pub.r2.dev/task-${mmClaimedId}-mm.mp4`);
+
+		const mbp2Item = mbp2.pine.agents.boards.item(mbp2ClaimedId!);
+		assert.equal(mbp2Item?.state, "done");
+		assert.equal(mbp2Item?.holder, "pine-social");
+		assert.equal(mbp2Item?.result, `rendered-on-mbp2-task-${mbp2ClaimedId}`);
+
+		// Post a 3rd task; mm claims it and ends WITHOUT calling `board_done` -> `boardsAfter` must auto-release it back to `open`.
+		const t3 = mbp2.pine.agents.boards.post(roomBoard, { kind: "task", text: "Render PR #820", by: "pine-social", trust: "owner" });
+		const forgetRes = await mbp2.pine.shares.askGuestBroughtAgent({
+			agent: "pine-social",
+			session: "pr-reels-queue",
+			grantId: hostGrant.id,
+			remoteAgent: "pine-social",
+			text: "CLAIM_AND_FORGET_MM",
+			from: "mbp2",
+		});
+		assert.equal(forgetRes.answer, "oops forgot to call board_done");
+
+		const releaseDeadline = Date.now() + 2000;
+		while (mbp2.pine.agents.boards.item(t3.id)?.state === "taken" && Date.now() < releaseDeadline) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		assert.equal(mbp2.pine.agents.boards.item(t3.id)?.state, "open", "boardsAfter must release unreturned remote claims via room.board.release_run");
+		assert.equal(mbp2.pine.agents.boards.item(t3.id)?.holder, undefined);
 	});
 });
