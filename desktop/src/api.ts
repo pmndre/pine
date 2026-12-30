@@ -520,6 +520,12 @@ export interface BoardProgress {
 	updatedAt: number;
 }
 
+/** Artifact reference attached to a board item (projected from daemon `ArtifactStore`). */
+export interface BoardArtifactRef extends ConversationArtifactMeta {
+	/** True when the underlying blob was evicted or is no longer readable. */
+	expired?: boolean;
+}
+
 /** A task or a note of a board. Its text is an agent's (or the owner's) and is drawn as plain text. */
 export interface BoardItem {
 	id: number;
@@ -534,6 +540,7 @@ export interface BoardItem {
 	sub: boolean;
 	result?: string;
 	progress?: BoardProgress;
+	artifacts?: BoardArtifactRef[];
 	after: number[];
 	/** The tasks an open task still waits for. */
 	waits: number[];
@@ -2161,6 +2168,7 @@ export const api = {
 				after?: number[];
 				about?: number;
 				progress?: BoardProgress;
+				artifacts?: BoardArtifactRef[];
 				created?: number;
 				updated?: number;
 			}>;
