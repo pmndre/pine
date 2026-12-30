@@ -1,5 +1,5 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
-import type { ConversationArtifactMeta } from "../../src/artifacts.ts";
+import type { ConversationArtifactMeta } from "./api.ts";
 import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState } from "../../src/live-links.ts";
 import type { CanvasDoc, CanvasSessionState, CanvasStateOp, CanvasUpdateEvent, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bridge } from "../electron/preload.ts";
