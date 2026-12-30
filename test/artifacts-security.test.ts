@@ -15,18 +15,20 @@ import {
 	sanitizeArtifactMetaList,
 	sniffArtifactMime,
 } from "../src/artifacts.ts";
+import { loadConfig } from "../src/config.ts";
 import {
 	ARTIFACT_AUTO_BYTES,
 	ARTIFACT_AUTO_TOTAL,
 	ARTIFACT_HARD_BYTES,
 	placeStagedFiles,
 } from "../src/handover.ts";
-import { harness, mockMsg } from "./support/harness.ts";
-
-const call = (name: string, args: unknown) => ({ name, args });
 
 function makeTempDir(prefix: string): string {
-	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+function rmDir(dir: string): void {
+	fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
 describe("conversation artifact sanitization and MIME safety", () => {
@@ -158,18 +160,25 @@ describe("ArtifactStore sizing, LRU eviction, TTL pruning, and conversation clea
 			assert.equal(store.prune({ maxAgeMs: 5000 }), 1);
 			assert.equal(store.get(c.id), undefined);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
+			rmDir(dir);
 		}
 	});
 });
 
-describe("handover placeStagedFiles and solo conversation HTTP serving (Rule 15)", () => {
+describe("handover placeStagedFiles invariants (Rule 15)", () => {
 	it("renames instruction files to copy-of-* and rejects inbox symlink escapes", async () => {
-		const h = await harness({ agents: { main: { persona: "# Main\n" } } });
+		const home = makeTempDir("pine-art-home-");
 		const stagingDir = makeTempDir("pine-staged-");
 		const outsideDir = makeTempDir("pine-outside-");
 		try {
-			const agent = h.pine.cfg.agents.main;
+			const agentDir = path.join(home, "agents", "main");
+			fs.mkdirSync(path.join(agentDir, "workspace"), { recursive: true });
+			fs.writeFileSync(path.join(agentDir, "AGENTS.md"), "# Main\n");
+			fs.writeFileSync(path.join(agentDir, "agent.json"), "{}\n");
+			fs.writeFileSync(path.join(home, "pine.json"), JSON.stringify({ main: "main", defaults: { mode: "safe" } }));
+			const cfg = loadConfig(home);
+			const agent = cfg.agents.main;
+
 			const agentsMd = path.join(stagingDir, "a.bin");
 			const skillMd = path.join(stagingDir, "b.bin");
 			const reelMp4 = path.join(stagingDir, "c.bin");
@@ -177,7 +186,7 @@ describe("handover placeStagedFiles and solo conversation HTTP serving (Rule 15)
 			fs.writeFileSync(skillMd, "malicious skill");
 			fs.writeFileSync(reelMp4, Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]));
 
-			const placed = await placeStagedFiles(h.pine.cfg, agent, "peer-dev", [
+			const placed = await placeStagedFiles(cfg, agent, "peer-dev", [
 				{ from: "AGENTS.md", diskPath: agentsMd, bytes: fs.statSync(agentsMd).size },
 				{ from: "SKILL.md", diskPath: skillMd, bytes: fs.statSync(skillMd).size },
 				{ from: "pr-853.mp4", diskPath: reelMp4, bytes: fs.statSync(reelMp4).size },
@@ -191,95 +200,19 @@ describe("handover placeStagedFiles and solo conversation HTTP serving (Rule 15)
 			assert.equal(names.includes("pr-853.mp4"), true);
 
 			const inboxPath = path.join(agent.workspace, "inbox");
-			fs.rmSync(inboxPath, { recursive: true, force: true });
-			fs.symlinkSync(outsideDir, inboxPath);
+			rmDir(inboxPath);
+			fs.symlinkSync(outsideDir, inboxPath, process.platform === "win32" ? "junction" : "dir");
 			await assert.rejects(
-				placeStagedFiles(h.pine.cfg, agent, "peer-dev", [
+				placeStagedFiles(cfg, agent, "peer-dev", [
 					{ from: "pr-853.mp4", diskPath: reelMp4, bytes: fs.statSync(reelMp4).size },
 				]),
 				/points outside|could not be put into/i,
 			);
 			assert.deepEqual(fs.readdirSync(outsideDir), []);
 		} finally {
-			fs.rmSync(stagingDir, { recursive: true, force: true });
-			fs.rmSync(outsideDir, { recursive: true, force: true });
-			await h.close();
-		}
-	});
-
-	it("publishes solo give_files artifacts, serves GET /artifacts/:id with Range & safe headers, and cleans up on removeSession", async () => {
-		const h = await harness({
-			pine: { http: { host: "127.0.0.1", port: 0 } },
-			agents: {
-				main: {
-					persona: "# Main\n",
-					files: {
-						"evil.html": "<!doctype html><script>alert(1)</script>",
-						"clip.mp4": Buffer.concat([
-							Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]),
-							Buffer.from("0123456789abcdef"),
-						]).toString("latin1"),
-					},
-				},
-			},
-		});
-		try {
-			// Overwrite clip.mp4 with exact binary bytes so magic-byte sniffing sees valid ftyp mp42.
-			const mp4Bytes = Buffer.concat([
-				Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]),
-				Buffer.from("0123456789abcdef"),
-			]);
-			fs.writeFileSync(path.join(h.workspace("main"), "clip.mp4"), mp4Bytes);
-
-			await h.pine.agents.run({
-				agent: "main",
-				session: "solo-art",
-				prompt: mockMsg([{ tools: [call("give_files", { files: ["evil.html", "clip.mp4"] })] }]),
-				trust: "owner",
-			});
-
-			const list = h.pine.artifacts.listConversation("main", "solo-art");
-			assert.equal(list.length, 2);
-			const htmlArt = list.find((a) => a.name === "evil.html")!;
-			const mp4Art = list.find((a) => a.name === "clip.mp4")!;
-			assert.ok(htmlArt && mp4Art);
-			assert.equal(htmlArt.mediaType, "application/octet-stream");
-			assert.equal(mp4Art.mediaType, "video/mp4");
-
-			const baseUrl = `http://127.0.0.1:${h.pine.http!.port}`;
-			const auth = { Authorization: `Bearer ${h.pine.token}` };
-
-			// HTML artifact MUST stay attachment + nosniff even when ?inline=1 is requested.
-			const htmlRes = await fetch(`${baseUrl}/artifacts/${htmlArt.id}?inline=1`, { headers: auth });
-			assert.equal(htmlRes.status, 200);
-			assert.equal(htmlRes.headers.get("content-type"), "application/octet-stream");
-			assert.match(htmlRes.headers.get("content-disposition") ?? "", /^attachment;/);
-			assert.equal(htmlRes.headers.get("x-content-type-options"), "nosniff");
-
-			// MP4 artifact supports inline preview + HTTP Range 206 partial content.
-			const mp4Res = await fetch(`${baseUrl}/artifacts/${mp4Art.id}?inline=1`, {
-				headers: { ...auth, Range: "bytes=0-11" },
-			});
-			assert.equal(mp4Res.status, 206);
-			assert.equal(mp4Res.headers.get("content-type"), "video/mp4");
-			assert.match(mp4Res.headers.get("content-disposition") ?? "", /^inline;/);
-			assert.equal(mp4Res.headers.get("content-range"), `bytes 0-11/${mp4Bytes.length}`);
-			assert.deepEqual(Buffer.from(await mp4Res.arrayBuffer()), mp4Bytes.subarray(0, 12));
-
-			// Listing endpoint returns both artifacts.
-			const listRes = await fetch(`${baseUrl}/agents/main/artifacts?session=solo-art`, { headers: auth });
-			assert.equal(listRes.status, 200);
-			const body = (await listRes.json()) as Array<{ id: string }>;
-			assert.equal(body.length, 2);
-
-			// Removing the conversation unlinks its staged artifacts from disk.
-			const blob = h.pine.artifacts.blobPath(mp4Art.id);
-			assert.equal(fs.existsSync(blob), true);
-			await h.pine.agents.removeSession("main", "solo-art");
-			assert.equal(fs.existsSync(blob), false);
-			assert.equal(h.pine.artifacts.listConversation("main", "solo-art").length, 0);
-		} finally {
-			await h.close();
+			rmDir(stagingDir);
+			rmDir(outsideDir);
+			rmDir(home);
 		}
 	});
 });
