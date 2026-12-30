@@ -39,6 +39,9 @@ before(async () => {
 			if (req.url === "/shares/remote/sh1/artifacts/art_png_12345?inline=1") {
 				return void res.writeHead(200, { "content-type": "image/png", "content-disposition": 'inline; filename="hero.png"' }).end("PNG");
 			}
+			if (req.url === "/peers/mbp2/artifacts/art_peer_12345") {
+				return void res.writeHead(200, { "content-type": "application/gzip", "content-disposition": 'attachment; filename="reel.gz"' }).end("GZP");
+			}
 			if (req.url === "/agents/main/image?path=clip.mp4&session=s1") {
 				const clip = Buffer.from("0123456789");
 				const range = req.headers.range;
@@ -265,4 +268,12 @@ test("mediaFromDaemon serves conversation artifact previews & safe attachments w
 	assert.match(remoteBin.headers.get("content-disposition") ?? "", /^attachment;/);
 	assert.equal(remoteBin.headers.get("x-content-type-options"), "nosniff");
 	assert.equal(await remoteBin.text(), "GZ");
+
+	// Peer A2A artifact route follows the same safe attachment rules.
+	assert.ok(MEDIA.some((m) => m.test("/peers/mbp2/artifacts/art_peer_12345")));
+	const peerBin = await mediaFromDaemon(daemon, "GET", "/peers/mbp2/artifacts/art_peer_12345", "");
+	assert.equal(peerBin.status, 200);
+	assert.match(peerBin.headers.get("content-disposition") ?? "", /^attachment;/);
+	assert.equal(peerBin.headers.get("x-content-type-options"), "nosniff");
+	assert.equal(await peerBin.text(), "GZP");
 });

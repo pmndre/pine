@@ -243,11 +243,13 @@ export function A2ATaskCardView({
 	task,
 	agentName,
 	onCancel,
+	resolveArtifactUrl,
 	className,
 }: {
 	task: A2ATask;
 	agentName?: string;
 	onCancel?: () => void;
+	resolveArtifactUrl?: (artifactId: string, inline: boolean) => string;
 	className?: string;
 }) {
 	const resolvedAgent =
@@ -294,7 +296,7 @@ export function A2ATaskCardView({
 			{task.artifacts && task.artifacts.length > 0 ? (
 				<div className="flex flex-col gap-2">
 					{task.artifacts.map((artifact) => (
-						<ArtifactCardView key={artifact.artifactId} artifact={artifact} />
+						<ArtifactCardView key={artifact.artifactId} artifact={artifact} resolveArtifactUrl={resolveArtifactUrl} />
 					))}
 				</div>
 			) : isActive ? (

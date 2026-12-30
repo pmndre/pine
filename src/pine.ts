@@ -186,8 +186,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const awake = new AwakeClock();
 	startup.defer(() => awake.stop());
-	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
 	const artifacts = new ArtifactStore({ dir: path.join(cfg.dataDir, "artifacts") });
+	const peers = new PeerManager({ cfg, bus, log: log.child("peers"), artifacts });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents"), awake });
 	agents.artifacts = artifacts;
 	const push = new PushService({ cfg, bus, approvals, agents, log: log.child("push") });

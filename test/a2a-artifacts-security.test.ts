@@ -503,4 +503,91 @@ describe("shared room artifact authorization, stripping, and revocation (Rule 15
 			rmDir(dataDir);
 		}
 	});
+
+	it("RemoteShareManager remembers chunked a2a.send pine-a2a:// artifacts, pulls with SHA-256 verification, and clears on leave", async () => {
+		const dataDir = makeTempDir("pine-remote-a2a-ref-");
+		const hostDir = makeTempDir("pine-host-a2a-ref-");
+		try {
+			const guestId = generatePeerIdentity();
+			const hostId = generatePeerIdentity();
+			const hostStore = new ArtifactStore({ dir: path.join(hostDir, "artifacts") });
+			const payload = crypto.randomBytes(INLINE_A2A_ARTIFACT_BYTES + 20_000);
+			const staged = hostStore.stageFromBuffer(payload, {
+				name: "a2a-big.gz",
+				scope: { kind: "a2a", grantId: "g-a2a-ref", taskId: "task-1" },
+			});
+			const filePart = buildA2AFilePart(staged);
+			const [guestStream, hostStream] = duplexPair();
+			const mgr = new RemoteShareManager({
+				dataDir,
+				identity: guestId,
+				dial: async () => guestStream,
+			});
+
+			const serverReady = (async () => {
+				const auth = await authenticateChannel(hostStream, hostId, () => ({
+					accept: true,
+					peerId: guestId.peerId,
+					publicKey: guestId.publicKey,
+					meta: { grantId: "g-a2a-ref", role: "chat" },
+				}));
+				return new PeerChannel(hostStream, auth.reader, async (method, params) => {
+					if (method === "share.snapshot") {
+						return {
+							shareId: "g-a2a-ref",
+							title: "A2A Ref Room",
+							role: "chat",
+							hostName: "host",
+							agent: { id: "main" },
+							session: "s1",
+							running: false,
+							turns: [],
+						};
+					}
+					if (method === "a2a.send") {
+						return {
+							task: {
+								id: "task-1",
+								contextId: "ctx-1",
+								status: { state: "TASK_STATE_COMPLETED", timestamp: new Date().toISOString() },
+								artifacts: [buildA2AFileArtifact("file-art-1", [filePart], "files")],
+							},
+						};
+					}
+					if (method === "a2a.artifact_read") {
+						return readArtifactChunk(hostStore, params as Record<string, unknown>, { grantId: "g-a2a-ref" });
+					}
+					throw new PeerError("bad_request", `unsupported ${method}`);
+				});
+			})();
+
+			const secret = crypto.randomBytes(16).toString("base64url");
+			const link = `https://pine.example/#share=${hostId.peerId}.${secret}`;
+			const redeemed = await mgr.redeem(link);
+			const hostCh = await serverReady;
+			try {
+				const sendRes = await mgr.a2aSend(redeemed.id, {
+					agent: "main",
+					message: { messageId: "m1", role: "ROLE_USER", parts: [{ text: "send file" }] },
+				});
+				assert.equal(sendRes.task.status.state, "TASK_STATE_COMPLETED");
+
+				const pulled = await mgr.fetchArtifact(redeemed.id, staged.id);
+				assert.equal(pulled.sha256, sha256Hex(payload));
+				assert.deepEqual(fs.readFileSync(mgr.artifacts.blobPath(pulled.id)), payload);
+
+				mgr.leave(redeemed.id);
+				await assert.rejects(
+					mgr.fetchArtifact(redeemed.id, staged.id),
+					(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+				);
+			} finally {
+				hostCh.close();
+				mgr.stop();
+			}
+		} finally {
+			rmDir(dataDir);
+			rmDir(hostDir);
+		}
+	});
 });

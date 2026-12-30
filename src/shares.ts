@@ -3766,11 +3766,15 @@ export class ShareManager {
 						},
 					};
 				}
+				const ownerTrusted = this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id);
+				const ownerFiles = ownerTrusted && this.isOwnerPeerFilesAllowed(current.id, targetAgent);
 				return await this.provider.a2a.send({
 					grantId: current.id,
 					channelId: conn.channelId,
 					agentId: targetAgent,
 					params: p,
+					trust: ownerTrusted ? "owner" : "untrusted",
+					filesAllowed: ownerFiles,
 					onStatus: (ev) => {
 						if (!channel.isClosed) channel.notify("a2a.status", ev);
 					},

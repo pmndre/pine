@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
-import { DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE, pullArtifactFromChannel } from "./a2a-artifacts.ts";
+import { DEFAULT_A2A_ARTIFACT_OWNER_READ_RATE, extractA2AFileParts, pullArtifactFromChannel } from "./a2a-artifacts.ts";
 import {
 	ARTIFACT_ID_RE,
 	ArtifactStore,
@@ -238,6 +238,7 @@ export class RemoteShareManager {
 	private live = new Map<string, PeerChannel>();
 	private connecting = new Map<string, Promise<PeerChannel>>();
 	private a2aCardCache = new Map<string, { cards: A2AAgentCard[]; refreshedAt: number }>();
+	private a2aArtifactRefs = new Map<string, Map<string, ConversationArtifactMeta>>();
 	private mediaCache = new Map<string, { mime: string; bytes: Buffer }>();
 	private mediaCacheBytes = 0;
 	private mediaInFlight = new Map<string, Promise<{ mime: string; bytes: Buffer }>>();
@@ -933,6 +934,7 @@ export class RemoteShareManager {
 					} catch {}
 					this.artifacts.revokeRemoteShare(id);
 					this.clearMaterializedArtifacts(id);
+					this.a2aArtifactRefs.delete(id);
 					this.save();
 					this.bus?.publish("pine/remote-share-event", { id, kind: "revoked" }, { source: "shares", persist: false });
 					this.emitChanged(id);
@@ -1729,6 +1731,27 @@ export class RemoteShareManager {
 		}
 	}
 
+	private rememberA2ATaskArtifacts(shareId: string, task: A2ATask | undefined): void {
+		if (!task?.artifacts?.length) return;
+		const parts = extractA2AFileParts(task);
+		if (!parts.length) return;
+		let map = this.a2aArtifactRefs.get(shareId);
+		if (!map) {
+			map = new Map();
+			this.a2aArtifactRefs.set(shareId, map);
+		}
+		for (const p of parts) {
+			if (!p.artifactId || !ARTIFACT_ID_RE.test(p.artifactId)) continue;
+			map.set(p.artifactId, {
+				id: p.artifactId,
+				name: p.name,
+				mediaType: p.mediaType,
+				bytes: p.bytes,
+				sha256: p.sha256,
+			});
+		}
+	}
+
 	private findArtifactMetaInSnapshot(rec: RemoteShareRecord, artifactId: string): ConversationArtifactMeta | undefined {
 		const turns = rec.lastSnapshot?.turns ?? [];
 		for (let i = turns.length - 1; i >= 0; i--) {
@@ -1738,7 +1761,7 @@ export class RemoteShareManager {
 				if (item.id === artifactId) return item;
 			}
 		}
-		return undefined;
+		return this.a2aArtifactRefs.get(rec.id)?.get(artifactId);
 	}
 
 	private async pullArtifactFromHostChannel(
@@ -1864,6 +1887,7 @@ export class RemoteShareManager {
 		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		const res = await channel.call<A2ASendResponse>("a2a.send", req, signal);
+		this.rememberA2ATaskArtifacts(id, res?.task);
 		rec.lastSeenAt = this.now();
 		this.save();
 		return res;
@@ -1881,6 +1905,7 @@ export class RemoteShareManager {
 			{ id: taskId, ...(historyLength !== undefined ? { historyLength } : {}) },
 			signal,
 		);
+		this.rememberA2ATaskArtifacts(id, res);
 		rec.lastSeenAt = this.now();
 		this.save();
 		return res;
@@ -1916,6 +1941,7 @@ export class RemoteShareManager {
 		this.activeBoardRuns.delete(id);
 		this.clearMediaCache(id);
 		this.clearMaterializedArtifacts(id);
+		this.a2aArtifactRefs.delete(id);
 		this.artifacts.revokeRemoteShare(id);
 		const ch = this.live.get(id);
 		if (ch) {

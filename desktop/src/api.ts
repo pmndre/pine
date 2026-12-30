@@ -2443,6 +2443,9 @@ export const media = {
 	/** A room file artifact pulled over P2P from a remote live share (`GET /shares/remote/:id/artifacts/:artifactId`). */
 	remoteShareArtifact: (shareId: string, artifactId: string, inline = false) =>
 		`${MEDIA_BASE}/shares/remote/${e(shareId)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
+	/** An A2A file artifact pulled over P2P from a paired peer (`GET /peers/:name/artifacts/:artifactId`). */
+	peerArtifact: (peerName: string, artifactId: string, inline = false) =>
+		`${MEDIA_BASE}/peers/${e(peerName)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
 };
 
 export { MEDIA_THUMB_WIDTHS, type MediaThumbWidth };
