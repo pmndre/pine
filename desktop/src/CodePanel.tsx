@@ -1071,7 +1071,9 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	useEffect(() => {
 		if (!canLiveShareBoard || !tab.liveShareId || !liveShare?.online) return;
-		void store.refreshLiveShareBoards(tab.liveShareId);
+		if (!store.hasLiveShareBoards(tab.liveShareId)) {
+			void store.refreshLiveShareBoards(tab.liveShareId);
+		}
 	}, [canLiveShareBoard, tab.liveShareId, liveShare?.online]);
 	const hasParticipants = hasParticipantsForTab(tab);
 	const participantsCount = participantsCountForTab(tab);

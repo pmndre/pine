@@ -303,7 +303,9 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 			remoteBoardFetchKeyRef.current = "";
 			return;
 		}
-		void store.refreshLiveShareBoards(share.id);
+		if (!store.hasLiveShareBoards(share.id)) {
+			void store.refreshLiveShareBoards(share.id);
+		}
 	}, [share?.id, ownerRoomBoardsAvailable]);
 	useEffect(() => {
 		setRemoteBoardItems({});

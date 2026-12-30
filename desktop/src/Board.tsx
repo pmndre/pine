@@ -320,7 +320,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	const [picked, setPicked] = useState<number | undefined>(tab.boardPicked);
 	useEffect(() => setPicked(tab.boardPicked), [tab.key, tab.boardPicked]);
 	useEffect(() => {
-		if (isLiveShare && liveShareId && liveShare?.ownerRoom && liveShare.online && !liveShare.revoked) {
+		if (isLiveShare && liveShareId && liveShare?.ownerRoom && liveShare.online && !liveShare.revoked && !store.hasLiveShareBoards(liveShareId)) {
 			void store.refreshLiveShareBoards(liveShareId);
 		}
 	}, [isLiveShare, liveShareId, liveShare?.ownerRoom, liveShare?.online, liveShare?.revoked]);

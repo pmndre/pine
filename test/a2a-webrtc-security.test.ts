@@ -812,7 +812,7 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 		}
 	});
 
-	it("enforces owner-peer trust, room-board isolation, runKey ownership, untrusted-join release, and disconnect grace expiry for room.board.*", async (t) => {
+	it("enforces owner-peer trust, room-board isolation, runKey ownership, untrusted-join release, and disconnect grace expiry for share.board_*", async (t) => {
 		const boardSecret = "ROOM_BOARD_TOP_SECRET_VALUE_999";
 		const host = await harness({
 			files: { ".env": `ROOM_BOARD_SECRET=${boardSecret}\n` },
@@ -885,7 +885,7 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 		);
 
-		// 2. Paired viewer-role grant cannot access room.board.* even on an owner-peer room.
+		// 2. Paired viewer-role grant cannot access share.board_* even on an owner-peer room, and share.snapshot omits boards.
 		const viewerInv = host.pine.shares.createInvite("social", "shared-board-room", {
 			service: "https://pine.example",
 			peerId: host.pine.peers.identity.peerId,
@@ -907,8 +907,10 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 		await vServer;
 		const viewerCh = new PeerChannel(vc, vAuth.reader, async () => undefined);
 		try {
+			const viewerSnap = await viewerCh.call<{ boards?: unknown }>("share.snapshot", {});
+			assert.equal(viewerSnap.boards, undefined, "viewer snapshot must omit boards");
 			await assert.rejects(
-				() => viewerCh.call("room.board.read", { agentId: "social" }),
+				() => viewerCh.call("share.board_read", { agentId: "social" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
 		} finally {
@@ -932,7 +934,7 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 			text: `Render PR #900 with token ${boardSecret}`,
 		});
 		assert.equal(posted.item.by, "social:mm");
-		assert.ok(!posted.item.text.includes(boardSecret), "host must redact secrets on room.board.post");
+		assert.ok(!posted.item.text.includes(boardSecret), "host must redact secrets on share.board_mutate post");
 
 		const claimed = await worker.pine.remoteShares.boardClaim(joined.id, {
 			agentId: "social",
@@ -966,19 +968,21 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 			(e: unknown) => e instanceof PeerError,
 		);
 
-		// 5. Untrusted guest joining the room immediately reopens held remote claims AND blocks room.board.* for all peers.
+		// 5. Untrusted guest joining the room immediately reopens held remote claims AND blocks share.board_* for all peers.
 		const outsider = await connectGuest(host, "social", "shared-board-room", "chat", "outsider");
 		try {
 			const reopened = host.pine.agents.boards.item(posted.item.id);
 			assert.equal(reopened?.state, "open", "untrusted join must immediately reopen all remote room board leases");
 			assert.equal(reopened?.holder, undefined);
 
+			const outsiderSnap = await outsider.channel.call<{ boards?: unknown }>("share.snapshot", {});
+			assert.equal(outsiderSnap.boards, undefined, "untrusted guest snapshot must omit boards");
 			await assert.rejects(
-				() => outsider.channel.call("room.board.read", { agentId: "social" }),
+				() => outsider.channel.call("share.board_read", { agentId: "social" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
 			await assert.rejects(
-				() => outsider.channel.call("room.board.claim", { agentId: "social", runKey: "evil-1" }),
+				() => outsider.channel.call("share.board_mutate", { op: "claim", agentId: "social", runKey: "evil-1" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
 			await assert.rejects(
@@ -1030,8 +1034,8 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 		await gServer;
 		const gCh = new PeerChannel(gc, gAuth.reader, async () => undefined);
 		await gCh.call("share.agent_join", { agent: "social" });
-		const gPost = await gCh.call<{ item: { id: number } }>("room.board.post", { agentId: "social", kind: "task", text: "grace-task" });
-		await gCh.call("room.board.claim", { agentId: "social", runKey: "grace-run", id: gPost.item.id });
+		const gPost = await gCh.call<{ item: { id: number } }>("share.board_mutate", { op: "post", agentId: "social", kind: "task", text: "grace-task" });
+		await gCh.call("share.board_mutate", { op: "claim", agentId: "social", runKey: "grace-run", id: gPost.item.id });
 		assert.equal(graceBoards.item(gPost.item.id)?.state, "taken");
 
 		// Drop the channel abruptly without releasing the claim.
@@ -1104,7 +1108,8 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 		const joined = await worker.pine.remoteShares.redeem(chatInv.link, { displayName: "mm" });
 		await worker.pine.remoteShares.runLocalAgent(joined.id, "social", mockMsg([{ text: "joined" }], "join"));
 
-		// 1. room.board.list starts empty and never leaks agent/global/other-session boards.
+		// 1. share.board_list starts empty and never leaks agent/global/other-session boards; snapshot.boards is seeded as [].
+		assert.deepEqual(joined.snapshot?.boards, []);
 		const initialList = await worker.pine.remoteShares.boardList(joined.id, { agentId: "social" });
 		assert.deepEqual(initialList.boards, []);
 
@@ -1221,15 +1226,15 @@ describe("A2A v1.0 over WebRTC security invariants (PeerChannel & sandbox)", () 
 		assert.ok(host.pine.agents.boards.item(globalTask.id), "global-scoped renders board must remain untouched");
 		assert.ok(host.pine.agents.boards.item(otherSessionTask.id), "other-session renders board must remain untouched");
 
-		// 10. Untrusted guest join blocks room.board.list and room.board.remove as well.
+		// 10. Untrusted guest join blocks share.board_list and share.board_mutate remove as well.
 		const outsider = await connectGuest(host, "social", "multi-sec-room", "chat", "outsider");
 		try {
 			await assert.rejects(
-				() => outsider.channel.call("room.board.list", { agentId: "social" }),
+				() => outsider.channel.call("share.board_list", { agentId: "social" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
 			await assert.rejects(
-				() => outsider.channel.call("room.board.remove", { agentId: "social", board: "qa" }),
+				() => outsider.channel.call("share.board_mutate", { op: "remove", agentId: "social", board: "qa" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
 			await assert.rejects(

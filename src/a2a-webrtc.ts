@@ -712,7 +712,7 @@ export class A2AWebRTCHost implements ShareA2AProvider {
 			trust: effectiveTrust,
 			kind: effectiveTrust === "owner" ? "delegate" : "event",
 			...(effectiveTrust === "owner" && opts.level ? { level: opts.level } : {}),
-			...(effectiveTrust === "owner" && opts.room?.remoteShareId ? { remoteRoomShareId: opts.room.remoteShareId } : {}),
+			...(effectiveTrust === "owner" && opts.room?.remoteShareId ? { canvasTarget: { kind: "remote" as const, shareId: opts.room.remoteShareId } } : {}),
 			...(opts.room?.images?.length ? { contextImages: opts.room.images } : {}),
 			label: `a2a:${id}`,
 		});

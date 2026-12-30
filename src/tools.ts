@@ -4605,12 +4605,11 @@ ${found.description}`,
 			if (!item || !board || !boards.may(board, who)) throw new Error(`there is no #${id} on a board of yours. board_read shows what there is.`);
 			return { item, board };
 		};
-		/** When this owner-trusted run executes inside a locally-verified owner-peer shared room, default board calls route transparently to the host's SQLite room board. */
+		/** When this owner-trusted run executes inside a locally-verified owner-peer shared room, local board calls route transparently to the host's SQLite room boards. */
 		const activeRemoteRoomShareId = (): string | undefined => {
 			if (live.trust !== "owner" || profile.leaf) return undefined;
-			const sid = live.current?.task.meta.remoteRoomShareId;
-			if (!sid) return undefined;
-			return manager.remoteShares?.isOwnerPeerHost(sid, agent.id) ? sid : undefined;
+			const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
+			return manager.remoteBoardShareOf(agent.id, session, live.current?.task);
 		};
 		const remoteBoardLabel = (sid: string, name?: string) => manager.remoteShares?.roomBoardLabel(sid, name) ?? (name ? `room board "${name}"` : "the shared room board");
 		const shownRemote = (label: string, items: BoardItem[]) => {

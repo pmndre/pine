@@ -404,6 +404,8 @@ export interface GuestSnapshot {
 	workingAgents?: ShareAgentWorkingState[];
 	canvas?: CanvasSessionState;
 	hasDesign?: boolean;
+	/** Host's local room boards (populated only for verified owner-peer `"chat"` grants). */
+	boards?: RoomBoardBrief[];
 	cursors?: SurfaceCursor[];
 }
 
@@ -523,7 +525,7 @@ export interface ShareDataProvider {
 	peerTrust?(peerId: string, agentId?: string): { owner: boolean; peerName?: string };
 	/** Effective mode ceiling for an owner-trusted room conversation. */
 	sessionLevel?(agent: string, session: string): Level | undefined;
-	/** Host's authoritative SQLite Boards store for owner-peer distributed room boards (`room.board.*`). */
+	/** Host's authoritative SQLite Boards store for owner-peer distributed room boards (`share.board_*`). */
 	boards?: Boards;
 	/** Optional host-side board action hook (also cancels any host sub-agent working on the item). */
 	boardAct?(itemId: number, action: "reopen" | "answer" | "done" | "remove", text?: string): void;
@@ -1470,14 +1472,23 @@ export class ShareManager {
 		}
 	}
 
+	private listRoomBoardBriefs(agent: string, session: string): RoomBoardBrief[] {
+		const boards = this.provider?.boards;
+		if (!boards) return [];
+		return boards
+			.list()
+			.filter((b) => b.scope === "local" && b.agent === agent && b.session === session)
+			.sort((a, b) => (a.name === "" ? -1 : b.name === "" ? 1 : a.name.localeCompare(b.name)))
+			.map((b) => ({ id: b.id, name: b.name, counts: boards.counts(b.id) }));
+	}
+
 	/** Notify connected owner-peer grants in `(agent, session)` that a local room board changed. */
 	notifyBoardChanged(
 		agent: string,
 		session: string,
 		ev: { what: RoomBoardUpdateEvent["what"]; boardId: number; boardName: string; itemId?: number },
 	): void {
-		const boards = this.provider?.boards;
-		if (!boards || !this.isOwnerPeerRoom(agent, session)) return;
+		if (!this.provider?.boards || !this.isOwnerPeerRoom(agent, session)) return;
 		const targets: PeerChannel[] = [];
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session || g.role !== "chat" || !this.isOwnerPeerGrant(g.id)) continue;
@@ -1488,17 +1499,12 @@ export class ShareManager {
 			}
 		}
 		if (!targets.length) return;
-		const list: RoomBoardBrief[] = boards
-			.list()
-			.filter((b) => b.scope === "local" && b.agent === agent && b.session === session)
-			.sort((a, b) => (a.name === "" ? -1 : b.name === "" ? 1 : a.name.localeCompare(b.name)))
-			.map((b) => ({ id: b.id, name: b.name, counts: boards.counts(b.id) }));
 		const payload: RoomBoardUpdateEvent = {
 			what: ev.what,
 			boardId: ev.boardId,
 			boardName: ev.boardName,
 			...(ev.itemId !== undefined ? { itemId: ev.itemId } : {}),
-			boards: list,
+			boards: this.listRoomBoardBriefs(agent, session),
 		};
 		for (const ch of targets) {
 			try {
@@ -2715,6 +2721,9 @@ export class ShareManager {
 				const cursors = this.provider.canvasListCursors?.(current.agent, current.session);
 				if (cursors?.length) snapshot.cursors = cursors;
 				snapshot.hasDesign = Boolean(this.provider.designSnapshot?.(current.agent, current.session));
+				if (current.role === "chat" && this.isOwnerPeerRoom(current.agent, current.session) && this.isOwnerPeerGrant(current.id)) {
+					snapshot.boards = this.listRoomBoardBriefs(current.agent, current.session);
+				}
 				conn.allowedMedia = allowedMedia;
 				conn.wsMedia = wsMedia;
 				return snapshot;
@@ -3591,7 +3600,7 @@ export class ShareManager {
 				}
 				return await this.provider.a2a.exportBundle(targetAgent);
 			}
-			if (method.startsWith("room.board.")) {
+			if (method === "share.board_list" || method === "share.board_read" || method === "share.board_mutate" || method === "share.board_release") {
 				const boards = this.provider?.boards;
 				if (!boards) {
 					throw new PeerError("internal", "room board is unavailable on host");
@@ -3628,6 +3637,7 @@ export class ShareManager {
 					return { agentId: aid, actor: `${aid}:${current.device}` };
 				};
 				const cleanTainted = typeof p.tainted === "string" && p.tainted.trim() ? p.tainted.trim().slice(0, 120) : undefined;
+				const hasBoardParam = p.board !== undefined && p.board !== null && String(p.board).trim() !== "";
 				const parseRoomBoardName = (raw: unknown): string => {
 					if (raw === undefined || raw === null || String(raw).trim() === "") return "";
 					try {
@@ -3638,12 +3648,7 @@ export class ShareManager {
 				};
 				const isRoomBoard = (b: Board | undefined): b is Board =>
 					Boolean(b && b.scope === "local" && b.agent === current.agent && b.session === current.session);
-				const listRoomBoards = (): Board[] =>
-					boards
-						.list()
-						.filter(isRoomBoard)
-						.sort((a, b) => (a.name === "" ? -1 : b.name === "" ? 1 : a.name.localeCompare(b.name)));
-				const requireRoomBoardItem = (rawId: unknown, expectedBoardId?: number) => {
+				const requireRoomBoardItem = (rawId: unknown, expectedBoardId?: number, expectedBoardName?: string) => {
 					const id = Number(rawId);
 					if (!Number.isInteger(id) || id <= 0) throw new PeerError("bad_request", "valid item id required");
 					const item = boards.item(id);
@@ -3654,54 +3659,39 @@ export class ShareManager {
 					if (expectedBoardId !== undefined && item.board !== expectedBoardId) {
 						throw new PeerError("bad_request", `item #${id} belongs to another board in this room`);
 					}
+					if (expectedBoardName !== undefined && roomBoard.name !== expectedBoardName) {
+						throw new PeerError("forbidden", `item #${id} is not on board "${expectedBoardName}"`);
+					}
 					return { roomBoard, item };
 				};
 
-				if (method === "room.board.list") {
+				if (method === "share.board_list") {
 					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(false);
-					const list: RoomBoardBrief[] = listRoomBoards().map((b) => ({
-						id: b.id,
-						name: b.name,
-						counts: boards.counts(b.id),
-					}));
-					return { boards: list } satisfies RoomBoardListResponse;
+					return { boards: this.listRoomBoardBriefs(current.agent, current.session) } satisfies RoomBoardListResponse;
 				}
 
-				if (method === "room.board.read") {
+				if (method === "share.board_read") {
 					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(false);
-					const hasBoardParam = p.board !== undefined && p.board !== null && String(p.board).trim() !== "";
 					const wantedName = parseRoomBoardName(p.board);
 					if (p.id !== undefined) {
-						const { roomBoard, item } = requireRoomBoardItem(p.id);
-						if (hasBoardParam && roomBoard.name !== wantedName) {
-							throw new PeerError("forbidden", `item #${item.id} is not on board "${wantedName}"`);
-						}
-						const counts = boards.counts(roomBoard.id);
+						const { roomBoard, item } = requireRoomBoardItem(p.id, undefined, hasBoardParam ? wantedName : undefined);
 						const about = item.kind === "task" ? boards.items(roomBoard.id, { about: item.id }).map(cleanItem) : [];
-						return {
-							boardId: roomBoard.id,
-							boardName: roomBoard.name,
-							counts,
-							items: [],
-							item: cleanItem(item),
-							about,
-						} satisfies RoomBoardReadResponse;
+						return { boardId: roomBoard.id, boardName: roomBoard.name, counts: boards.counts(roomBoard.id), items: [], item: cleanItem(item), about } satisfies RoomBoardReadResponse;
 					}
 					const roomBoard = boards.find("local", current.agent, current.session, wantedName);
 					if (!roomBoard) {
-						const emptyCounts: Counts = { open: 0, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 };
-						return { counts: emptyCounts, items: [] } satisfies RoomBoardReadResponse;
+						return { counts: { open: 0, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 }, items: [] } satisfies RoomBoardReadResponse;
 					}
-					const counts = boards.counts(roomBoard.id);
-					return {
-						boardId: roomBoard.id,
-						boardName: roomBoard.name,
-						counts,
-						items: boards.items(roomBoard.id).map(cleanItem),
-					} satisfies RoomBoardReadResponse;
+					return { boardId: roomBoard.id, boardName: roomBoard.name, counts: boards.counts(roomBoard.id), items: boards.items(roomBoard.id).map(cleanItem) } satisfies RoomBoardReadResponse;
 				}
 
-				if (method === "room.board.post") {
+				if (method === "share.board_release") {
+					return { released: this.releaseRemoteBoardRun(current.id, p.runKey) };
+				}
+
+				// share.board_mutate: single dispatcher for all board writes & leases
+				const op = typeof p.op === "string" ? p.op : "";
+				if (op === "post") {
 					const actor = typeof p.agentId === "string" && p.agentId.trim() ? resolveActor(true).actor : "owner";
 					const kind = p.kind === "task" || p.kind === "note" ? p.kind : undefined;
 					if (!kind) throw new PeerError("bad_request", 'kind must be "task" or "note"');
@@ -3718,114 +3708,64 @@ export class ShareManager {
 					} catch (e) {
 						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
 					}
-					const after = Array.isArray(p.after)
-						? p.after.map(Number).filter((n) => Number.isInteger(n) && n > 0)
-						: undefined;
-					if (after?.length) {
-						for (const dep of after) requireRoomBoardItem(dep, roomBoard.id);
-					}
-					let about: number | undefined;
-					if (p.about !== undefined) {
-						about = requireRoomBoardItem(p.about, roomBoard.id).item.id;
-					}
+					const after = Array.isArray(p.after) ? p.after.map(Number).filter((n) => Number.isInteger(n) && n > 0) : undefined;
+					if (after?.length) for (const dep of after) requireRoomBoardItem(dep, roomBoard.id);
+					const about = p.about !== undefined ? requireRoomBoardItem(p.about, roomBoard.id).item.id : undefined;
 					try {
-						const item = boards.post(roomBoard, {
-							kind,
-							text: scrub(text),
-							after,
-							about,
-							by: actor,
-							trust: "owner",
-							tainted: cleanTainted,
-						});
-						return {
-							item: cleanItem(item),
-							boardName: roomBoard.name,
-							...(!existing ? { created: true } : {}),
-						} satisfies RoomBoardPostResponse;
+						const item = boards.post(roomBoard, { kind, text: scrub(text), after, about, by: actor, trust: "owner", tainted: cleanTainted });
+						return { item: cleanItem(item), boardName: roomBoard.name, ...(!existing ? { created: true } : {}) } satisfies RoomBoardPostResponse;
 					} catch (e) {
 						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
 					}
 				}
-
-				if (method === "room.board.claim") {
+				if (op === "claim") {
 					const { actor } = resolveActor(true);
 					const runNum = this.remoteBoardRunOf(current, p.runKey);
-					const hasBoardParam = p.board !== undefined && p.board !== null && String(p.board).trim() !== "";
 					const wantedName = parseRoomBoardName(p.board);
 					let roomBoard: Board | undefined;
 					let taskId: number | undefined;
 					if (p.id !== undefined) {
-						const resolved = requireRoomBoardItem(p.id);
-						if (hasBoardParam && resolved.roomBoard.name !== wantedName) {
-							throw new PeerError("forbidden", `item #${resolved.item.id} is not on board "${wantedName}"`);
-						}
+						const resolved = requireRoomBoardItem(p.id, undefined, hasBoardParam ? wantedName : undefined);
 						roomBoard = resolved.roomBoard;
 						taskId = resolved.item.id;
 					} else {
 						roomBoard = boards.find("local", current.agent, current.session, wantedName);
 						if (!roomBoard) {
-							return {
-								boardMissing: true,
-								reason: wantedName ? `there is no board "${wantedName}" in this room` : "no task on this board is ready to be taken",
-							} satisfies RoomBoardClaimResponse;
+							return { boardMissing: true, reason: wantedName ? `there is no board "${wantedName}" in this room` : "no task on this board is ready to be taken" } satisfies RoomBoardClaimResponse;
 						}
 					}
 					const got = boards.claim(roomBoard, { id: taskId, holder: actor, run: runNum });
-					if (typeof got === "string") {
-						return { boardName: roomBoard.name, reason: got } satisfies RoomBoardClaimResponse;
-					}
-					const about = boards.items(roomBoard.id, { about: got.id }).map(cleanItem);
-					return { item: cleanItem(got), boardName: roomBoard.name, about } satisfies RoomBoardClaimResponse;
+					if (typeof got === "string") return { boardName: roomBoard.name, reason: got } satisfies RoomBoardClaimResponse;
+					return { item: cleanItem(got), boardName: roomBoard.name, about: boards.items(roomBoard.id, { about: got.id }).map(cleanItem) } satisfies RoomBoardClaimResponse;
 				}
-
-				if (method === "room.board.progress") {
+				if (op === "progress") {
 					resolveActor(true);
 					const runNum = this.remoteBoardRunOf(current, p.runKey);
 					const { item } = requireRoomBoardItem(p.id);
 					try {
-						const progress = normalizeProgress(p.progress);
-						const updated = boards.setProgress(item.id, progress, {
-							run: runNum,
-							tainted: cleanTainted,
-							untrusted: false,
-						});
+						const updated = boards.setProgress(item.id, normalizeProgress(p.progress), { run: runNum, tainted: cleanTainted, untrusted: false });
 						return { item: cleanItem(updated) } satisfies RoomBoardItemResponse;
 					} catch (e) {
 						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
 					}
 				}
-
-				if (method === "room.board.done") {
+				if (op === "done") {
 					resolveActor(true);
 					const runNum = this.remoteBoardRunOf(current, p.runKey);
 					const { item } = requireRoomBoardItem(p.id);
-					const outcome =
-						p.outcome === "done" || p.outcome === "failed" || p.outcome === "blocked" || p.outcome === "open"
-							? p.outcome
-							: "done";
+					const outcome = p.outcome === "done" || p.outcome === "failed" || p.outcome === "blocked" || p.outcome === "open" ? p.outcome : "done";
 					try {
-						if (outcome === "open") {
-							const reopened = boards.reopen(item.id, { run: runNum });
-							return { item: cleanItem(reopened) } satisfies RoomBoardItemResponse;
-						}
+						if (outcome === "open") return { item: cleanItem(boards.reopen(item.id, { run: runNum })) } satisfies RoomBoardItemResponse;
 						const resultText = typeof p.result === "string" ? p.result.trim() : "";
-						if (!resultText) {
-							throw new PeerError("bad_request", "result required");
-						}
-						const settled = boards.settle(item.id, outcome, scrub(resultText), {
-							run: runNum,
-							tainted: cleanTainted,
-							untrusted: false,
-						});
+						if (!resultText) throw new PeerError("bad_request", "result required");
+						const settled = boards.settle(item.id, outcome, scrub(resultText), { run: runNum, tainted: cleanTainted, untrusted: false });
 						return { item: cleanItem(settled) } satisfies RoomBoardItemResponse;
 					} catch (e) {
 						if (e instanceof PeerError) throw e;
 						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
 					}
 				}
-
-				if (method === "room.board.answer") {
+				if (op === "answer") {
 					const { actor } = resolveActor(true);
 					const { roomBoard, item } = requireRoomBoardItem(p.id);
 					if (item.kind !== "task") throw new PeerError("bad_request", `#${item.id} is a note, not a task`);
@@ -3833,13 +3773,12 @@ export class ShareManager {
 					const text = typeof p.text === "string" ? p.text.trim() : "";
 					if (!text) throw new PeerError("bad_request", "answer text required");
 					const safeText = scrub(text);
-					const question = item.result;
 					const answered = boards.answer(item.id, safeText, { by: actor, trust: "owner", tainted: cleanTainted });
 					const alsoOpened: number[] = [];
 					const notedTasks: number[] = [];
 					if (p.all === true) {
-						const others = boards.items(roomBoard.id, { kind: "task" }).filter((t) => t.id !== item.id);
-						for (const t of others) {
+						for (const t of boards.items(roomBoard.id, { kind: "task" })) {
+							if (t.id === item.id) continue;
 							if (t.state === "blocked") {
 								boards.answer(t.id, safeText, { by: actor, trust: "owner", tainted: cleanTainted });
 								alsoOpened.push(t.id);
@@ -3851,7 +3790,7 @@ export class ShareManager {
 							boards.post(roomBoard, {
 								kind: "note",
 								text: safeText,
-								data: { tasks: notedTasks, ...(question ? { question: question.slice(0, 600), of: item.id } : {}) },
+								data: { tasks: notedTasks, ...(item.result ? { question: item.result.slice(0, 600), of: item.id } : {}) },
 								by: actor,
 								trust: "owner",
 								tainted: cleanTainted,
@@ -3860,45 +3799,21 @@ export class ShareManager {
 					}
 					return { item: cleanItem(answered), alsoOpened, notedTasks } satisfies RoomBoardAnswerResponse;
 				}
-
-				if (method === "room.board.remove") {
+				if (op === "remove") {
 					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(true);
-					const hasBoardParam = p.board !== undefined && p.board !== null && String(p.board).trim() !== "";
 					const wantedName = parseRoomBoardName(p.board);
 					if (p.id !== undefined) {
-						const { roomBoard, item } = requireRoomBoardItem(p.id);
-						if (hasBoardParam && roomBoard.name !== wantedName) {
-							throw new PeerError("forbidden", `item #${item.id} is not on board "${wantedName}"`);
-						}
-						let removed: boolean;
-						if (this.provider?.boardAct) {
-							this.provider.boardAct(item.id, "remove");
-							removed = true;
-						} else {
-							removed = boards.removeItem(item.id);
-						}
-						return {
-							removed,
-							boardId: roomBoard.id,
-							boardName: roomBoard.name,
-							item: cleanItem(item),
-						} satisfies RoomBoardRemoveResponse;
+						const { roomBoard, item } = requireRoomBoardItem(p.id, undefined, hasBoardParam ? wantedName : undefined);
+						const removed = this.provider?.boardAct ? (this.provider.boardAct(item.id, "remove"), true) : boards.removeItem(item.id);
+						return { removed, boardId: roomBoard.id, boardName: roomBoard.name, item: cleanItem(item) } satisfies RoomBoardRemoveResponse;
 					}
 					const roomBoard = boards.find("local", current.agent, current.session, wantedName);
-					if (!roomBoard) {
-						return { removed: false } satisfies RoomBoardRemoveResponse;
-					}
+					if (!roomBoard) return { removed: false } satisfies RoomBoardRemoveResponse;
 					const counts = boards.counts(roomBoard.id);
 					const removed = this.provider?.boardRemove ? this.provider.boardRemove(roomBoard.id) : boards.remove(roomBoard.id);
-					return {
-						removed,
-						boardId: roomBoard.id,
-						boardName: roomBoard.name,
-						counts,
-					} satisfies RoomBoardRemoveResponse;
+					return { removed, boardId: roomBoard.id, boardName: roomBoard.name, counts } satisfies RoomBoardRemoveResponse;
 				}
-
-				if (method === "room.board.act") {
+				if (op === "act") {
 					if (typeof p.agentId === "string" && p.agentId.trim()) resolveActor(true);
 					const { item } = requireRoomBoardItem(p.id);
 					const action = p.action === "reopen" || p.action === "answer" || p.action === "done" || p.action === "remove" ? p.action : undefined;
@@ -3924,13 +3839,7 @@ export class ShareManager {
 						throw new PeerError("bad_request", e instanceof Error ? e.message : String(e));
 					}
 				}
-
-				if (method === "room.board.release_run") {
-					const released = this.releaseRemoteBoardRun(current.id, p.runKey);
-					return { released };
-				}
-
-				throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
+				throw new PeerError("bad_request", `unknown room board op "${op}"`);
 			}
 			throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
 		}, (method, params) => {
@@ -3940,7 +3849,7 @@ export class ShareManager {
 				this.handleGuestA2ANotification(current.id, method, params);
 				return;
 			}
-			if (method === "room.board.release_run") {
+			if (method === "share.board_release") {
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
 				this.releaseRemoteBoardRun(current.id, p?.runKey);
 				return;

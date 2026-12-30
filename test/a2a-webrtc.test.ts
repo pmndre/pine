@@ -697,7 +697,7 @@ describe("A2A v1.0 over WebRTC PeerChannel end-to-end", () => {
 		while (mbp2.pine.agents.boards.item(t3.id)?.state === "taken" && Date.now() < releaseDeadline) {
 			await new Promise((r) => setTimeout(r, 25));
 		}
-		assert.equal(mbp2.pine.agents.boards.item(t3.id)?.state, "open", "boardsAfter must release unreturned remote claims via room.board.release_run");
+		assert.equal(mbp2.pine.agents.boards.item(t3.id)?.state, "open", "boardsAfter must release unreturned remote claims via share.board_release");
 		assert.equal(mbp2.pine.agents.boards.item(t3.id)?.holder, undefined);
 	});
 
