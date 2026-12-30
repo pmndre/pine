@@ -1174,11 +1174,18 @@ export class ShareManager {
 	private nextRemoteBoardRunId = -1;
 	private remoteBoardRuns = new Map<string, number>();
 	private remoteBoardRunMeta = new Map<number, { grantId: string; agent: string; session: string; runKey: string }>();
-	private remoteBoardDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	private remoteBoardLeaseGraceMs: number;
+	private remoteBoardDisconnectTimers = new Map<string, () => void>();
+	private scheduleGrace: (fn: () => void, ms: number) => () => void;
 	private rateLimiter: RateLimiter;
 
-	constructor(opts: { dataDir: string; bus?: Bus; log?: Logger; now?: () => number; provider?: ShareDataProvider; remoteBoardLeaseGraceMs?: number }) {
+	constructor(opts: {
+		dataDir: string;
+		bus?: Bus;
+		log?: Logger;
+		now?: () => number;
+		provider?: ShareDataProvider;
+		scheduleGrace?: (fn: () => void, ms: number) => () => void;
+	}) {
 		this.dir = path.join(opts.dataDir, "shares");
 		this.mediaDir = path.join(opts.dataDir, "media", "share");
 		this.file = path.join(this.dir, "shares.json");
@@ -1186,7 +1193,13 @@ export class ShareManager {
 		this.log = opts.log;
 		this.now = opts.now ?? (() => Date.now());
 		this.provider = opts.provider;
-		this.remoteBoardLeaseGraceMs = opts.remoteBoardLeaseGraceMs ?? REMOTE_BOARD_LEASE_GRACE_MS;
+		this.scheduleGrace =
+			opts.scheduleGrace ??
+			((fn, ms) => {
+				const timer = setTimeout(fn, ms);
+				timer.unref();
+				return () => clearTimeout(timer);
+			});
 		this.rateLimiter = new RateLimiter(this.now);
 		this.load();
 	}
@@ -1797,9 +1810,9 @@ export class ShareManager {
 	}
 
 	private clearRemoteBoardDisconnectTimer(grantId: string): void {
-		const timer = this.remoteBoardDisconnectTimers.get(grantId);
-		if (timer) {
-			clearTimeout(timer);
+		const cancel = this.remoteBoardDisconnectTimers.get(grantId);
+		if (cancel) {
+			cancel();
 			this.remoteBoardDisconnectTimers.delete(grantId);
 		}
 	}
@@ -3920,14 +3933,13 @@ export class ShareManager {
 				if (!g || !this.isOwnerPeerRoom(g.agent, g.session)) {
 					this.releaseRemoteBoardGrant(grant.id);
 				} else if (!this.remoteBoardDisconnectTimers.has(grant.id)) {
-					const timer = setTimeout(() => {
+					const cancel = this.scheduleGrace(() => {
 						this.remoteBoardDisconnectTimers.delete(grant.id);
 						if (!this.liveByGrant.has(grant.id)) {
 							this.releaseRemoteBoardGrant(grant.id);
 						}
-					}, this.remoteBoardLeaseGraceMs);
-					timer.unref();
-					this.remoteBoardDisconnectTimers.set(grant.id, timer);
+					}, REMOTE_BOARD_LEASE_GRACE_MS);
+					this.remoteBoardDisconnectTimers.set(grant.id, cancel);
 				}
 			}
 			if (g) {
@@ -3998,7 +4010,7 @@ export class ShareManager {
 		for (const grantId of new Set([...this.remoteBoardRunMeta.values()].map((m) => m.grantId))) {
 			this.releaseRemoteBoardGrant(grantId);
 		}
-		for (const timer of this.remoteBoardDisconnectTimers.values()) clearTimeout(timer);
+		for (const cancel of this.remoteBoardDisconnectTimers.values()) cancel();
 		this.remoteBoardDisconnectTimers.clear();
 		for (const [grantId, set] of [...this.liveByGrant]) {
 			try {
