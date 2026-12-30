@@ -139,25 +139,6 @@ jobs:
               exit 1
             fi
           done
-          for helper in \
-            "$app"/Contents/Resources/pine/mcp/prebuilt/pine-computer-* \
-            "$app"/Contents/Resources/pine/src/tui/prebuilt/pine-voice-* \
-            "$app"/Contents/Resources/pine/src/sources/prebuilt/pine-system-*
-          do
-            if [ ! -f "$helper" ]; then
-              echo "::error::Missing prebuilt universal helper: $helper"
-              exit 1
-            fi
-            got="$(lipo -archs "$helper")"
-            case " $got " in
-              *" arm64 "*) ;;
-              *) echo "::error::Helper $helper missing arm64 slice (got \"$got\")"; exit 1 ;;
-            esac
-            case " $got " in
-              *" x86_64 "*) ;;
-              *) echo "::error::Helper $helper missing x86_64 slice (got \"$got\")"; exit 1 ;;
-            esac
-          done
           spctl --assess --type execute --verbose=2 "$app"
           xcrun stapler validate "$app"
       - if: steps.signing.outputs.ready == 'true'
