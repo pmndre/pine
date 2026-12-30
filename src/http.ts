@@ -754,6 +754,37 @@ export class HttpServer {
 						if (!item) throw new HttpError(404, "live reference not found");
 						return send(200, item);
 					}
+					if (parts.length === 5 && parts[3] === "artifacts" && parts[4]) {
+						const artifactId = parts[4];
+						if (!ARTIFACT_ID_RE.test(artifactId)) throw new HttpError(400, "invalid artifactId");
+						res.setTimeout(0);
+						const gone = new AbortController();
+						const onClose = () => {
+							if (!res.writableEnded) gone.abort();
+						};
+						res.once("close", onClose);
+						try {
+							const rec = await this.remoteShares.fetchArtifact(parts[2], artifactId, gone.signal);
+							res.off("close", onClose);
+							return await this.sendArtifactFile(req, res, rec, this.remoteShares.artifacts.blobPath(rec.id), q.get("inline") === "1");
+						} catch (err) {
+							res.off("close", onClose);
+							if (err instanceof PeerError) {
+								const status =
+									err.code === "bad_request"
+										? 400
+										: err.code === "forbidden"
+											? 403
+											: err.code === "rate_limited"
+												? 429
+												: err.code === "offline"
+													? 503
+													: 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
 					if (parts.length === 4 && parts[3] === "media") {
 						const ref = q.get("ref") ?? "";
 						if (!ref) throw new HttpError(400, "ref required");
