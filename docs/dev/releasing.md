@@ -43,7 +43,7 @@ there would stand in for all the commits it brought.
 A release from `main` also gets the Pine app, attached to its GitHub release as a disk image
 for each kind of Mac, with what the app updates itself from: the app zipped after notarisation
 (`Pine-<version>-<arch>.zip`) and its Squirrel.Mac feed (`Pine-<arch>.json`, made by
-`desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The jobs `app-arm64` (with an automatic `app-arm64-retry` on runner-acquisition timeout) and `app-x64` in
+`desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The jobs `app-arm64` and `app-x64` in
 `release.yml` (calling `release-mac.yml`, with `app-x64` waiting for `app-arm64` so Apple Silicon builds and uploads first) both run on `macos-15-intel` to avoid GitHub's hosted macOS arm64 runner starvation while keeping the arm64 pool free for TestFlight: `desktop/scripts/pack.mjs --dmg --arch <arch>`, then Mach-O architecture checks on every bundled binary and universal helper plus Apple's own check of the signed app (`spctl` and `stapler`), then the upload. On a manual rebuild without `replace=true`, `release-mac.yml` skips the build up front when all three assets for that architecture are already on the release. The job does not start the app:
 `smoke.mjs` drives its window, and a test that drives the window does not belong in a release,
 where a renamed part of the page holds back the disk images of an app that runs. Run it on a
@@ -142,7 +142,7 @@ The iOS app goes to TestFlight, signed by the maintainer's Apple team
 are the repository variables `IOS_TEAM_ID` and `IOS_BUNDLE_ID` (`dev.pmndre.pine` when it is not
 set), so another maintainer's team takes over by changing those two variables and the three
 secrets below, with no commit. The sideloaded IPA and the Android app stay `dev.pmndre.pine`. The job
-`testflight` in `release.yml` (calling `release-ios.yml`, with an automatic `testflight-retry` if GitHub cancels the `xcode-27` runner acquisition after 15 minutes), for every push to `main` and to `next` and for
+`testflight` in `release.yml`, for every push to `main` and to `next` and for
 `workflow_dispatch`, runs `npm run testflight` in `mobile/` (`mobile/scripts/upload.ts`). The same
 script runs on the maintainer's Mac: `npm run testflight -- --version <X.Y.Z or X.Y.Z-next.N>
 --key <AuthKey.p8> --key-id <id> --issuer-id <uuid> --team <team id>`. It archives the same app unsigned and
