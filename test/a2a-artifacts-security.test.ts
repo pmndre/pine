@@ -22,9 +22,8 @@ import { ArtifactStore } from "../src/artifacts.ts";
 import { parseLiveShareLink } from "../src/live-links.ts";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
 import { RemoteShareManager } from "../src/remote-shares.ts";
-import { projectGuestTranscript } from "../src/shares.ts";
+import { projectGuestTranscript, ShareManager } from "../src/shares.ts";
 import type { Task } from "../src/types.ts";
-import { harness } from "./support/harness.ts";
 
 function sha256Hex(buf: Buffer): string {
 	return crypto.createHash("sha256").update(buf).digest("hex");
@@ -67,7 +66,11 @@ function duplexPair(): [Duplex, Duplex] {
 }
 
 function makeTempDir(prefix: string): string {
-	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+function rmDir(dir: string): void {
+	fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
 describe("A2A v1.0 artifact URL sanitization and hybrid wire encoding", () => {
@@ -129,7 +132,7 @@ describe("A2A v1.0 artifact URL sanitization and hybrid wire encoding", () => {
 			assert.equal(extracted[1].chunked, true);
 			assert.equal(extracted[1].artifactId, bigRec.id);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
+			rmDir(dir);
 		}
 	});
 });
@@ -229,24 +232,25 @@ describe("A2A chunked PeerChannel streaming, SHA-256 verification, grant isolati
 				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
 			);
 		} finally {
-			fs.rmSync(hostDir, { recursive: true, force: true });
-			fs.rmSync(guestDir, { recursive: true, force: true });
+			rmDir(hostDir);
+			rmDir(guestDir);
 		}
 	});
 });
 
 describe("shared room artifact authorization, stripping, and revocation (Rule 15 & Rule 19)", () => {
 	async function connectGuest(
-		h: Awaited<ReturnType<typeof harness>>,
+		shares: ShareManager,
+		hostId: ReturnType<typeof generatePeerIdentity>,
 		agent: string,
 		session: string,
 		role: "viewer" | "chat",
 		device: string,
 	): Promise<{ grantId: string; channel: PeerChannel }> {
 		const guestId = generatePeerIdentity();
-		const inv = h.pine.shares.createInvite(agent, session, {
+		const inv = shares.createInvite(agent, session, {
 			service: "https://pine.example",
-			peerId: h.pine.peers.identity.peerId,
+			peerId: hostId.peerId,
 			role,
 			create: true,
 		});
@@ -254,17 +258,17 @@ describe("shared room artifact authorization, stripping, and revocation (Rule 15
 		const [clientStream, serverStream] = duplexPair();
 		let grantId = "";
 		const serverReady = (async () => {
-			const auth = await authenticateChannel(serverStream, h.pine.peers.identity, (ri) =>
-				h.pine.shares.prepareGuestAuth(ri),
+			const auth = await authenticateChannel(serverStream, hostId, (ri) =>
+				shares.prepareGuestAuth(ri),
 			);
-			const grant = h.pine.shares.commitGuestAuth(auth.meta);
+			const grant = shares.commitGuestAuth(auth.meta);
 			grantId = grant.id;
-			h.pine.shares.attachGuestChannel(grant, serverStream, auth.reader);
+			shares.attachGuestChannel(grant, serverStream, auth.reader);
 		})();
 		const clientAuth = await authenticateChannel(
 			clientStream,
 			guestId,
-			() => ({ accept: true, peerId: h.pine.peers.identity.peerId, publicKey: h.pine.peers.identity.publicKey }),
+			() => ({ accept: true, peerId: hostId.peerId, publicKey: hostId.publicKey }),
 			{ purpose: "share", shareSecret: secret, device },
 		);
 		await serverReady;
@@ -275,26 +279,43 @@ describe("shared room artifact authorization, stripping, and revocation (Rule 15
 	}
 
 	it("allows room viewer/chat guest to pull room artifacts, blocks cross-room reads, and cuts access on revoke", async () => {
-		const h = await harness({ agents: { main: { persona: "# Main\n" } } });
+		const dataDir = makeTempDir("pine-share-art-");
+		const hostId = generatePeerIdentity();
+		const artifacts = new ArtifactStore({ dir: path.join(dataDir, "artifacts") });
+		const shares = new ShareManager({
+			dataDir,
+			artifacts,
+			provider: {
+				hasAgent: () => true,
+				agentMeta: (agent) => ({ id: agent }),
+				conversationInfo: (_agent, session) => ({ session, name: session }),
+				listTasks: () => [],
+				transcript: () => undefined,
+				liveEvents: () => ({ events: [], running: [] }),
+				taskImage: () => undefined,
+				toolImage: () => undefined,
+				redact: (t) => t,
+			},
+		});
 		try {
-			const { grantId, channel } = await connectGuest(h, "main", "room-a", "viewer", "Guest Viewer");
-			const guest2 = await connectGuest(h, "main", "room-a", "chat", "Guest Chat");
+			const { grantId, channel } = await connectGuest(shares, hostId, "main", "room-a", "viewer", "Guest Viewer");
+			const guest2 = await connectGuest(shares, hostId, "main", "room-a", "chat", "Guest Chat");
 			try {
 				const roomData = Buffer.from("host room video payload");
 				const otherData = Buffer.from("secret other room payload");
 
-				const tmpRoom = h.pine.shares.artifacts.allocTempPath();
+				const tmpRoom = shares.artifacts.allocTempPath();
 				fs.writeFileSync(tmpRoom, roomData, { mode: 0o600 });
-				const [roomArt] = h.pine.shares.stageRoomArtifacts(
+				const [roomArt] = shares.stageRoomArtifacts(
 					"main",
 					"room-a",
 					[{ tmpPath: tmpRoom, name: "demo.mp4", bytes: roomData.length, sha256: sha256Hex(roomData) }],
 					{ fromAgent: "main" },
 				);
 
-				const tmpOther = h.pine.shares.artifacts.allocTempPath();
+				const tmpOther = shares.artifacts.allocTempPath();
 				fs.writeFileSync(tmpOther, otherData, { mode: 0o600 });
-				const [otherArt] = h.pine.shares.stageRoomArtifacts(
+				const [otherArt] = shares.stageRoomArtifacts(
 					"main",
 					"room-b",
 					[{ tmpPath: tmpOther, name: "secret.txt", bytes: otherData.length, sha256: sha256Hex(otherData) }],
@@ -302,7 +323,7 @@ describe("shared room artifact authorization, stripping, and revocation (Rule 15
 				);
 
 				// Also stage a grant-scoped A2A artifact for guest2 to verify stopConversation unlinks grant-scoped blobs.
-				const a2aRec = h.pine.shares.artifacts.stageFromBuffer(Buffer.from("grant-scoped-blob"), {
+				const a2aRec = shares.artifacts.stageFromBuffer(Buffer.from("grant-scoped-blob"), {
 					name: "grant-only.bin",
 					scope: { kind: "a2a", grantId: guest2.grantId, taskId: "task-g2" },
 				});
@@ -323,28 +344,29 @@ describe("shared room artifact authorization, stripping, and revocation (Rule 15
 				);
 
 				// Revoking guest1 grant immediately closes channel & forbids reads.
-				h.pine.shares.revokeGrant(grantId);
-				assert.equal(h.pine.shares.artifacts.canRead(roomArt.id, { grantId }), false);
+				shares.revokeGrant(grantId);
+				assert.equal(shares.artifacts.canRead(roomArt.id, { grantId }), false);
 				await assert.rejects(channel.call("a2a.artifact_read", { artifactId: roomArt.id, offset: 0 }));
 
 				// Stopping the room revokes guest2's grant & unlinks its A2A blob immediately, while preserving
 				// the owner's local conversation artifact until the conversation itself is removed.
-				const roomBlob = h.pine.shares.artifacts.blobPath(roomArt.id);
-				const a2aBlob = h.pine.shares.artifacts.blobPath(a2aRec.id);
+				const roomBlob = shares.artifacts.blobPath(roomArt.id);
+				const a2aBlob = shares.artifacts.blobPath(a2aRec.id);
 				assert.equal(fs.existsSync(roomBlob), true);
 				assert.equal(fs.existsSync(a2aBlob), true);
-				h.pine.shares.stopConversation("main", "room-a");
+				shares.stopConversation("main", "room-a");
 				assert.equal(fs.existsSync(a2aBlob), false);
 				await assert.rejects(guest2.channel.call("a2a.artifact_read", { artifactId: roomArt.id, offset: 0 }));
 				assert.equal(fs.existsSync(roomBlob), true);
-				h.pine.artifacts.removeConversation("main", "room-a");
+				artifacts.removeConversation("main", "room-a");
 				assert.equal(fs.existsSync(roomBlob), false);
 			} finally {
 				channel.close();
 				guest2.channel.close();
 			}
 		} finally {
-			await h.close();
+			shares.stop();
+			rmDir(dataDir);
 		}
 	});
 
@@ -478,7 +500,7 @@ describe("shared room artifact authorization, stripping, and revocation (Rule 15
 				mgr.stop();
 			}
 		} finally {
-			fs.rmSync(dataDir, { recursive: true, force: true });
+			rmDir(dataDir);
 		}
 	});
 });
