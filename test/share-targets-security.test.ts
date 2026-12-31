@@ -16,6 +16,8 @@ import { Bus, openDb } from "../src/store.ts";
 import type { Task, TranscriptEntry } from "../src/types.ts";
 import { createLogger } from "../src/util.ts";
 
+const isForbidden = (e: unknown): boolean => e instanceof PeerError && e.code === "forbidden";
+
 function duplexPair(): [Duplex, Duplex] {
 	let a!: Duplex;
 	let b!: Duplex;
@@ -248,6 +250,7 @@ function makeFixture() {
 
 	const shares = new ShareManager({ dataDir: dir, bus, artifacts, now: () => now, provider });
 
+	const openStreams: Duplex[] = [];
 	const connect = async (opts: {
 		secret: string;
 		identity?: ReturnType<typeof generatePeerIdentity>;
@@ -256,6 +259,7 @@ function makeFixture() {
 	}) => {
 		const guestId = opts.identity ?? generatePeerIdentity();
 		const [c, s] = duplexPair();
+		openStreams.push(c, s);
 		let grantId = "";
 		const server = (async () => {
 			const auth = await authenticateChannel(s, hostId, (ri) => shares.prepareGuestAuth(ri));
@@ -293,9 +297,10 @@ function makeFixture() {
 		},
 		connect,
 		cleanup: () => {
+			for (const s of openStreams) if (!s.destroyed) s.destroy();
 			shares.stop();
 			db.close();
-			fs.rmSync(dir, { recursive: true, force: true });
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 		},
 	};
 }
@@ -329,7 +334,7 @@ describe("Standalone P2P surface sharing security invariants (Tier 1)", () => {
 			// Target canvas readable; sibling canvas forbidden.
 			const docRes = (await channel.call("share.canvas_get", { id: "app-1" })) as { doc: CanvasDoc };
 			assert.equal(docRes.doc.id, "app-1");
-			await assert.rejects(() => channel.call("share.canvas_get", { id: "secret-app" }), (e: unknown) => e instanceof PeerError && e.code === "forbidden");
+			await assert.rejects(() => channel.call("share.canvas_get", { id: "secret-app" }), isForbidden);
 
 			// Chat, write, send, design, board, media all strictly forbidden.
 			for (const [method, params] of [
@@ -342,14 +347,11 @@ describe("Standalone P2P surface sharing security invariants (Tier 1)", () => {
 				["share.board_read", { board: "sprint" }],
 				["share.media", { ref: "task:1:0" }],
 			] as const) {
-				await assert.rejects(() => channel.call(method, params), (e: unknown) => e instanceof PeerError && e.code === "forbidden", `${method} must be forbidden`);
+				await assert.rejects(() => channel.call(method, params), isForbidden, `${method} must be forbidden`);
 			}
 
 			// Viewer cannot patch state.
-			await assert.rejects(
-				() => channel.call("share.canvas_patch", { id: "app-1", ops: [{ op: "set", path: "count", value: 1 }] }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
+			await assert.rejects(() => channel.call("share.canvas_patch", { id: "app-1", ops: [{ op: "set", path: "count", value: 1 }] }), isForbidden);
 
 			// Upgrade grant live to "interact": canvas_patch allowed ONLY on target canvas; chat/write still forbidden.
 			f.shares.updateGrantRole(grantId, "interact");
@@ -358,12 +360,9 @@ describe("Standalone P2P surface sharing security invariants (Tier 1)", () => {
 				ops: [{ op: "set", path: "count", value: 42 }],
 			})) as { rev: number; state: Record<string, unknown> };
 			assert.equal(patched.state.count, 42);
-			await assert.rejects(
-				() => channel.call("share.canvas_patch", { id: "secret-app", ops: [{ op: "set", path: "x", value: 1 }] }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
-			await assert.rejects(() => channel.call("share.canvas_write", { id: "app-1", html: "<h1>no</h1>" }), (e: unknown) => e instanceof PeerError && e.code === "forbidden");
-			await assert.rejects(() => channel.call("share.post", { text: "still no" }), (e: unknown) => e instanceof PeerError && e.code === "forbidden");
+			await assert.rejects(() => channel.call("share.canvas_patch", { id: "secret-app", ops: [{ op: "set", path: "x", value: 1 }] }), isForbidden);
+			await assert.rejects(() => channel.call("share.canvas_write", { id: "app-1", html: "<h1>no</h1>" }), isForbidden);
+			await assert.rejects(() => channel.call("share.post", { text: "still no" }), isForbidden);
 
 			// Bus conversation events must NOT push share.event to standalone canvas guests.
 			f.bus.publish("agent/dev/sess-1/message", { text: "SECRET_LIVE_MESSAGE" });
@@ -401,12 +400,9 @@ describe("Standalone P2P surface sharing security invariants (Tier 1)", () => {
 			// Viewer can read target design, cannot drop pin, cannot touch chat/canvas/board.
 			const got = (await channel.call("share.design_get", {})) as { snapshot: SharedDesignSnapshot };
 			assert.equal(got.snapshot.workspace, "brand-kit");
-			await assert.rejects(
-				() => channel.call("share.design_pin", { file: "home.html", x: 0.4, y: 0.6, note: "Fix padding" }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
-			await assert.rejects(() => channel.call("share.post", { text: "no" }), (e: unknown) => e instanceof PeerError && e.code === "forbidden");
-			await assert.rejects(() => channel.call("share.canvas_list", {}), (e: unknown) => e instanceof PeerError && e.code === "forbidden");
+			await assert.rejects(() => channel.call("share.design_pin", { file: "home.html", x: 0.4, y: 0.6, note: "Fix padding" }), isForbidden);
+			await assert.rejects(() => channel.call("share.post", { text: "no" }), isForbidden);
+			await assert.rejects(() => channel.call("share.canvas_list", {}), isForbidden);
 
 			// Upgrade to "interact": can drop pin on valid frame, invalid frame rejected.
 			f.shares.updateGrantRole(grantId, "interact");
@@ -464,28 +460,13 @@ describe("Standalone P2P surface sharing security invariants (Tier 1)", () => {
 			assert.equal(Buffer.from(okChunk.dataBase64, "base64").toString("utf8"), "BOARD_FILE_CONTENT");
 
 			// Sibling board, unattached conversation artifact, and sibling-board artifact are all forbidden.
-			await assert.rejects(
-				() => viewerConn.channel.call("share.board_read", { board: "private-board" }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
-			await assert.rejects(
-				() => viewerConn.channel.call("a2a.artifact_read", { artifactId: f.unattachedArt.id, offset: 0, limit: 1024 }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
-			await assert.rejects(
-				() => viewerConn.channel.call("a2a.artifact_read", { artifactId: f.siblingArt.id, offset: 0, limit: 1024 }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
+			await assert.rejects(() => viewerConn.channel.call("share.board_read", { board: "private-board" }), isForbidden);
+			await assert.rejects(() => viewerConn.channel.call("a2a.artifact_read", { artifactId: f.unattachedArt.id, offset: 0, length: 1024 }), isForbidden);
+			await assert.rejects(() => viewerConn.channel.call("a2a.artifact_read", { artifactId: f.siblingArt.id, offset: 0, length: 1024 }), isForbidden);
 
 			// Viewer cannot mutate board or upload artifacts or chat.
-			await assert.rejects(
-				() => viewerConn.channel.call("share.board_mutate", { op: "post", board: "sprint", kind: "task", text: "nope" }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
-			await assert.rejects(
-				() => viewerConn.channel.call("share.post", { text: "no chat" }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
+			await assert.rejects(() => viewerConn.channel.call("share.board_mutate", { op: "post", board: "sprint", kind: "task", text: "nope" }), isForbidden);
+			await assert.rejects(() => viewerConn.channel.call("share.post", { text: "no chat" }), isForbidden);
 
 			// Agent-scoped board collaborator with session: "" — even connected by a paired owner peer, NEVER escalates to owner!
 			const agentTarget: ShareTarget = { kind: "board", board: "release-train", scope: "agent" };
@@ -523,14 +504,8 @@ describe("Standalone P2P surface sharing security invariants (Tier 1)", () => {
 			assert.equal(Buffer.from(agentArtChunk.dataBase64, "base64").toString("utf8"), "AGENT_BOARD_FILE");
 
 			// Collaborator cannot perform owner-only remove or access sibling board.
-			await assert.rejects(
-				() => collabConn.channel.call("share.board_mutate", { op: "remove", id: posted.item.id }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
-			await assert.rejects(
-				() => collabConn.channel.call("share.board_read", { board: "sprint" }),
-				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-			);
+			await assert.rejects(() => collabConn.channel.call("share.board_mutate", { op: "remove", id: posted.item.id }), isForbidden);
+			await assert.rejects(() => collabConn.channel.call("share.board_read", { board: "sprint" }), isForbidden);
 		} finally {
 			f.cleanup();
 		}
