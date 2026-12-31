@@ -53,6 +53,7 @@ export type GuestShareBridgeDeps = {
 	version: string;
 	open?(url: string): void;
 	save?(name: string, text: string): void;
+	saveBytes?(name: string, bytes: Uint8Array<ArrayBuffer>, type: string): void;
 	hidden?: () => boolean;
 	wait?(ms: number): Promise<void>;
 };
@@ -883,7 +884,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (snapshot?.role !== "collaborator") throw new Error("This shared board is read-only.");
 			return channel.call("share.board_mutate", { op: "answer", id, text, ...(all ? { all: true } : {}) });
 		},
-		async guestShareBoardArtifact(artifactId: string): Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }> {
+		async guestShareBoardArtifact(artifactId: string, download?: boolean): Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }> {
 			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared board is offline.");
 			const MAX_BROWSER_ARTIFACT_BYTES = 64 * 1024 * 1024;
 			const CHUNK = 256 * 1024;
@@ -922,6 +923,10 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			for (const p of parts) {
 				out.set(p, pos);
 				pos += p.length;
+			}
+			if (download && deps.saveBytes) {
+				const safeName = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_") || "artifact";
+				deps.saveBytes(safeName, out, "application/octet-stream");
 			}
 			return { name, mediaType, bytes: out };
 		},

@@ -125,8 +125,8 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 			ask<{ item: unknown }>("guestShareBoardPost", opts),
 		guestShareBoardAnswer: (id: number, text: string, all?: boolean) =>
 			ask<{ item: unknown }>("guestShareBoardAnswer", id, text, all),
-		guestShareBoardArtifact: (artifactId: string) =>
-			ask<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }>("guestShareBoardArtifact", artifactId),
+		guestShareBoardArtifact: (artifactId: string, download?: boolean) =>
+			ask<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }>("guestShareBoardArtifact", artifactId, download),
 		guestShareCursor: (payload: Record<string, unknown>) => void ask("guestShareCursor", payload).catch(() => undefined),
 		// What only the desktop app has, refused or done nothing.
 		reveal: async () => {},

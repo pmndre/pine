@@ -389,15 +389,19 @@ function WebBoardArtifactRow({ artifact }: { artifact: BoardArtifactRef }) {
 	};
 
 	const download = async () => {
-		const loaded = await loadBlob();
-		if (!loaded) return;
-		const a = document.createElement("a");
-		a.href = loaded.url;
-		a.download = loaded.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_") || "artifact";
-		a.rel = "noopener";
-		document.body.appendChild(a);
-		a.click();
-		a.remove();
+		if (!bridge.guestShareBoardArtifact) {
+			setError("File transfer unavailable.");
+			return;
+		}
+		setLoading(true);
+		setError(null);
+		try {
+			await bridge.guestShareBoardArtifact(artifact.id, true);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setLoading(false);
+		}
 	};
 
 	const KindIcon =
@@ -779,6 +783,21 @@ function WebGuestSurfaceView({ initial }: { initial: GuestShareState }) {
 				}
 				return;
 			}
+			if (update.kind === "meta") {
+				setState((prev) => {
+					if (!("snapshot" in prev) || !prev.snapshot) return prev;
+					return {
+						...prev,
+						snapshot: {
+							...prev.snapshot,
+							...(update.title !== undefined ? { title: update.title } : {}),
+							...(update.role !== undefined ? { role: update.role } : {}),
+							...(update.boards !== undefined ? { boards: update.boards ?? undefined } : {}),
+						},
+					};
+				});
+				return;
+			}
 			if (update.kind === "canvas") {
 				const ev = update.canvas;
 				setCanvasEvent({ seq: ++canvasSeqRef.current, event: ev });
@@ -1158,13 +1177,12 @@ export function GuestShareEntry({ initial }: { initial: GuestShareState }) {
 
 	useEffect(() => {
 		applyLook(bridge.initialState?.prefs.look);
-		if ("snapshot" in state && state.snapshot) return;
-		if (state.status === "invalid" || state.status === "revoked") return;
 		const off = bridge.onGuestShare?.((update) => {
 			if (update.kind === "state") setState(update.state);
 		});
+		bridge.ready();
 		return () => off?.();
-	}, [state]);
+	}, []);
 
 	if ("snapshot" in state && state.snapshot) {
 		if (state.snapshot.target) return <GuestSurfaceView mode="web" initial={state} />;

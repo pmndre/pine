@@ -541,7 +541,7 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "ter
 	guestShareBoardRead?: (opts?: { board?: string; scope?: "local" | "agent" }) => Promise<GuestShareBoardReadResult>;
 	guestShareBoardPost?: (opts: { board?: string; scope?: "local" | "agent"; kind: "task" | "note"; text: string; about?: number }) => Promise<{ item: unknown }>;
 	guestShareBoardAnswer?: (id: number, text: string, all?: boolean) => Promise<{ item: unknown }>;
-	guestShareBoardArtifact?: (artifactId: string) => Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }>;
+	guestShareBoardArtifact?: (artifactId: string, download?: boolean) => Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }>;
 	guestShareCursor?: (payload: Record<string, unknown>) => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
