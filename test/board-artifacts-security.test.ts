@@ -117,22 +117,20 @@ describe("Board item artifacts security invariants (Tier 1)", () => {
 		}));
 		assert.equal(normalizeBoardArtifacts(many)?.length, MAX_BOARD_ITEM_ARTIFACTS);
 
-		// Scope boundary: agent and global boards must refuse artifacts
+		// Scope boundary: local and agent boards allow artifacts; global boards must refuse them
 		const agentBoard = boards.ensure("agent", "dev", "", "shared");
 		const globalBoard = boards.ensure("global", "main", "", "team");
-		assert.throws(
-			() => boards.post(agentBoard, { kind: "task", text: "t", by: "dev", trust: "owner", artifacts: [normalized![2]] }),
-			/scope: "local"/,
-		);
+		const agentPosted = boards.post(agentBoard, { kind: "task", text: "t", by: "dev", trust: "owner", artifacts: [normalized![2]] });
+		assert.equal(agentPosted.artifacts?.length, 1);
 		assert.throws(
 			() => boards.post(globalBoard, { kind: "note", text: "n", by: "main", trust: "owner", artifacts: [normalized![2]] }),
-			/scope: "local"/,
+			/scope: "local" or "agent"/,
 		);
 		const globalTask = boards.post(globalBoard, { kind: "task", text: "t2", by: "main", trust: "owner" });
 		boards.claim(globalBoard, { id: globalTask.id, holder: "main", run: 1 });
 		assert.throws(
 			() => boards.settle(globalTask.id, "done", "ok", { run: 1, artifacts: [normalized![2]] }),
-			/scope: "local"/,
+			/scope: "local" or "agent"/,
 		);
 
 		// Local board persists, merges without duplicating IDs, and projects expiry
