@@ -2227,7 +2227,7 @@ export const api = {
 	},
 	remoteShareBoardPost: (
 		shareId: string,
-		body: { board?: string; create?: boolean; kind?: "task" | "note"; text: string },
+		body: { board?: string; scope?: "local" | "agent"; create?: boolean; kind?: "task" | "note"; text: string },
 	) =>
 		post<{
 			boardId: number;
@@ -2409,6 +2409,13 @@ export interface ShareGrantSummary {
 	broughtAgents?: GuestBroughtAgent[];
 }
 
+export interface RoomBoardBrief {
+	id: number;
+	name: string;
+	scope?: "local" | "agent";
+	counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
+}
+
 export interface ConversationShareSummary {
 	agent: string;
 	session: string;
@@ -2419,7 +2426,7 @@ export interface ConversationShareSummary {
 	/** `scope: "agent"` boards explicitly exposed in this shared room. */
 	exposedBoards?: string[];
 	/** All `scope: "agent"` boards owned by this room's host agent. */
-	availableAgentBoards?: string[];
+	availableAgentBoards?: RoomBoardBrief[];
 }
 
 export interface RemoteShareSummary {

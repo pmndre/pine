@@ -462,7 +462,14 @@ export function BoardTab({ tab }: { tab: Tab }) {
 		? {
 				post: (text) =>
 					store
-						.attempt(() => api.remoteShareBoardPost(liveShareId, { ...(board ? { board: board.name } : {}), kind: "task", text }))
+						.attempt(() =>
+							api.remoteShareBoardPost(liveShareId, {
+								...(board ? { board: board.name } : {}),
+								...(board?.scope === "agent" ? { scope: "agent" as const } : {}),
+								kind: "task",
+								text,
+							}),
+						)
 						.then(done),
 				act: (item, action, text) =>
 					store.attempt(() => api.remoteShareBoardAct(liveShareId, { id: item, action, ...(text !== undefined ? { text } : {}) })).then(done),

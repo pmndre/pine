@@ -263,7 +263,12 @@ export function ParticipantsBody({
 	};
 
 	const exposedBoards = share?.exposedBoards ?? [];
-	const availableAgentBoards = [...new Set([...(share?.availableAgentBoards ?? []), ...exposedBoards])];
+	const availableBoardNames = [
+		...new Set([
+			...(share?.availableAgentBoards ?? []).map((b) => b.name).filter(Boolean),
+			...exposedBoards,
+		]),
+	];
 	const roleOptions: Array<{ value: ShareRole; label: string }> = [
 		{ value: "viewer", label: "Viewer" },
 		{ value: "chat", label: "Chat" },
@@ -524,7 +529,7 @@ export function ParticipantsBody({
 				</div>
 			</div>
 
-			{availableAgentBoards.length > 0 ? (
+			{availableBoardNames.length > 0 ? (
 				<>
 					<Separator />
 					<div className="flex flex-col gap-1.5 px-3.5 py-2.5" data-slot="exposed-boards">
@@ -532,7 +537,7 @@ export function ParticipantsBody({
 							Exposed boards
 						</div>
 						<div className="flex flex-col gap-1.5 pt-0.5">
-							{availableAgentBoards.map((boardName) => {
+							{availableBoardNames.map((boardName) => {
 								const checked = exposedBoards.includes(boardName);
 								const busy = busyId === `board:${boardName}`;
 								return (
