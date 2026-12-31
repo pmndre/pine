@@ -152,11 +152,11 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 		assert.deepEqual((await worker.pine.remoteShares.boardList(joined.id, { agentId: "social" })).boards, []);
 		assert.deepEqual((await worker.pine.remoteShares.boardRead(joined.id, { agentId: "social", board: "renders" })).items, []);
 
-		// 2. Non-brought agent and paired viewer grant are both forbidden; viewer snapshot omits boards.
-		await assert.rejects(
-			() => worker.pine.remoteShares.boardPost(joined.id, { agentId: "unbrought", kind: "task", text: "nope" }),
-			(e: unknown) => e instanceof PeerError && e.code === "forbidden",
-		);
+		// 2. Direct local worker without share.agent_join works (Q4); paired viewer grant is forbidden and omits snapshot.boards.
+		const directPost = await worker.pine.remoteShares.boardPost(joined.id, { agentId: "unbrought", kind: "task", text: "direct worker task" });
+		assert.equal(directPost.item.by, "unbrought:mm");
+		await worker.pine.remoteShares.boardRemove(joined.id, { agentId: "social", id: directPost.item.id });
+
 		const viewer = await connectGuest(host, "social", "board-sec-room", "viewer", "mm-viewer", worker.pine.peers.identity);
 		try {
 			const viewerSnap = await viewer.channel.call<{ boards?: unknown }>("share.snapshot", {});
@@ -264,11 +264,16 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 		assert.ok(host.pine.agents.boards.item(globalTask.id));
 		assert.ok(host.pine.agents.boards.item(otherSessionTask.id));
 
-		// 7. Untrusted guest join immediately reopens held leases, omits snapshot.boards, and locks down RPC + Control API.
+		// 7. Untrusted chat guest is strictly locked out of boards, while owner-peer grant retains per-grant board access (Q2)
+		// until its own grant is revoked (which immediately reopens held leases and locks down RPC + Control API).
 		const outsider = await connectGuest(host, "social", "board-sec-room", "chat", "outsider");
 		try {
-			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.state, "open");
-			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.holder, undefined);
+			// Room-wide ownerRoom flips false (for reverse A2A), while mm's per-grant board lease remains active.
+			assert.equal(host.pine.shares.isOwnerPeerRoom("social", "board-sec-room"), false);
+			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.state, "taken");
+			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.holder, "social:mm");
+
+			// Outsider plain chat grant never sees snapshot.boards and cannot call any board RPC.
 			assert.equal((await outsider.channel.call<{ boards?: unknown }>("share.snapshot", {})).boards, undefined);
 			await assert.rejects(
 				() => outsider.channel.call("share.board_list", { agentId: "social" }),
@@ -278,6 +283,16 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 				() => outsider.channel.call("share.board_mutate", { op: "claim", agentId: "social", runKey: "evil" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
 			);
+
+			// Owner-peer grant can still list/read the room board.
+			const mmList = await worker.pine.remoteShares.boardList(joined.id, { agentId: "social" });
+			assert.ok(mmList.boards.some((b) => b.name === "qa"));
+
+			// Revoking mm's grant immediately reopens its held lease and locks down RPC + Control API.
+			host.pine.shares.revokeGrant(joined.grantId);
+			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.state, "open");
+			assert.equal(host.pine.agents.boards.item(qPost.item.id)?.holder, undefined);
+
 			await assert.rejects(
 				() => worker.pine.remoteShares.boardList(joined.id, { agentId: "social" }),
 				(e: unknown) => e instanceof PeerError && e.code === "forbidden",
