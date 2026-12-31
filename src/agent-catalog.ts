@@ -594,7 +594,7 @@ export function inspectCatalogDir(catalogRoot: string, commit?: string): Catalog
 				kind,
 				...(tags ? { tags } : {}),
 				...(author ? { author } : {}),
-				skills: validated.skills.map((s) => s.name).sort(),
+				skills: [...new Set([...validated.skills.map((s) => s.name), ...validated.lockedSkills.map((s) => s.name)])].sort(),
 				mcpServers: Object.keys(validated.mcp?.mcpServers ?? {}).sort(),
 				requiredEnv: collectBundleRequiredEnv(validated),
 				...(resolvedCommit ? { commit: resolvedCommit } : {}),

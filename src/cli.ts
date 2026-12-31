@@ -383,6 +383,9 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 					[
 						`${r.dryRun ? "Dry run: would import" : "Installed"} agent ${r.id} from ${catalogId}/${pluginName} (workspace: ${r.workspace}).`,
 						`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
+						...(r.lockedSkills?.length
+							? [`  locked skills: ${r.lockedSkills.map((s: any) => `${s.name} (${s.source}${s.commit ? `@${s.commit.slice(0, 7)}` : s.ref ? `@${s.ref}` : ""})`).join(", ")}`]
+							: []),
 						...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
 						...(r.warnings?.length ? r.warnings.map((w: string) => `  warning: ${w}`) : []),
 					].join("\n"),
@@ -393,6 +396,9 @@ async function catalogCommand(cfg: PineConfig, argv: string[], out: (v: unknown)
 				[
 					`${r.dryRun ? "Dry run: would attach" : "Attached"} plugin ${r.plugin} from ${catalogId} to agent ${r.agentId}.`,
 					`  skills: ${some(r.skills)} · MCP servers: ${some(r.mcpServers)}`,
+					...(r.lockedSkills?.length
+						? [`  locked skills: ${r.lockedSkills.map((s: any) => `${s.name} (${s.source}${s.commit ? `@${s.commit.slice(0, 7)}` : s.ref ? `@${s.ref}` : ""})`).join(", ")}`]
+						: []),
 					...(r.missingEnv?.length ? [`  missing .env keys: ${r.missingEnv.join(", ")}`] : []),
 					...(r.warnings?.length ? r.warnings.map((w: string) => `  warning: ${w}`) : []),
 				].join("\n"),
@@ -786,6 +792,9 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				[
 					`${res.dryRun ? "Dry run: would import" : "Imported"} agent ${res.id} (workspace: ${res.workspace}).`,
 					`  skills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)}`,
+					...(res.lockedSkills?.length
+						? [`  locked skills: ${res.lockedSkills.map((s) => `${s.name} (${s.source}${s.commit ? `@${s.commit.slice(0, 7)}` : s.ref ? `@${s.ref}` : ""})`).join(", ")}`]
+						: []),
 					...(res.missingEnv.length ? [`  missing .env keys: ${res.missingEnv.join(", ")}`] : []),
 					...(disabledParts.length ? [`  imported disabled: ${disabledParts.join(" · ")}`] : []),
 					...(res.warnings?.length ? res.warnings.map((w) => `  warning: ${w}`) : []),
