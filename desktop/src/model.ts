@@ -4269,39 +4269,45 @@ export class Store extends Model {
 		}
 	}
 
+	/** Conversation-level share summary (excludes standalone Canvas/Design/Board surface invites and grants). */
 	shareOf(agent: string, session: string): ConversationShareSummary | undefined {
-		return this.shares.get(`${agent}:${session}`);
+		const raw = this.shares.get(`${agent}:${session}`);
+		if (!raw) return undefined;
+		const invites = raw.invites.filter((inv) => !inv.target);
+		const grants = raw.grants.filter((g) => !g.target);
+		const onlineCount = grants.filter((g) => g.online).length;
+		return { ...raw, invites, grants, onlineCount };
 	}
 
 	isShared(agent: string, session: string): boolean {
-		const s = this.shares.get(`${agent}:${session}`);
+		const s = this.shareOf(agent, session);
 		return Boolean(s && (s.grants.length > 0 || s.invites.length > 0));
 	}
 
-	/** Live participants currently connected to `(agent, session)`. */
+	/** Live participants currently connected to `(agent, session)` as conversation guests. */
 	sessionLiveCount(agent: string, session: string): number {
-		return this.shares.get(`${agent}:${session}`)?.onlineCount ?? 0;
+		return this.shareOf(agent, session)?.onlineCount ?? 0;
 	}
 
-	/** Whether `(agent, session)` has any active share or pending invite. */
+	/** Whether `(agent, session)` has any active conversation share or pending invite. */
 	sessionHasShared(agent: string, session: string): boolean {
 		return this.isShared(agent, session);
 	}
 
-	/** Live participants across an agent's sessions (optionally scoped to `sessions`). */
+	/** Live conversation participants across an agent's sessions (optionally scoped to `sessions`). */
 	agentLiveCount(agent: string, sessions?: string[]): number {
 		const allowed = sessions ? new Set(sessions) : undefined;
 		let total = 0;
 		for (const share of this.shares.values()) {
 			if (share.agent !== agent || !share.session) continue;
 			if (allowed && !allowed.has(share.session)) continue;
-			total += share.onlineCount;
+			total += share.grants.filter((g) => !g.target && g.online).length;
 		}
 		return total;
 	}
 
 	hasChatGuests(agent: string, session: string): boolean {
-		const s = this.shares.get(`${agent}:${session}`);
+		const s = this.shareOf(agent, session);
 		if (!s) return false;
 		return s.grants.some((g) => shareRoleCanChat(g.role));
 	}
