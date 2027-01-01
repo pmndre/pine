@@ -148,7 +148,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		try {
 			await api.addMcp("simulator", {
 				pine: "simulator",
-				description: "Boot, view, and drive iOS simulators and Android emulators or USB/Wi-Fi devices.",
+				description: "Boot, view, and drive iOS simulators, Android emulators, USB/Wi-Fi devices, and Android apps in apksim.",
 			});
 			await refreshDevices();
 		} catch (e) {
@@ -422,7 +422,6 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 	const resizeHandles = (height: number, radius: number) =>
 		activeScreen && activeDevice && height > 0 ? (
 			<SimulatorResize
-				name={activeDevice.name}
 				screen={activeScreen}
 				height={height}
 				radius={radius}
@@ -520,7 +519,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 								render={
 									<DropdownMenuTrigger
 										render={
-											<Button variant="ghost" size="icon-sm" aria-label="Add apksim instance" disabled={acting}>
+											<Button variant="ghost" size="icon-sm" aria-label="Add devices for this app" disabled={acting}>
 												<PlusIcon />
 											</Button>
 										}
@@ -733,7 +732,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 								{error
 									? error
 									: notConfigured
-										? "The bundled simulator MCP server isn't configured in pine.json yet. Enable it below to boot and drive iOS simulators or Android emulators."
+										? "The bundled simulator MCP server isn't configured in pine.json yet. Enable it below to boot and drive iOS simulators, Android emulators, or Android apps in apksim."
 										: "Local simulators and emulators run outside the agent sandbox. Switch this conversation to auto or bypass mode to use them."}
 							</EmptyDescription>
 						</EmptyHeader>

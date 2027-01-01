@@ -85,7 +85,7 @@ Calling `cleanup` with no mutating arguments reads current settings (classified 
 | `unsweep` | Remove folders from age sweeps |
 | `protect` | Add workspace paths to permanent protection |
 | `unprotect` | Remove paths from protection |
-| `now` | `true`: prune due conversations, runs, temp files, caches, swept folders, designs, trash, and agent source files immediately |
+| `now` | `true`: prune due conversations, runs, temp files, caches, swept folders, designs, apksim devices, trash, and agent source files immediately |
 | `remove` | Move named own-workspace paths to trash immediately (overrides `keep` and idle wait; skips built-in files and `protect`) |
 | `agent` | Main agent only: act on another agent (`remove` is own-workspace only; use `clean_workspace` for others) |
 | `review` | Main agent only: run an attended workspace review in this conversation |
@@ -110,8 +110,8 @@ Calling `cleanup` with no mutating arguments reads current settings (classified 
 ## Storage inspection and CLI
 
 `storage` and `pine storage` break down disk usage into:
-- **pine itself**: `database` (`pine.db`, `-wal`, `-shm`), `log`, `media` (tool images), `thumbs` (cached responsive image thumbnails in `data/media/thumbs/`), `snapshots` (`/undo`), `sources` (received files), `peers` (direct peer chat transcripts in `data/peers/chats/`).
-- **Per agent**: `conversations`, `runs` (sub-agent logs), `workspace`, `designs` (session and agent-scoped designs), `trash`, `temp` (`scratch`), `caches`, and rest of private `home`.
+- **pine itself**: `database` (`pine.db`, `-wal`, `-shm`), `log`, `media` (tool images), `thumbs` (cached responsive image thumbnails in `data/media/thumbs/`), `snapshots` (`/undo`), `sources` (received files), `peers` (direct peer chat transcripts in `data/peers/chats/`), `helpers` (native helpers built on first use in `data/simulator/` and `data/computer/`).
+- **Per agent**: `conversations`, `runs` (sub-agent logs), `workspace`, `designs` (session and agent-scoped designs), `devices` (apksim devices in `conversations/<session>/devices`), `trash`, `temp` (`scratch`), `caches`, and rest of private `home`.
 - **Abandoned worktrees**: unowned/unmerged worktrees under `.pine/worktrees/`.
 
 | Command / UI | Action |

@@ -24,7 +24,6 @@ const GROW: Record<ResizeDir, { sx: -1 | 0 | 1; sy: -1 | 0 | 1 }> = {
 };
 
 export function SimulatorResize({
-	name,
 	screen,
 	height,
 	zoom = 1,
@@ -35,7 +34,6 @@ export function SimulatorResize({
 	onReset,
 	onActive,
 }: {
-	name: string;
 	/** The display's size now, in device pixels. */
 	screen: Size;
 	/** How tall the screen is drawn, in layout pixels (before any canvas zoom). */
@@ -43,7 +41,7 @@ export function SimulatorResize({
 	/** The grid canvas's zoom: handles and labels keep their size on screen. */
 	zoom?: number;
 	radius: number;
-	/** The server's cap on a side (PINE_APKSIM_MAX_SIDE, default 4096). */
+	/** The server's cap on a side (4096: larger sides crash apksim's GPU renderer). */
 	maxSide?: number;
 	/** A round watch face: it only scales uniformly, or it turns into an oval. */
 	round?: boolean;
@@ -57,7 +55,10 @@ export function SimulatorResize({
 	const grab = useRef<{ id: number; x: number; y: number; k: number; dir: ResizeDir } | undefined>(undefined);
 	const k = screen.height / Math.max(1, height);
 
+	// The size of the last move: a release can come before React drew it, so it is read from here.
+	const latest = useRef<Size | undefined>(undefined);
 	const show = (next: Size | undefined) => {
+		latest.current = next;
 		setOutline(next);
 		onActive?.(Boolean(next));
 	};
@@ -77,13 +78,14 @@ export function SimulatorResize({
 		const dx = ((e.clientX - g.x) / zoom) * g.k * sx;
 		const dy = ((e.clientY - g.y) / zoom) * g.k * sy;
 		// Shift keeps the shape; a watch always does.
-		setOutline(dragSize(screen, dx, dy, e.shiftKey || round, maxSide));
+		latest.current = dragSize(screen, dx, dy, e.shiftKey || round, maxSide);
+		setOutline(latest.current);
 	};
 	const onUp = (e: React.PointerEvent<HTMLDivElement>) => {
 		const g = grab.current;
 		if (!g || g.id !== e.pointerId) return;
 		grab.current = undefined;
-		const to = outline;
+		const to = latest.current;
 		if (!to || (to.width === screen.width && to.height === screen.height)) return show(undefined);
 		// The outline stays until the instance answers; then the next frame shows the new size.
 		void onResize(to).finally(() => show(undefined));
@@ -125,8 +127,7 @@ export function SimulatorResize({
 				return (
 					<div
 						key={h.dir}
-						role="presentation"
-						title={`${name}: ${screen.width} × ${screen.height}. Drag to resize, double-click to reset.`}
+						aria-hidden
 						data-slot="simulator-resize-handle"
 						data-handle={h.dir}
 						className={cn(

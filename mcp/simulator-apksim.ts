@@ -1,7 +1,7 @@
 // apksim backend for Pine's bundled "simulator" MCP server: runs one Android app natively on the
 // host (macOS arm64, Linux x86_64) as one process, through `ANDROID_CLI_APKSIM=1 android apksim`.
-// No emulator and no system image: each app is its own *instance* (a data sandbox under
-// ~/.apksim/run/<name>/ with a control socket), so many instances of one or more APKs can run side
+// No emulator and no system image: each app is its own *instance* (a data sandbox under the
+// conversation's devices folder, `DROIDSIM_ROOT`, never ~/.apksim), so many instances of one or more APKs can run side
 // by side — with different device profiles (phone, tablet, foldable, ...) — and Pine previews them
 // all at once.
 //
@@ -92,11 +92,33 @@ export interface StreamFrame {
  * shim (frames.sock) bind in /tmp and leave a link here; connect to where the link points.
  */
 export function socketPath(file: string): string {
+	let to: string;
 	try {
-		return fs.realpathSync(file);
+		to = fs.readlinkSync(file);
 	} catch {
+		// No link (a short path, bound in place), or nothing there: connect says which.
 		return file;
 	}
+	// A link is followed only into apksim's or our shim's folder for this user (both in /tmp). One whose
+	// socket is gone (the device stopped) gives its target, so connecting fails with ENOENT, "not
+	// running", rather than EINVAL on the long path.
+	const uid = process.getuid?.() ?? -1;
+	const target = path.resolve(path.dirname(file), to);
+	const allowed = [`droidsim-${uid}`, `pine-frames-${uid}`].flatMap((d) => {
+		const p = path.join("/tmp", d);
+		try {
+			return [p, fs.realpathSync(p)];
+		} catch {
+			return [p];
+		}
+	});
+	if (!allowed.includes(path.dirname(target))) return path.join(allowed[0], "-not-a-device-");
+	try {
+		if (fs.lstatSync(target).uid !== uid) return path.join(allowed[0], "-not-a-device-");
+	} catch {
+		// gone: the device stopped
+	}
+	return target;
 }
 
 export class FrameStream {
@@ -379,12 +401,9 @@ interface Instance {
 /**
  * Display size bounds for `resize` (per side, pixels). apksim takes up to 8192, but on the GPU
  * renderer a side over 4096 gets no surface (EGL pbuffer fails) and the app aborts. Until apksim
- * fixes that, pine stops at 4096: a stopgap, lifted with PINE_APKSIM_MAX_SIDE (at most 8192).
+ * fixes that, pine stops at 4096.
  */
-export const APKSIM_SIZE = {
-	min: 160,
-	max: Math.min(8192, Math.max(160, Math.round(Number(process.env.PINE_APKSIM_MAX_SIDE) || 4096))),
-} as const;
+export const APKSIM_SIZE = { min: 160, max: 4096 } as const;
 
 export interface ApksimFrame {
 	bytes: Buffer;
@@ -545,7 +564,7 @@ export class ApksimController {
 		return apksimEnv(this.root);
 	}
 
-	/** The SDL stand-in, built once; PINE_APKSIM_SDL=0 turns it off (headless PNG frames only). */
+	/** The SDL stand-in, built once; PINE_APKSIM_SDL=0 turns it off for debugging (headless PNG frames only; docs/dev/testing.md). */
 	private sdlShim(): Promise<string | undefined> {
 		if (process.env.PINE_APKSIM_SDL === "0") return Promise.resolve(undefined);
 		this.sdl ??= buildApksimSdl(this.helperDir).catch((e) => {
@@ -974,8 +993,14 @@ export class ApksimController {
 		const sdl = await this.sdlShim();
 		const args = ["apksim", "--", ...(apk ? [apk] : ["run", o.pkg!]), ...(sdl ? [] : ["--headless"]), "--instance", name];
 		if (o.profile) args.push("--profile", o.profile);
-		if (o.fresh) args.push("--fresh");
 		if (o.systemBars) args.push("--system-bars");
+		// Fresh: pine empties its own folder for this instance rather than pass apksim --fresh, which
+		// would wipe the instance of that name wherever apksim puts it (~/.apksim, were DROIDSIM_ROOT
+		// ever ignored: the owner's own). Only the exact path inside this conversation's root.
+		if (o.fresh) {
+			const own = path.join(this.root, "run", name);
+			if (path.dirname(own) === path.join(this.root, "run") && /^[A-Za-z0-9._-]{1,80}$/.test(name)) fs.rmSync(own, { recursive: true, force: true });
+		}
 
 		const inst = this.instance(name);
 		if (apk) inst.apk = apk;

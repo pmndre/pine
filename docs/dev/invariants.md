@@ -923,8 +923,10 @@ files into its trash now, when asked) refuses it too. `remove` is for the agent'
 for another agent's files there is `clean_workspace`. It covers: an agent's temp
 folder, its caches, the workspace folders the owner named for it (`folders`: never the whole
 workspace, its trash, or a folder its skills lie in), what waits in its trash, what its sources
-received (`SourceApi.keepMs`: how long is the owner's, not an option a model sets), and in pine's own
-home the folders of sub-agent runs, the event log and the log file. Every deletion in a folder an
+received (`SourceApi.keepMs`: how long is the owner's, not an option a model sets), a conversation's
+apksim devices (`conversations/<session>/devices`, written by the simulator server: left alone while
+that server runs, and a device folder younger than ten minutes is still being copied or started), and in
+pine's own home the folders of sub-agent runs, the event log and the log file. Every deletion in a folder an
 agent writes in goes through `boxed` in `src/cleanup.ts`, a program of the system's behind
 `helperArgv` that may write in that one folder, with its paths as arguments: never `fs` on a path
 there, which a link could turn elsewhere. Where there is no sandbox the same is done in this process

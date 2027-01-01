@@ -69,7 +69,7 @@ import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, httpTarget, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, normalizeHost } from "./net.ts";
 import { isExplicitBrowserLocalRule, matchPermission, type PermissionRule, type PersistOffer, ruleMatches, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
-import { pruneDevices, quitDevices, SIM_LOOK, simulatorSession } from "./simulator.ts";
+import { quitDevices, SIM_LOOK, simulatorSession, staleDevices } from "./simulator.ts";
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sandboxStreamOut, sniffImage } from "./sandbox-fs.ts";
 import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles, placeStagedFiles } from "./handover.ts";
@@ -7621,9 +7621,14 @@ export class AgentManager {
 				if (!fs.existsSync(sessDir)) continue;
 				out.designs += await pruneOldDesigns(sessDir, rules.designDays, activeSessionDesigns.get(realish(sessDir)));
 			}
-			// apksim devices: followers left by a crash, and whole devices folders unused for deviceDays.
+			// apksim devices: followers left by a crash, and whole devices folders unused for deviceDays. Not
+			// while the conversation's simulator server runs (it may be copying or starting devices).
 			for (const entry of fs.readdirSync(convRoot, { withFileTypes: true })) {
-				if (entry.isDirectory()) out.devices += await pruneDevices(path.join(convRoot, entry.name, "devices"), rules.deviceDays);
+				if (!entry.isDirectory() || this.simulatorViews.has(`${agent.id}:${entry.name}`) || this.simulatorViews.has(`${agent.id}:${entry.name}~u`)) continue;
+				const stale = await staleDevices(path.join(convRoot, entry.name, "devices"), rules.deviceDays);
+				if (!stale.length) continue;
+				await removeAll(path.join(convRoot, entry.name), stale);
+				out.devices += stale.length;
 			}
 		}
 		return out;
@@ -7922,7 +7927,7 @@ export class AgentManager {
 		const orphans: Storage["orphans"] = [];
 		for (const o of this.orphans()) orphans.push({ path: o.tree.path, branch: o.tree.branch, repo: o.tree.repo, bytes: await of(o.tree.path), left: o.left });
 		for (const x of await this.strangers()) orphans.push({ path: x.path, branch: x.branch ?? "(no branch)", repo: x.repo, bytes: await of(x.path) });
-		const total = Object.values(pine).reduce((a, b) => a + b, 0) + agents.reduce((n, a) => n + a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home, 0);
+		const total = Object.values(pine).reduce((a, b) => a + b, 0) + agents.reduce((n, a) => n + a.conversations + a.runs + a.workspace + a.designs + a.devices + a.trash + a.scratch + a.caches + a.home, 0);
 		return { total, pine, agents, orphans };
 	}
 

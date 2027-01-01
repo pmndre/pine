@@ -1,4 +1,4 @@
-// Pure layout, paging, and camera math for the Simulator tab's grid of apksim instances
+// Pure layout and camera math for the Simulator tab's grid of apksim instances
 // (SimulatorGrid.tsx). The camera is pan-zoom.ts's: the fitted grid is zoom 1, and zooming never goes
 // below it (the grid always fits the pane), so it is a bounded viewer like the image lightbox.
 import { cornerRadius, deviceFrame } from "./device-frame.ts";
@@ -110,7 +110,7 @@ export function screenRadius(
 	return cornerRadius(frame, { w, h: height }, device);
 }
 
-/** Display side bounds for a resize, in pixels. The server sends its cap (apksimMaxSide): 4096 unless lifted, as larger crashes apksim's GPU renderer. */
+/** Display side bounds for a resize, in pixels. The server sends its cap (apksimMaxSide): 4096, as larger crashes apksim's GPU renderer. */
 export const SCREEN_SIDE = { min: 160, max: 4096 } as const;
 
 /**

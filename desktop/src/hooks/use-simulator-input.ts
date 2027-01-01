@@ -1,6 +1,6 @@
 // Input on a simulator screen (a <canvas> showing the device's frames), shared by the single device
 // view (Simulator.tsx) and every tile of the apksim grid (SimulatorGrid.tsx), so both drive a device
-// the same way: live pointer phases, the wheel as a swipe, special keys, and typed text.
+// the same way: live pointer phases, the wheel (live on apksim, a swipe elsewhere), special keys, and typed text.
 import { useEffect, useRef } from "react";
 
 /** Keys sent as key presses; any other single character is typed as text. */
@@ -64,9 +64,25 @@ export function useSimulatorInput(opts: SimulatorInputOptions) {
 	const wheel = useRef<{ dx: number; dy: number; at: ScreenPoint; w: number; h: number; timer?: number }>({ dx: 0, dy: 0, at: { x: 0.5, y: 0.5 }, w: 0, h: 0 });
 	const live = useRef<{ inflight: boolean; dx: number; dy: number; at: ScreenPoint }>({ inflight: false, dx: 0, dy: 0, at: { x: 0.5, y: 0.5 } });
 
+	// Keys and typed text go out one after another, so "abc" then Enter arrives in that order.
+	const keyLine = useRef<Promise<unknown>>(Promise.resolve());
+	const sendKeys = (op: Record<string, unknown>) => {
+		lastAct.current = performance.now();
+		keyLine.current = keyLine.current.then(() => o.current.act(op)).catch(() => undefined);
+	};
+	/** Send what was typed and is still gathered (before a special key, or when the screen goes). */
+	const flushTyped = () => {
+		const t = typed.current;
+		window.clearTimeout(t.timer);
+		const text = t.buf;
+		t.buf = "";
+		if (text) sendKeys({ do: "text", text });
+	};
+
 	useEffect(
 		() => () => {
-			window.clearTimeout(typed.current.timer);
+			// Switching views unmounts the screen: what was typed in the last moment still goes out.
+			flushTyped();
 			window.clearTimeout(wheel.current.timer);
 		},
 		[],
@@ -192,18 +208,15 @@ export function useSimulatorInput(opts: SimulatorInputOptions) {
 		if (SPECIAL_KEYS.has(e.key)) {
 			e.preventDefault();
 			e.stopPropagation();
-			act({ do: "key", key: e.key });
+			flushTyped();
+			sendKeys({ do: "key", key: e.key });
 		} else if (e.key.length === 1) {
 			e.preventDefault();
 			e.stopPropagation();
 			const t = typed.current;
 			t.buf += e.key;
 			window.clearTimeout(t.timer);
-			t.timer = window.setTimeout(() => {
-				const text = t.buf;
-				t.buf = "";
-				if (text) act({ do: "text", text });
-			}, TYPE_BATCH_MS);
+			t.timer = window.setTimeout(flushTyped, TYPE_BATCH_MS);
 		}
 	};
 

@@ -394,11 +394,9 @@ const STEER_GLOW_MS = 5500;
 
 /**
  * Most apksim instances that may run at once: as many as 60 % of this machine's memory holds at
- * ~350 MB each (a whole app process apiece), at least 4; PINE_APKSIM_MAX sets it by hand.
+ * ~350 MB each (a whole app process apiece), at least 4.
  */
-export function maxApksim(totalBytes = os.totalmem(), env = process.env.PINE_APKSIM_MAX): number {
-	const set = Math.floor(Number(env));
-	if (set > 0) return set;
+export function maxApksim(totalBytes = os.totalmem()): number {
 	return Math.max(4, Math.floor((totalBytes * 0.6) / (350 * 1024 * 1024)));
 }
 
@@ -422,8 +420,8 @@ class SimulatorRuntime {
 	readonly imageSize: number;
 	/** Running apksim instances (device ids), refreshed on every `/state` poll by pinging their sockets. */
 	grid: string[] = [];
-	/** Whether new apksim instances get system bars (the tab's global toggle; PINE_APKSIM_SYSTEM_BARS=1 turns it on). */
-	systemBars = process.env.PINE_APKSIM_SYSTEM_BARS === "1";
+	/** Whether new apksim instances get system bars (the tab's global toggle). */
+	systemBars = false;
 	/** Device id -> until when it shows the steering glow (an agent drove it). */
 	private steered = new Map<string, number>();
 	/** Frame pumps of watched apksim instances: capture back to back while a client asks, keep only changed frames. */
@@ -1159,7 +1157,7 @@ class SimulatorRuntime {
 		const limit = maxApksim();
 		await this.refreshGrid();
 		if (devices.length > limit) {
-			throw new Error(`That is ${devices.length} devices; this machine runs at most ${limit} at once (PINE_APKSIM_MAX changes it). Use fewer overlay values or a smaller group.`);
+			throw new Error(`That is ${devices.length} devices; this machine runs at most ${limit} at once (60 % of its memory). Use fewer overlay values or a smaller group.`);
 		}
 		this.error = undefined;
 		this.busy = `Starting ${devices.length} device${devices.length === 1 ? "" : "s"} for ${path.basename(resolved)}…`;

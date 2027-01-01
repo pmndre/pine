@@ -13,7 +13,7 @@
 //   client: "stats\n"  ->  "STATS <seq> <width> <height> <presents> <idle-ms>\n"
 // idle-ms: how long the screen has not changed.
 //
-// Virtualized: an instance nobody watched for 2 s presents at PINE_APKSIM_IDLE_HZ (default 4), which
+// Virtualized: an instance nobody watched for 2 s presents at IDLE_HZ (4 a second), which
 // slows the app's own rendering (its vsync comes from here); a request brings it back to 60 Hz at once.
 // Cheap with many instances: a present that changes nothing costs a sparse hash; a changed one is
 // scaled straight from the texture to the size a client asked for in the last 2 s (vImage, SIMD),
@@ -35,6 +35,9 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+
+/** Frames a second of an instance nobody watches (see "Virtualized" above). */
+#define IDLE_HZ 4
 
 typedef uint8_t Uint8;
 typedef uint32_t Uint32;
@@ -311,6 +314,9 @@ static void start_server(void) {
 		char tmpdir[64];
 		snprintf(tmpdir, sizeof tmpdir, "/tmp/pine-frames-%d", (int)getuid());
 		mkdir(tmpdir, 0700);
+		// Anyone can make a name in /tmp first: use the folder only if it is ours, a real folder, private.
+		struct stat st;
+		if (lstat(tmpdir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077) != 0) return;
 		uint64_t h = 1469598103934665603ULL; // FNV-1a of the instance folder: one socket per instance
 		for (const char *c = path; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ULL;
 		snprintf(bound, sizeof bound, "%s/%016llx.sock", tmpdir, (unsigned long long)h);
@@ -467,14 +473,9 @@ void SDL_RenderPresent(void *renderer) {
 		pthread_mutex_unlock(&frame_lock);
 	}
 	// The engine takes its vsync from these presents, so pacing them paces the app's rendering.
-	// Watched: 60 Hz. Nobody watching (off screen, tab hidden): idle_hz (default 4), so an animating
-	// or scrolling app draws a few frames a second instead of sixty; a client's request wakes it at once.
-	static uint64_t idle_period;
-	if (!idle_period) {
-		const char *hz = getenv("PINE_APKSIM_IDLE_HZ");
-		double v = hz ? atof(hz) : 4.0;
-		idle_period = (uint64_t)(1e9 / (v >= 1 && v <= 60 ? v : 4.0));
-	}
+	// Watched: 60 Hz. Nobody watching (off screen, tab hidden): IDLE_HZ, so an animating or scrolling
+	// app draws a few frames a second instead of sixty; a client's request wakes it at once.
+	const uint64_t idle_period = 1000000000ull / IDLE_HZ;
 	const uint64_t period = 16666667ull;
 	pthread_mutex_lock(&frame_lock);
 	uint64_t now = now_ns();

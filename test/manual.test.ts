@@ -82,6 +82,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["GET /questions answer cancel", /^api#questions/],
 		["queued slot position in line", /^(api|desktop|tui)($|#)/],
 		["custom view panel script", /^views($|#)/],
+		["run an apk on many android devices at once", /^simulator($|#)/],
 		["operate desktop app click accessibility", /^computer($|#)/],
 		["computer use", /^computer#computer-use/],
 		["pinch zoom or swipe in the browser", /^mcp#browser-input/],

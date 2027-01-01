@@ -96,7 +96,7 @@ export interface SimulatorState {
 	apksimProfiles?: string[];
 	/** Whether new apksim instances get system bars (the tab's global toggle). */
 	apksimSystemBars?: boolean;
-	/** Largest display side a resize may ask for (PINE_APKSIM_MAX_SIDE, default 4096). */
+	/** Largest display side a resize may ask for (4096: larger sides crash apksim's GPU renderer). */
 	apksimMaxSide?: number;
 	/** Device groups the tab's "+" offers (built in: mobile, wear, tv), with their devices' labels. */
 	apksimGroups?: Array<{ name: string; about: string; devices: string[] }>;

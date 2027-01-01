@@ -236,7 +236,7 @@ function Tile({
 					{active ? <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-selection-mark" /> : null}
 					{primary ? (
 						<HoverTooltip>
-							<TooltipTrigger render={<StarIcon aria-label="Primary" className="size-3 shrink-0 fill-current text-muted-foreground" />} />
+							<TooltipTrigger render={<StarIcon aria-label="Primary: keeps the app's data" className="size-3 shrink-0 fill-current text-muted-foreground" />} />
 							<TooltipContent>Primary: keeps the app's data; the others are copies of it</TooltipContent>
 						</HoverTooltip>
 					) : null}
@@ -373,7 +373,6 @@ function Tile({
 					<div data-slot="simulator-steer" data-on={steering} aria-hidden style={{ borderRadius: `${radius}px`, ["--steer-k" as string]: 1 / zoom }} />
 					{screen ? (
 						<SimulatorResize
-							name={name}
 							screen={screen}
 							height={height}
 							zoom={zoom}
@@ -410,7 +409,7 @@ export function SimulatorGrid({
 	activeId?: string;
 	/** Devices an agent drove in the last few seconds (they glow). */
 	steering: string[];
-	/** Largest display side a resize may ask for (the server's cap, PINE_APKSIM_MAX_SIDE). */
+	/** Largest display side a resize may ask for (the server's cap). */
 	maxSide?: number;
 	visible: boolean;
 	send: (op: Op, markBusy?: boolean) => Promise<void>;
@@ -581,7 +580,8 @@ export function SimulatorGrid({
 						))
 					: null}
 			</div>
-			<ButtonGroup className="absolute right-4 bottom-4">
+			{/* Its own backdrop: a white app screen can sit right behind it. */}
+			<ButtonGroup className="absolute right-4 bottom-4 rounded-md border border-border/75 bg-popover/90 p-0.5 text-popover-foreground shadow-xs backdrop-blur-xs">
 				<HoverTooltip>
 					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Zoom out" disabled={camera.zoom <= GRID_ZOOM.min} onClick={() => stepZoom("out")} />}>
 						<ZoomOutIcon />

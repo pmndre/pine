@@ -53,9 +53,9 @@ export async function quitDevices(dir: string): Promise<void> {
 		names.map(
 			(name) =>
 				new Promise<void>((resolve) => {
-					const sock = path.join(run, name, "control.sock");
-					if (!fs.existsSync(sock)) return resolve();
-					const s = net.createConnection(linkTarget(sock), () => s.end("quit\n"));
+					const target = linkTarget(path.join(run, name, "control.sock"));
+					if (!target) return resolve();
+					const s = net.createConnection(target, () => s.end("quit\n"));
 					const done = () => {
 						s.destroy();
 						resolve();
@@ -68,20 +68,30 @@ export async function quitDevices(dir: string): Promise<void> {
 	);
 }
 
-/** Where a device's socket link points: apksim binds in /tmp because the path here is over the 104-byte limit. */
-function linkTarget(sock: string): string {
+/**
+ * Where a device's socket link points. apksim binds its sockets in a short folder of its own in /tmp
+ * (the path here is over the 104-byte limit) and leaves a link. The folder is written by the simulator
+ * server, so a link is followed only into apksim's folder for this user, to a socket this user owns;
+ * anything else counts as no device.
+ */
+function linkTarget(sock: string): string | undefined {
 	try {
-		return fs.realpathSync(sock);
+		const uid = process.getuid?.() ?? -1;
+		const real = fs.realpathSync(sock);
+		const own = fs.realpathSync(path.join("/tmp", `droidsim-${uid}`));
+		const st = fs.lstatSync(real);
+		return path.dirname(real) === own && st.isSocket() && st.uid === uid ? real : undefined;
 	} catch {
-		return sock;
+		return undefined;
 	}
 }
 
 /** Whether an apksim device answers on its control socket (so its folder is in use). */
 function deviceAlive(sock: string): Promise<boolean> {
 	return new Promise((resolve) => {
-		if (!fs.existsSync(sock)) return resolve(false);
-		const s = net.createConnection(linkTarget(sock), () => s.end("ping\n"));
+		const target = linkTarget(sock);
+		if (!target) return resolve(false);
+		const s = net.createConnection(target, () => s.end("ping\n"));
 		let got = "";
 		s.setTimeout(2_000, () => {
 			s.destroy();
@@ -93,42 +103,44 @@ function deviceAlive(sock: string): Promise<boolean> {
 	});
 }
 
+/** A device folder younger than this is being copied or started: the tidy pass leaves it alone. */
+const DEVICE_SETTLE_MS = 10 * 60_000;
+
 /**
- * The tidy pass for a conversation's apksim devices (`<dir>` = conversations/<session>/devices): a
- * follower (`run/<app>--<label>`, a throwaway copy) that no longer runs is left from a crash or a
- * restart and goes; the whole folder goes once nothing in it ran or changed for `days` (0: kept as long
- * as the conversation). Never while a device in it answers. Returns how many folders went.
+ * What the tidy pass removes of a conversation's apksim devices (`<dir>` = conversations/<session>/devices):
+ * a follower (`run/<app>--<label>`, a throwaway copy) that no longer runs and is older than a few minutes
+ * is left from a crash or a restart; the whole folder once nothing in it ran or changed for `days` (0:
+ * kept as long as the conversation). Nothing while a device in it answers. Only finds: the caller removes
+ * through `removeAll`, as the folder is written by the simulator server (invariants, Rule 17).
  */
-export async function pruneDevices(dir: string, days: number): Promise<number> {
+export async function staleDevices(dir: string, days: number): Promise<string[]> {
 	const run = path.join(dir, "run");
 	let names: string[];
 	try {
 		names = fs.readdirSync(run);
 	} catch {
-		return 0;
+		return [];
 	}
-	let removed = 0;
+	const out: string[] = [];
 	let alive = false;
 	let newest = 0;
+	// lstat: a link in the folder is judged by itself, never by what it points to.
+	const mtime = (f: string) => {
+		try {
+			return fs.lstatSync(f).mtimeMs;
+		} catch {
+			return 0;
+		}
+	};
 	for (const name of names) {
 		const inst = path.join(run, name);
 		const live = await deviceAlive(path.join(inst, "control.sock"));
 		alive ||= live;
-		if (!live && name.includes("--") && /^[A-Za-z0-9._-]{1,80}$/.test(name)) {
-			fs.rmSync(inst, { recursive: true, force: true });
-			removed++;
-			continue;
-		}
-		try {
-			// launcher.conf is written at every start: the last time the device was used, with its folders.
-			for (const f of [inst, path.join(inst, "data"), path.join(inst, "launcher.conf")]) if (fs.existsSync(f)) newest = Math.max(newest, fs.statSync(f).mtimeMs);
-		} catch {
-			// gone meanwhile
-		}
+		// launcher.conf is written at every start: the last time the device was used, with its folders.
+		const used = Math.max(mtime(inst), mtime(path.join(inst, "data")), mtime(path.join(inst, "launcher.conf")));
+		newest = Math.max(newest, used);
+		if (!live && name.includes("--") && /^[A-Za-z0-9._-]{1,80}$/.test(name) && Date.now() - used > DEVICE_SETTLE_MS) out.push(inst);
 	}
-	if (days > 0 && !alive && newest && Date.now() - newest > days * 86_400_000) {
-		fs.rmSync(dir, { recursive: true, force: true });
-		removed++;
-	}
-	return removed;
+	if (days > 0 && !alive && newest && Date.now() - newest > days * 86_400_000) return [dir];
+	return out;
 }
