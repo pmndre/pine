@@ -1108,7 +1108,12 @@ export class ApksimController {
 			inst.stream?.close();
 			inst.stream = undefined;
 			// The SDL stand-in cannot remove its socket when the process ends; a stale one would look live.
-			fs.rmSync(path.join(inst.dir, "frames.sock"), { force: true });
+			// Where it bound in the short /tmp folder, that socket goes too (only one inside that folder).
+			const link = path.join(inst.dir, "frames.sock");
+			const bound = socketPath(link);
+			const short = framesDir();
+			if (short && bound !== link && path.dirname(bound) === short) fs.rmSync(bound, { force: true });
+			fs.rmSync(link, { force: true });
 			const errors = inst.tail.filter((l) => / [EF] |FATAL|Exception|droidsim: .*(error|fail)/i.test(l)).slice(-6).join("\n");
 			fail?.(new Error(`apksim "${name}" exited: ${why}.${errors ? `\n${errors}` : ""}`));
 		});
