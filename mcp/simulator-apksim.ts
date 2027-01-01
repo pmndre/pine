@@ -1526,7 +1526,19 @@ export class ApksimController {
 
 	/** Stop every instance Pine started when the server closes. */
 	cleanup(): void {
+		const short = framesDir();
 		for (const inst of this.live.values()) {
+			// The server exits before the instances' exit handlers run: their frame sockets go here.
+			if (short) {
+				const link = path.join(inst.dir, "frames.sock");
+				const bound = socketPath(link);
+				try {
+					if (bound !== link && path.dirname(bound) === short) fs.rmSync(bound, { force: true });
+					fs.rmSync(link, { force: true });
+				} catch {
+					// gone
+				}
+			}
 			inst.cmd.close();
 			inst.frames.close();
 			inst.probe.close();
