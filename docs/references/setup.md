@@ -104,6 +104,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `cleanup.reviewDays` | Days between automatic workspace reviews (`0` = never) |
 | `cleanup.receivedDays` | Days to keep incoming event-source files (`0` = never) |
 | `cleanup.designDays` | Days before untouched design workspaces are removed (`0` = never) |
+| `cleanup.deviceDays` | Days before a conversation's unused apksim devices are removed (`0` = with the conversation) |
 | `cleanup.worktreeDays` | Days before abandoned git worktrees are folded (`0` = manual only) |
 | `cleanup.eventDays` | Days of event log, tool media, and reset backups to keep |
 | `cleanup.logMb` | Max pine log size in MB |

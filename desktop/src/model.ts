@@ -16511,8 +16511,8 @@ export class Store extends Model {
 							this.pendingCodeViews.set(tab.key, "browser");
 						}
 					}
-					// The agent booted or drove an iOS simulator / Android device: reveal the conditional Simulator tab.
-					if (!replay && /(^|__)sim_(boot|launch|install|open_url|screenshot|tap|swipe|type|button)$/.test(String(p.tool)) && depth === 0) {
+					// The agent booted or drove an iOS simulator / Android device / apksim instance: reveal the conditional Simulator tab (the same tools as SIM_OPEN_TOOLS in src/simulator.ts).
+					if (!replay && /(^|__)sim_(boot|run_apk|launch|install|open_url|screenshot|tap|swipe|type|button|resize|fork)$/.test(String(p.tool)) && depth === 0) {
 						tab.simulatorActive = true;
 						if (tab === this.codeTab) {
 							this.pendingCodeViews.delete(tab.key);

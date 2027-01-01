@@ -7,14 +7,16 @@ import {
 	ChevronDownIcon,
 	FrameIcon,
 	HomeIcon,
+	LayoutGridIcon,
 	LockIcon,
+	PlusIcon,
 	PowerIcon,
 	RefreshCwIcon,
 	RotateCwIcon,
 	SmartphoneIcon,
 	SquareIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Pulse } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
@@ -22,11 +24,13 @@ import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import {
 	DropdownMenu,
+	DropdownMenuCheckboxItem,
 	DropdownMenuContent,
 	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuLabel,
 	DropdownMenuSeparator,
+	DropdownMenuShortcut,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -35,9 +39,14 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { api, media, type SimulatorChrome, type SimulatorDevice, type SimulatorState } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { cornerRadius, deviceFrame } from "@/lib/device-frame";
+import { frameEdge } from "@/lib/simulator-grid";
+import { useSimulatorInput } from "./hooks/use-simulator-input.ts";
+import { SimulatorGrid } from "./SimulatorGrid.tsx";
+import { SimulatorRemote } from "./SimulatorRemote.tsx";
+import { SimulatorResize } from "./SimulatorResize.tsx";
 import { errText } from "./text.ts";
-
-const SPECIAL_KEYS = new Set(["Enter", "Backspace", "Delete", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
 function deviceSublabel(d: SimulatorDevice): string {
 	return [d.runtime, d.kind === "device" ? (d.wifi ? "Wi-Fi" : "USB") : undefined, d.state === "booted" ? "Booted" : undefined].filter(Boolean).join(" · ");
@@ -48,6 +57,15 @@ function fitRect(availW: number, availH: number, aspect: number): { w: number; h
 	const w = Math.min(availW, availH * aspect);
 	return { w, h: w / aspect };
 }
+
+/** Variations the "+" menu can add devices with: fixed overlay values (agents can ask for permutations). */
+const VARIATIONS = [
+	{ id: "dark", label: "Dark theme", overlay: { night: true } },
+	{ id: "large", label: "Large text (1.3×)", overlay: { fontScale: 1.3 } },
+	{ id: "landscape", label: "Landscape", overlay: { orientation: "landscape" } },
+	{ id: "rtl", label: "Right-to-left (Arabic)", overlay: { locale: "ar-EG" } },
+] as const;
+type VariationId = (typeof VARIATIONS)[number]["id"];
 
 export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boolean }) {
 	useModel(tab);
@@ -63,20 +81,25 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 	const [chromeFailedId, setChromeFailedId] = useState<string>();
 	const [frameSize, setFrameSize] = useState<{ w: number; h: number }>();
 	const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+	const [gridMode, setGridMode] = useState(true);
+	const [stoppingAll, setStoppingAll] = useState(false);
+	// Variations the "+" menu adds devices with (an overlay of fixed values); kept while the tab is open.
+	const [variations, setVariations] = useState<VariationId[]>([]);
 
 	const { agent } = tab;
 	const session = tab.viewSession;
-	const lastAct = useRef(0);
+	const { dragging: draggingRef, lastAct, handlers: screenInput } = useSimulatorInput({
+		enabled: state?.open === true,
+		pointer: (phase, at) => api.simulatorInput(agent, session, { do: `pointer_${phase}`, ...at }),
+		act: (op) => sendOp(op),
+		// apksim takes wheel events: live scrolling instead of a swipe per burst.
+		scroll: state?.device?.id.startsWith("apksim:") ? (at, dy, dx) => api.simulatorInput(agent, session, { do: "scroll", ...at, dy, dx }) : undefined,
+	});
 	const drawnRef = useRef(false);
 	drawnRef.current = drawn;
-	const lastPictureRef = useRef<HTMLImageElement | null>(null);
-	const draggingRef = useRef(false);
-	const pointerQueue = useRef<{ inflight: boolean; nextMove?: { x: number; y: number }; pendingUp?: { x: number; y: number }; lastSentAt: number }>({
-		inflight: false,
-		lastSentAt: 0,
-	});
-	const wheelQueue = useRef<{ dx: number; dy: number; x: number; y: number; timer?: number }>({ dx: 0, dy: 0, x: 0.5, y: 0.5 });
-	const textQueue = useRef<{ buf: string; timer?: number }>({ buf: "" });
+	// The canvas the last frame was drawn on. A canvas keeps its pixels after it is unmounted, so a new
+	// one (another frame mode) copies from it; the loop's Image is already fetching the next frame.
+	const lastPictureRef = useRef<HTMLCanvasElement | null>(null);
 	const lookNow = useRef<() => void>(undefined);
 
 	const applyState = (next: SimulatorState | undefined) => {
@@ -100,6 +123,12 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		} finally {
 			if (markBusy) setActing(false);
 		}
+	};
+
+	/** Adds a group or one device to the active app, as copies of its primary, with the ticked variations. */
+	const addDevices = (what: { group?: string; profile?: string }) => {
+		const overlay = Object.assign({}, ...VARIATIONS.filter((v) => variations.includes(v.id)).map((v) => v.overlay));
+		void sendOp({ do: "apksim_add", ...what, ...(Object.keys(overlay).length ? { overlay } : {}), ...(state?.device?.id.startsWith("apksim:") ? { id: state.device.id } : {}) }, true);
 	};
 
 	const refreshDevices = async () => {
@@ -199,17 +228,16 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		}
 	}, [tab.codeTick]);
 
-	// Clean up debounced queues on unmount.
-	useEffect(
-		() => () => {
-			window.clearTimeout(textQueue.current.timer);
-			window.clearTimeout(wheelQueue.current.timer);
-		},
-		[],
-	);
-
 	// Track available stage size so both native Apple chrome and fallback hardware bezels fit pixel-accurately.
 	const open = state?.open === true;
+	// Several apksim instances running: preview them side by side (the single view's loop pauses meanwhile).
+	const grid = state?.grid ?? [];
+	const showGrid = open && gridMode && grid.length > 1;
+	const apksimActive = state?.device?.id.startsWith("apksim:") === true;
+	// Devices an agent drove in the last few seconds glow, as the browser and app control do.
+	const steering = state?.steering ?? [];
+	const steeringActive = Boolean(state?.device && steering.includes(state.device.id));
+
 	useEffect(() => {
 		const el = stageRef.current;
 		if (!el || !open) return;
@@ -222,11 +250,11 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		const ro = new ResizeObserver(measure);
 		ro.observe(el);
 		return () => ro.disconnect();
-	}, [open]);
+	}, [open, showGrid]);
 
 	// Adaptive live frame loop: ~30 fps while dragging or right after interaction, ~3 fps at rest, paused when hidden or inactive.
 	useEffect(() => {
-		if (!open || !active) {
+		if (!open || !active || showGrid) {
 			if (!open) {
 				setDrawn(false);
 				setFrameSize(undefined);
@@ -245,7 +273,14 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		const load = () => {
 			if (stopped) return;
 			if (document.hidden) return next(1000);
-			picture.src = media.simulator(agent, session, ++n);
+			const stage = stageRef.current;
+			const longest = stage ? Math.max(stage.clientWidth, stage.clientHeight) : 0;
+			picture.src = media.simulator(
+				agent,
+				session,
+				++n,
+				apksimActive ? { wait: true, edge: longest ? frameEdge(longest, window.devicePixelRatio || 1) : undefined } : undefined,
+			);
 		};
 		picture.onload = () => {
 			if (stopped) return;
@@ -256,14 +291,15 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 					c.height = picture.naturalHeight;
 				}
 				c.getContext("2d")?.drawImage(picture, 0, 0);
-				lastPictureRef.current = picture;
+				lastPictureRef.current = c;
 				setDrawn(true);
 				const nw = picture.naturalWidth;
 				const nh = picture.naturalHeight;
 				setFrameSize((prev) => (prev && prev.w === nw && prev.h === nh ? prev : { w: nw, h: nh }));
 			}
 			const activeRecently = draggingRef.current || performance.now() - lastAct.current < 2500;
-			next(activeRecently ? 33 : 350);
+			// apksim frames come by long poll (the server holds the answer until the screen changes).
+			next(apksimActive ? 0 : activeRecently ? 33 : 350);
 		};
 		picture.onerror = () => next(drawnRef.current ? 600 : 250);
 		load();
@@ -273,140 +309,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 			picture.onload = picture.onerror = null;
 			picture.removeAttribute("src");
 		};
-	}, [open, active, agent, session, state?.device?.id]);
-
-	const pointOf = (e: { clientX: number; clientY: number; currentTarget: HTMLCanvasElement }) => {
-		const rect = e.currentTarget.getBoundingClientRect();
-		const x = rect.width > 0 ? Math.min(Math.max((e.clientX - rect.left) / rect.width, 0), 1) : 0.5;
-		const y = rect.height > 0 ? Math.min(Math.max((e.clientY - rect.top) / rect.height, 0), 1) : 0.5;
-		return { x, y };
-	};
-
-	// Drain queued live pointer moves / final up without dropping the release event or piling up HTTP requests.
-	const drainPointer = async () => {
-		const q = pointerQueue.current;
-		if (q.inflight) return;
-		while (q.nextMove || q.pendingUp) {
-			if (q.pendingUp) {
-				const up = q.pendingUp;
-				q.pendingUp = undefined;
-				q.nextMove = undefined;
-				q.inflight = true;
-				try {
-					await api.simulatorInput(agent, session, { do: "pointer_up", x: up.x, y: up.y });
-				} catch {
-					// ignore transient release errors
-				} finally {
-					q.inflight = false;
-					lastAct.current = performance.now();
-				}
-				continue;
-			}
-			if (q.nextMove) {
-				const mv = q.nextMove;
-				q.nextMove = undefined;
-				q.inflight = true;
-				q.lastSentAt = performance.now();
-				try {
-					await api.simulatorInput(agent, session, { do: "pointer_move", x: mv.x, y: mv.y });
-				} catch {
-					// ignore transient move errors
-				} finally {
-					q.inflight = false;
-					lastAct.current = performance.now();
-				}
-			}
-		}
-	};
-
-	const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-		if (e.button !== 0 || !open) return;
-		e.currentTarget.focus();
-		e.currentTarget.setPointerCapture(e.pointerId);
-		const pt = pointOf(e);
-		draggingRef.current = true;
-		lastAct.current = performance.now();
-		const q = pointerQueue.current;
-		q.nextMove = undefined;
-		q.pendingUp = undefined;
-		q.inflight = true;
-		q.lastSentAt = performance.now();
-		void api
-			.simulatorInput(agent, session, { do: "pointer_down", x: pt.x, y: pt.y })
-			.catch(() => {})
-			.finally(() => {
-				q.inflight = false;
-				lastAct.current = performance.now();
-				void drainPointer();
-			});
-	};
-
-	const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-		if (!draggingRef.current || !open) return;
-		const pt = pointOf(e);
-		lastAct.current = performance.now();
-		const q = pointerQueue.current;
-		q.nextMove = pt;
-		if (!q.inflight && performance.now() - q.lastSentAt >= 24) {
-			void drainPointer();
-		}
-	};
-
-	const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
-		if (!draggingRef.current) return;
-		draggingRef.current = false;
-		const pt = pointOf(e);
-		lastAct.current = performance.now();
-		const q = pointerQueue.current;
-		q.pendingUp = pt;
-		void drainPointer();
-	};
-
-	const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-		if (!open) return;
-		const pt = pointOf(e);
-		const q = wheelQueue.current;
-		q.x = pt.x;
-		q.y = pt.y;
-		q.dx += e.deltaX;
-		q.dy += e.deltaY;
-		window.clearTimeout(q.timer);
-		q.timer = window.setTimeout(() => {
-			const rect = canvasRef.current?.getBoundingClientRect();
-			const rw = rect?.width || 360;
-			const rh = rect?.height || 760;
-			// Natural scroll: scrolling down drags content up (finger moves upward).
-			const dxRatio = Math.max(-0.6, Math.min(0.6, -q.dx / rw));
-			const dyRatio = Math.max(-0.6, Math.min(0.6, -q.dy / rh));
-			const x1 = q.x;
-			const y1 = q.y;
-			q.dx = 0;
-			q.dy = 0;
-			if (Math.hypot(dxRatio, dyRatio) < 0.015) return;
-			const x2 = Math.min(Math.max(x1 + dxRatio, 0.04), 0.96);
-			const y2 = Math.min(Math.max(y1 + dyRatio, 0.04), 0.96);
-			void sendOp({ do: "swipe", x1, y1, x2, y2, durationMs: 180 });
-		}, 45);
-	};
-
-	const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-		if (!open || e.metaKey || e.ctrlKey || e.altKey) return;
-		if (SPECIAL_KEYS.has(e.key)) {
-			e.preventDefault();
-			void sendOp({ do: "key", key: e.key });
-			return;
-		}
-		if (e.key.length === 1) {
-			e.preventDefault();
-			textQueue.current.buf += e.key;
-			window.clearTimeout(textQueue.current.timer);
-			textQueue.current.timer = window.setTimeout(() => {
-				const text = textQueue.current.buf;
-				textQueue.current.buf = "";
-				if (text) void sendOp({ do: "text", text });
-			}, 90);
-		}
-	};
+	}, [open, active, agent, session, state?.device?.id, showGrid, apksimActive]);
 
 	const devices = state?.devices ?? [];
 	const iosDevices = devices.filter((d) => d.platform === "ios");
@@ -427,22 +330,27 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		chrome!.id !== chromeFailedId &&
 		(!effectiveFrame || frameLandscape === chromeLandscape);
 
+	// The active device's list entry carries an apksim display's size now and its profile's own size.
+	const activeEntry = state?.devices.find((d) => d.id === activeDevice?.id) ?? activeDevice;
 	// Form-factor metrics for the CSS/SVG hardware bezel fallback (Android phones/tablets, non-macOS, or unchromed iOS).
-	const isTablet =
-		/ipad|tablet/i.test(activeDevice?.name ?? "") ||
-		(effectiveFrame ? Math.min(effectiveFrame.w, effectiveFrame.h) / Math.max(effectiveFrame.w, effectiveFrame.h) > 0.62 : false);
+	// An apksim device is judged by its profile's shape, not its current one: a phone resized wide stays a phone.
+	const shape = apksimActive && activeEntry?.natural ? { w: activeEntry.natural.width, h: activeEntry.natural.height } : effectiveFrame;
+	const isTablet = /ipad|tablet/i.test(activeDevice?.name ?? "") || (shape ? Math.min(shape.w, shape.h) / Math.max(shape.w, shape.h) > 0.62 : false);
 	const screenAspect = effectiveFrame ? effectiveFrame.w / effectiveFrame.h : isTablet ? 3 / 4 : 9 / 19.5;
+	// What the drawn frame has (shape, bezel, keys, cutout), from the device: lib/device-frame.ts.
+	// The hardware comes from the device's profile (type, round screen), not its name: a square watch or a 720p TV.
+	const profile = apksimActive ? (activeEntry?.round ? "wear" : activeEntry?.deviceType === "tv" ? "tv" : activeDevice?.runtime?.split(" · ")[1]) : undefined;
+	const frame = deviceFrame({ platform: activeDevice?.platform, apksim: apksimActive, profile, tablet: isTablet, landscape: frameLandscape });
+	// A TV app is driven by D-pad focus: the tab shows a remote beside it (an apksim TV profile or an Android TV emulator).
+	const isTv = activeDevice?.platform === "android" && (profile === "tv" || /\b(android )?tv\b|television/i.test(`${activeDevice.name} ${activeDevice.model ?? ""}`));
+	const showRemote = open && !showGrid && isTv;
 
 	// Compute pixel-exact frame dimensions inside the stage so canvas, bezel, and hardware buttons never clip or distort.
 	const nativeFit = useNativeChrome && chrome ? fitRect(stageSize.w, stageSize.h, chrome.width / chrome.height) : { w: 0, h: 0 };
 	const fallbackSidePad = 8; // Room for protruding physical side buttons.
 	const fallbackAvailW = Math.max(0, stageSize.w - fallbackSidePad * 2);
 	const fallbackAvailH = Math.max(0, stageSize.h);
-	const fallbackBezelFrac = isTablet ? 0.042 : 0.046;
-	const fallbackBezel = Math.max(
-		isTablet ? 9 : 7,
-		Math.min(isTablet ? 20 : 14, Math.round(Math.min(fallbackAvailW, fallbackAvailH) * fallbackBezelFrac)),
-	);
+	const fallbackBezel = Math.max(frame.bezel.min, Math.min(frame.bezel.max, Math.round(Math.min(fallbackAvailW, fallbackAvailH) * frame.bezel.frac)));
 	const fallbackScreen =
 		!useNativeChrome && showFrame
 			? fitRect(Math.max(0, fallbackAvailW - fallbackBezel * 2), Math.max(0, fallbackAvailH - fallbackBezel * 2), screenAspect)
@@ -453,23 +361,26 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 			: { w: 0, h: 0 };
 	const fallbackShort = Math.min(fallbackScreen.w, fallbackScreen.h);
 	const fallbackRail = Math.max(2, Math.round(fallbackBezel * 0.24));
-	const fallbackInnerRadius = Math.round(fallbackShort * (isTablet ? 0.032 : 0.115));
+	const fallbackInnerRadius = cornerRadius(frame, { w: fallbackScreen.w, h: fallbackScreen.h }, apksimActive ? activeEntry : undefined);
 	const fallbackOuterRadius = fallbackInnerRadius + fallbackBezel;
 	const fallbackScreenW = fallbackScreen.w;
 	const fallbackScreenH = fallbackScreen.h;
-	const fallbackIsAndroid = activeDevice?.platform === "android";
 
-	// Repaint the last loaded frame immediately if the canvas remounts across frame modes (native / fallback / raw).
+	// Each frame mode (native / fallback / raw) mounts its own canvas, which starts empty and 300x150:
+	// repaint the last frame into it before the browser paints, so switching never shows black or a
+	// wrong size (a useEffect would run one painted frame too late).
 	const frameMode = !showFrame ? "raw" : useNativeChrome && nativeFit.w > 0 ? "native" : fallbackFit.w > 0 ? "fallback" : "raw";
-	useEffect(() => {
-		const pic = lastPictureRef.current;
+	// Without a frame the screen is fitted from the device's aspect, not from the canvas's own pixel size.
+	const rawFit = frameMode === "raw" ? fitRect(stageSize.w, stageSize.h, screenAspect) : { w: 0, h: 0 };
+	const rawRadius = cornerRadius(frame, rawFit, apksimActive ? activeEntry : undefined);
+	useLayoutEffect(() => {
+		const last = lastPictureRef.current;
 		const c = canvasRef.current;
-		if (!pic || !c || !pic.complete || pic.naturalWidth <= 0 || pic.naturalHeight <= 0) return;
-		if (c.width !== pic.naturalWidth || c.height !== pic.naturalHeight) {
-			c.width = pic.naturalWidth;
-			c.height = pic.naturalHeight;
-		}
-		c.getContext("2d")?.drawImage(pic, 0, 0);
+		if (!last || !c || last === c || last.width <= 0 || last.height <= 0) return;
+		c.width = last.width;
+		c.height = last.height;
+		c.getContext("2d")?.drawImage(last, 0, 0);
+		lastPictureRef.current = c;
 	}, [frameMode]);
 
 	const canvasEl = (
@@ -498,16 +409,29 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 						}
 					: showFrame && !useNativeChrome
 						? { borderRadius: `${fallbackInnerRadius}px` }
-						: undefined
+						: rawFit.w > 0
+							? { width: `${rawFit.w}px`, height: `${rawFit.h}px`, borderRadius: `${rawRadius}px` }
+							: undefined
 			}
-			onPointerDown={onPointerDown}
-			onPointerMove={onPointerMove}
-			onPointerUp={finishPointer}
-			onPointerCancel={finishPointer}
-			onWheel={onWheel}
-			onKeyDown={onKeyDown}
+			{...screenInput}
 		/>
 	);
+
+	// apksim resizes its display live: the same handles as the grid's tiles (SimulatorResize.tsx).
+	const activeScreen = apksimActive ? (state?.devices.find((d) => d.id === activeDevice?.id)?.screen ?? activeDevice?.screen) : undefined;
+	const resizeHandles = (height: number, radius: number) =>
+		activeScreen && activeDevice && height > 0 ? (
+			<SimulatorResize
+				name={activeDevice.name}
+				screen={activeScreen}
+				height={height}
+				radius={radius}
+				maxSide={state?.apksimMaxSide}
+				round={profile === "wear"}
+				onResize={(to) => sendOp({ do: "apksim_resize", width: to.width, height: to.height })}
+				onReset={() => void sendOp({ do: "apksim_resize", reset: true })}
+			/>
+		) : null;
 
 	return (
 		<div data-slot="simulator-panel" className="flex min-h-0 flex-1 flex-col bg-background">
@@ -517,7 +441,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 						render={
 							<Button variant="ghost" size="sm" className="max-w-56 justify-start gap-1.5 font-normal" disabled={unavailable}>
 								<SmartphoneIcon className="size-3.5 shrink-0 text-muted-foreground" />
-								<span className="truncate">{activeDevice ? activeDevice.name : "Choose device"}</span>
+								<span className="truncate">{activeDevice ? (activeEntry?.label ?? activeDevice.name) : "Choose device"}</span>
 								{activeDevice ? (
 									<Badge variant="secondary" className="ms-0.5 uppercase">
 										{activeDevice.platform}
@@ -589,7 +513,108 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 					<TooltipContent>Refresh devices</TooltipContent>
 				</HoverTooltip>
 
-				{open ? (
+				{grid.length > 0 ? (
+					<DropdownMenu>
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<DropdownMenuTrigger
+										render={
+											<Button variant="ghost" size="icon-sm" aria-label="Add apksim instance" disabled={acting}>
+												<PlusIcon />
+											</Button>
+										}
+									/>
+								}
+							/>
+							<TooltipContent>Add devices for this app</TooltipContent>
+						</HoverTooltip>
+						<DropdownMenuContent align="start" className="min-w-48">
+							{/* Devices are added as copies of the app's primary (same data), with the variations ticked below. */}
+							<DropdownMenuGroup>
+								<DropdownMenuLabel>Add a group</DropdownMenuLabel>
+								{(state?.apksimGroups ?? []).map((g) => (
+									<DropdownMenuItem key={g.name} onClick={() => addDevices({ group: g.name })}>
+										<span className="capitalize">{g.name}</span>
+										<DropdownMenuShortcut className="tracking-normal">{g.devices.join(", ")}</DropdownMenuShortcut>
+									</DropdownMenuItem>
+								))}
+							</DropdownMenuGroup>
+							<DropdownMenuSeparator />
+							<DropdownMenuGroup>
+								<DropdownMenuLabel>Add one device</DropdownMenuLabel>
+								{(state?.apksimProfiles ?? []).map((p) => (
+									<DropdownMenuItem key={p} onClick={() => addDevices({ profile: p })}>
+										{p}
+									</DropdownMenuItem>
+								))}
+							</DropdownMenuGroup>
+							<DropdownMenuSeparator />
+							<DropdownMenuGroup>
+								<DropdownMenuLabel>Added with</DropdownMenuLabel>
+								{VARIATIONS.map((v) => (
+									<DropdownMenuCheckboxItem
+										key={v.id}
+										closeOnClick={false}
+										checked={variations.includes(v.id)}
+										onCheckedChange={(on) => setVariations((list) => (on ? [...list, v.id] : list.filter((x) => x !== v.id)))}
+									>
+										{v.label}
+									</DropdownMenuCheckboxItem>
+								))}
+							</DropdownMenuGroup>
+							<DropdownMenuSeparator />
+							{/* apksim reads system bars at launch only: each toggle restarts instances (their data stays). */}
+							<DropdownMenuGroup>
+								<DropdownMenuLabel>System bars</DropdownMenuLabel>
+								<DropdownMenuCheckboxItem
+									checked={state?.apksimSystemBars === true}
+									onCheckedChange={(on) => void sendOp({ do: "apksim_bars", on: Boolean(on) }, true)}
+								>
+									On all instances
+								</DropdownMenuCheckboxItem>
+								{activeDevice?.id.startsWith("apksim:") ? (
+									<DropdownMenuCheckboxItem
+										checked={activeDevice.systemBars === true}
+										onCheckedChange={(on) => void sendOp({ do: "apksim_bars", on: Boolean(on), id: activeDevice.id }, true)}
+									>
+										On {activeDevice.name}
+									</DropdownMenuCheckboxItem>
+								) : null}
+							</DropdownMenuGroup>
+							<DropdownMenuSeparator />
+							<DropdownMenuGroup>
+								<DropdownMenuItem variant="destructive" onClick={() => setStoppingAll(true)}>
+									<PowerIcon />
+									Stop all
+								</DropdownMenuItem>
+							</DropdownMenuGroup>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				) : null}
+
+				{open && grid.length > 1 ? (
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<Button
+									variant="ghost"
+									size="sm"
+									aria-pressed={showGrid}
+									aria-label={showGrid ? "Show the active device alone" : `Show all ${grid.length} apksim instances`}
+									className={cn("gap-1.5 font-normal", showGrid && "bg-accent/70 text-accent-foreground")}
+									onClick={() => setGridMode((v) => !v)}
+								>
+									<LayoutGridIcon data-icon="inline-start" />
+									{grid.length}
+								</Button>
+							}
+						/>
+						<TooltipContent>{showGrid ? "Show the active device alone" : `Show all ${grid.length} apksim instances`}</TooltipContent>
+					</HoverTooltip>
+				) : null}
+
+				{open && !showGrid ? (
 					<ButtonGroup className="ms-auto">
 						<HoverTooltip>
 							<TooltipTrigger
@@ -601,17 +626,20 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 							/>
 							<TooltipContent>{activeDevice?.platform === "ios" ? "Swipe back" : "Back"}</TooltipContent>
 						</HoverTooltip>
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<Button variant="ghost" size="icon-sm" aria-label="Home" onClick={() => void sendOp({ do: "button", button: "home" })}>
-										<HomeIcon />
-									</Button>
-								}
-							/>
-							<TooltipContent>Home</TooltipContent>
-						</HoverTooltip>
-						{activeDevice?.platform === "android" ? (
+						{/* apksim runs one app: no launcher to go home to, no lock screen. */}
+						{apksimActive ? null : (
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<Button variant="ghost" size="icon-sm" aria-label="Home" onClick={() => void sendOp({ do: "button", button: "home" })}>
+											<HomeIcon />
+										</Button>
+									}
+								/>
+								<TooltipContent>Home</TooltipContent>
+							</HoverTooltip>
+						)}
+						{activeDevice?.platform === "android" && !activeDevice.id.startsWith("apksim:") ? (
 							<HoverTooltip>
 								<TooltipTrigger
 									render={
@@ -633,16 +661,18 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 							/>
 							<TooltipContent>Rotate</TooltipContent>
 						</HoverTooltip>
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<Button variant="ghost" size="icon-sm" aria-label="Lock" onClick={() => void sendOp({ do: "button", button: "lock" })}>
-										<LockIcon />
-									</Button>
-								}
-							/>
-							<TooltipContent>Lock screen</TooltipContent>
-						</HoverTooltip>
+						{apksimActive ? null : (
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<Button variant="ghost" size="icon-sm" aria-label="Lock" onClick={() => void sendOp({ do: "button", button: "lock" })}>
+											<LockIcon />
+										</Button>
+									}
+								/>
+								<TooltipContent>Lock screen</TooltipContent>
+							</HoverTooltip>
+						)}
 						<HoverTooltip>
 							<TooltipTrigger
 								render={
@@ -688,7 +718,10 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 				</div>
 			) : null}
 
-			<div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
+			<div className={cn("relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4", showRemote && "pr-36")}>
+				{showRemote ? (
+					<SimulatorRemote className="absolute top-1/2 right-4 z-10 -translate-y-1/2" onKey={(key) => void sendOp({ do: "button", button: key })} />
+				) : null}
 				{unavailable ? (
 					<Empty>
 						<EmptyHeader>
@@ -712,6 +745,22 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 							</EmptyContent>
 						) : null}
 					</Empty>
+				) : showGrid ? (
+					<SimulatorGrid
+						agent={agent}
+						session={session}
+						ids={grid}
+						devices={devices}
+						activeId={activeDevice?.id}
+						steering={steering}
+						maxSide={state?.apksimMaxSide}
+						visible={active}
+						send={sendOp}
+						onExpand={(id) => {
+							setGridMode(false);
+							if (id !== activeDevice?.id) void sendOp({ do: "select", id, platform: "android" }, true);
+						}}
+					/>
 				) : open ? (
 					<div ref={stageRef} className="relative flex h-full w-full items-center justify-center">
 						{!drawn ? (
@@ -735,6 +784,21 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 									className="pointer-events-none absolute inset-0 h-full w-full select-none"
 								/>
 								{canvasEl}
+								{/* The steering glow sits exactly over the screen, as the canvas does. */}
+								<div
+									data-slot="simulator-steer"
+									data-on={steeringActive}
+									aria-hidden
+									style={{
+										left: `${chrome.screen.x * 100}%`,
+										top: `${chrome.screen.y * 100}%`,
+										width: `${chrome.screen.width * 100}%`,
+										height: `${chrome.screen.height * 100}%`,
+										right: "auto",
+										bottom: "auto",
+										borderRadius: chrome.screen.radiusX > 0 ? `${chrome.screen.radiusX * 100}% / ${chrome.screen.radiusY * 100}%` : undefined,
+									}}
+								/>
 								{chrome.buttons.map((b) => (
 									<HoverTooltip key={b.id}>
 										<TooltipTrigger
@@ -768,74 +832,33 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 									height: `${fallbackFit.h}px`,
 								}}
 							>
-								{/* Protruding physical hardware buttons (Android: Volume + Power on right; iOS fallback: Volume left, Power right) */}
-								<HoverTooltip>
-									<TooltipTrigger
-										render={
-											<button
-												type="button"
-												aria-label="Volume Up"
-												onClick={() => void sendOp({ do: "button", button: "volume_up" })}
-												className={cn(
-													"absolute w-[3.5px] cursor-pointer transition-transform outline-none",
-													fallbackIsAndroid
-														? "-right-[3px] rounded-r-[2px] active:translate-x-[-0.5px]"
-														: "-left-[3px] rounded-l-[2px] active:translate-x-[0.5px]",
-												)}
-												style={{
-													top: fallbackIsAndroid ? "21%" : "23%",
-													height: isTablet ? "6%" : "8.5%",
-													background: "linear-gradient(180deg, #4b4b52 0%, #2b2b30 50%, #222226 100%)",
-													boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.18)",
-												}}
-											/>
-										}
-									/>
-									<TooltipContent>Volume Up</TooltipContent>
-								</HoverTooltip>
-								<HoverTooltip>
-									<TooltipTrigger
-										render={
-											<button
-												type="button"
-												aria-label="Volume Down"
-												onClick={() => void sendOp({ do: "button", button: "volume_down" })}
-												className={cn(
-													"absolute w-[3.5px] cursor-pointer transition-transform outline-none",
-													fallbackIsAndroid
-														? "-right-[3px] rounded-r-[2px] active:translate-x-[-0.5px]"
-														: "-left-[3px] rounded-l-[2px] active:translate-x-[0.5px]",
-												)}
-												style={{
-													top: fallbackIsAndroid ? "30.5%" : "33%",
-													height: isTablet ? "6%" : "8.5%",
-													background: "linear-gradient(180deg, #4b4b52 0%, #2b2b30 50%, #222226 100%)",
-													boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.18)",
-												}}
-											/>
-										}
-									/>
-									<TooltipContent>Volume Down</TooltipContent>
-								</HoverTooltip>
-								<HoverTooltip>
-									<TooltipTrigger
-										render={
-											<button
-												type="button"
-												aria-label="Sleep/Wake"
-												onClick={() => void sendOp({ do: "button", button: "lock" })}
-												className="absolute -right-[3px] w-[3.5px] cursor-pointer rounded-r-[2px] transition-transform outline-none active:translate-x-[-0.5px]"
-												style={{
-													top: fallbackIsAndroid ? "42%" : "29%",
-													height: isTablet ? "7%" : "11%",
-													background: "linear-gradient(180deg, #525259 0%, #2d2d33 50%, #222226 100%)",
-													boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.2)",
-												}}
-											/>
-										}
-									/>
-									<TooltipContent>Sleep/Wake</TooltipContent>
-								</HoverTooltip>
+								{/* Side keys, as the device's frame spec lists them (none for apksim: it is an app in a window). */}
+								{frame.keys.map((k) => (
+									<HoverTooltip key={k.action}>
+										<TooltipTrigger
+											render={
+												<button
+													type="button"
+													aria-label={k.label}
+													onClick={() => void sendOp({ do: "button", button: k.action })}
+													className={cn(
+														"absolute w-[3.5px] cursor-pointer transition-transform outline-none",
+														k.side === "right"
+															? "-right-[3px] rounded-r-[2px] active:translate-x-[-0.5px]"
+															: "-left-[3px] rounded-l-[2px] active:translate-x-[0.5px]",
+													)}
+													style={{
+														top: `${k.top * 100}%`,
+														height: `${k.length * 100}%`,
+														background: "linear-gradient(180deg, #4b4b52 0%, #2b2b30 50%, #222226 100%)",
+														boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.18)",
+													}}
+												/>
+											}
+										/>
+										<TooltipContent>{k.label}</TooltipContent>
+									</HoverTooltip>
+								))}
 
 								{/* Metallic chassis rail + matte black glass bezel with concentric radii */}
 								<div
@@ -856,29 +879,32 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 											boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.9)",
 										}}
 									>
-										<div
-											className="relative overflow-hidden bg-black"
-											style={{
-												width: `${fallbackScreenW}px`,
-												height: `${fallbackScreenH}px`,
-												borderRadius: `${fallbackInnerRadius}px`,
-											}}
-										>
-											{canvasEl}
-											{/* Subtle top camera pinhole on portrait Android phones only (iOS renders its own Dynamic Island). */}
-											{fallbackIsAndroid && !isTablet && !frameLandscape ? (
-												<div
-													aria-hidden
-													className="pointer-events-none absolute top-[2.1%] left-1/2 -translate-x-1/2 rounded-full bg-[#09090b] ring-1 ring-white/10"
-													style={{
-														width: `${Math.max(7, Math.round(fallbackShort * 0.032))}px`,
-														height: `${Math.max(7, Math.round(fallbackShort * 0.032))}px`,
-													}}
-												/>
-											) : null}
+										{/* The screen and its resize handles (apksim) share one box; the handles sit outside the clip. */}
+										<div className="group/screen relative" style={{ width: `${fallbackScreenW}px`, height: `${fallbackScreenH}px` }}>
+											<div
+												className="relative overflow-hidden bg-black"
+												style={{
+													width: `${fallbackScreenW}px`,
+													height: `${fallbackScreenH}px`,
+													borderRadius: `${fallbackInnerRadius}px`,
+												}}
+											>
+												{canvasEl}
+												<div data-slot="simulator-steer" data-on={steeringActive} aria-hidden />
+												{frame.cutout ? (
+													<div
+														aria-hidden
+														className="pointer-events-none absolute top-[2.1%] left-1/2 -translate-x-1/2 rounded-full bg-[#09090b] ring-1 ring-white/10"
+														style={{
+															width: `${Math.max(7, Math.round(fallbackShort * 0.032))}px`,
+															height: `${Math.max(7, Math.round(fallbackShort * 0.032))}px`,
+														}}
+													/>
+												) : null}
+											</div>
+											{resizeHandles(fallbackScreenH, fallbackInnerRadius)}
 										</div>
-										{/* Subtle top earpiece slit in the upper bezel for portrait phones. */}
-										{!isTablet && !frameLandscape ? (
+										{frame.earpiece ? (
 											<div
 												aria-hidden
 												className="pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-full bg-white/12"
@@ -891,6 +917,11 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 										) : null}
 									</div>
 								</div>
+							</div>
+						) : rawFit.w > 0 && resizeHandles(rawFit.h, 0) ? (
+							<div className="group/screen relative" style={{ width: `${rawFit.w}px`, height: `${rawFit.h}px` }}>
+								{canvasEl}
+								{resizeHandles(rawFit.h, rawRadius)}
 							</div>
 						) : (
 							canvasEl
@@ -945,6 +976,14 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 					</Empty>
 				)}
 			</div>
+			<ConfirmDialog
+				open={stoppingAll}
+				onOpenChange={setStoppingAll}
+				title="Stop the apksim instances pine started?"
+				description="Their apps quit; what they saved stays in each instance and comes back when you start it again. Instances you started yourself keep running."
+				confirmLabel="Stop all"
+				onConfirm={() => sendOp({ do: "apksim_stop_all" }, true)}
+			/>
 		</div>
 	);
 }

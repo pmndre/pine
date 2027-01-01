@@ -1634,7 +1634,7 @@ async function main(): Promise<void> {
 					num("thumbs") && `${num("thumbs")} cached thumbnails`,
 					t.logRolled && "log rolled",
 				].filter(Boolean);
-				return out(`Tidied: ${num("conversations")} conversations, what ${num("runs")} sub-agent runs did, ${num("scratch")} temp files, ${mb(num("caches"))} of caches, ${num("folders")} files in swept workspace folders, ${num("trash")} trashed items, ${num("designs")} design workspaces, ${num("worktrees")} worktrees${extra.length ? `, ${extra.join(", ")}` : ""}.`);
+				return out(`Tidied: ${num("conversations")} conversations, what ${num("runs")} sub-agent runs did, ${num("scratch")} temp files, ${mb(num("caches"))} of caches, ${num("folders")} files in swept workspace folders, ${num("trash")} trashed items, ${num("designs")} design workspaces, ${num("devices")} apksim device folders, ${num("worktrees")} worktrees${extra.length ? `, ${extra.join(", ")}` : ""}.`);
 			}
 			if (sub === "clear") {
 				const what = rest[2] === "temp" ? "scratch" : rest[2];
@@ -1654,15 +1654,15 @@ async function main(): Promise<void> {
 			if (sub) throw new Error("usage: pine storage [tidy | review | clear <agent> caches|temp|trash|designs | fold <folder> | discard <folder>]");
 			const st = (await api.get("/storage")) as import("./agents.ts").Storage;
 			out(`pine's home holds ${mb(st.total)}.`);
-			out(`  pine itself  database ${mb(st.pine.database)} · log ${mb(st.pine.log)} · tool pictures ${mb(st.pine.media)} · image thumbnails ${mb(st.pine.thumbs)} · folder states for undo ${mb(st.pine.snapshots)} · files sources received ${mb(st.pine.sources)} · peers ${mb(st.pine.peers)}`);
+			out(`  pine itself  database ${mb(st.pine.database)} · log ${mb(st.pine.log)} · tool pictures ${mb(st.pine.media)} · image thumbnails ${mb(st.pine.thumbs)} · folder states for undo ${mb(st.pine.snapshots)} · files sources received ${mb(st.pine.sources)} · peers ${mb(st.pine.peers)} · native helpers ${mb(st.pine.helpers)}`);
 			for (const a of st.agents) {
 				const c = a.cleanup;
 				const own = (k: string) => (a.own.includes(k) ? "*" : "");
 				const after = (n: number, k: string) => (n > 0 ? `after ${n}${own(k)} days` : `never${own(k)}`);
 				const trash = c.trashDays > 0 ? `after ${c.trashDays}${own("trashDays")} days` : `at once${own("trashDays")}`;
 				const idle = c.idleDays > 0 ? `nothing used for ${c.idleDays}${own("idleDays")} days` : `with no wait${own("idleDays")}`;
-				out(`  ${a.id}  ${mb(a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home)}\n    conversations ${mb(a.conversations)} · sub-agent runs ${mb(a.runs)} · workspace ${mb(a.workspace)} · designs ${mb(a.designs)} · trash ${mb(a.trash)} · temp ${mb(a.scratch)} · caches ${mb(a.caches)} · rest of its home ${mb(a.home)}`);
-				out(`    removed by itself: conversations ${after(c.conversationDays, "conversationDays")} · archived ${after(c.archiveDays, "archiveDays")} · ephemeral sessions ${after(c.ephemeralDays, "ephemeralDays")} · runs ${after(c.runDays, "runDays")} · temp ${after(c.scratchDays, "scratchDays")} · caches ${c.cacheMb > 0 ? `above ${c.cacheMb}${own("cacheMb")} MB` : `no cap${own("cacheMb")}`} · trash ${trash} · designs ${after(c.designDays, "designDays")}${Object.keys(c.folders).length ? ` · folders: ${Object.entries(c.folders).map(([f, d]) => `${f} (${d}d)`).join(", ")}` : ""} · received files ${after(c.receivedDays, "receivedDays")}${c.protect.length ? ` · protected: ${c.protect.join(", ")}` : ""}`);
+				out(`  ${a.id}  ${mb(a.conversations + a.runs + a.workspace + a.designs + (a.devices ?? 0) + a.trash + a.scratch + a.caches + a.home)}\n    conversations ${mb(a.conversations)} · sub-agent runs ${mb(a.runs)} · workspace ${mb(a.workspace)} · designs ${mb(a.designs)} · apksim devices ${mb(a.devices ?? 0)} · trash ${mb(a.trash)} · temp ${mb(a.scratch)} · caches ${mb(a.caches)} · rest of its home ${mb(a.home)}`);
+				out(`    removed by itself: conversations ${after(c.conversationDays, "conversationDays")} · archived ${after(c.archiveDays, "archiveDays")} · ephemeral sessions ${after(c.ephemeralDays, "ephemeralDays")} · runs ${after(c.runDays, "runDays")} · temp ${after(c.scratchDays, "scratchDays")} · caches ${c.cacheMb > 0 ? `above ${c.cacheMb}${own("cacheMb")} MB` : `no cap${own("cacheMb")}`} · trash ${trash} · designs ${after(c.designDays, "designDays")} · apksim devices ${after(c.deviceDays, "deviceDays")}${Object.keys(c.folders).length ? ` · folders: ${Object.entries(c.folders).map(([f, d]) => `${f} (${d}d)`).join(", ")}` : ""} · received files ${after(c.receivedDays, "receivedDays")}${c.protect.length ? ` · protected: ${c.protect.join(", ")}` : ""}`);
 				out(`    its workspace is tidied: ${c.tidy === "off" ? "never (off)" : c.tidy === "ask" ? "with your yes to each list" : `without a question, what it released and ${idle}`}${own("tidy")}`);
 			}
 			if (st.agents.some((a) => a.own.length)) out("  (* the agent's own setting)");

@@ -644,7 +644,7 @@ export class HttpServer {
 							return sendPicture(bytes ? { mime: "image/jpeg", bytes } : undefined);
 						}
 						if (sub === "simulator" && parts[3] === "frame") {
-							return sendPicture(await this.manager.simulatorFrame(needAgent(), session));
+							return sendPicture(await this.manager.simulatorFrame(needAgent(), session, q.get("device") || undefined, q.get("wait") === "1", Number(q.get("edge")) || undefined));
 						}
 						if (sub === "simulator" && parts[3] === "chrome") {
 							return sendPicture(await this.manager.simulatorChrome(needAgent(), session));

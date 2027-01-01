@@ -404,12 +404,14 @@ export interface Cleanup {
 	receivedDays: number;
 	/** A design workspace in the agent's designs folder (`agents/<id>/designs`) is removed this many days after it was last changed. 0: keep forever. */
 	designDays: number;
+	/** A conversation's apksim devices (`conversations/<session>/devices`) are removed this many days after they were last used; none while one runs. 0: keep as long as the conversation. */
+	deviceDays: number;
 }
 export type Tidy = "auto" | "ask" | "off";
 export const TIDY: Tidy[] = ["auto", "ask", "off"];
 /** The numbers among them: days and megabytes. */
-export const CLEANUP_KEYS = ["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "trashDays", "idleDays", "receivedDays", "designDays"] as const;
-export const CLEANUP_DEFAULTS: Cleanup = { conversationDays: 7, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, tidy: "auto", idleDays: 14, receivedDays: 7, designDays: 30 };
+export const CLEANUP_KEYS = ["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "trashDays", "idleDays", "receivedDays", "designDays", "deviceDays"] as const;
+export const CLEANUP_DEFAULTS: Cleanup = { conversationDays: 7, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, tidy: "auto", idleDays: 14, receivedDays: 7, designDays: 30, deviceDays: 14 };
 /** What is pine's own to say, for all agents at once. */
 const CLEANUP_OWN = ["eventDays", "logMb", "artifactsMb", "worktreeDays", "reviewDays"] as const;
 /** The folder in pine's home where tidied workspace files wait (`Cleanup.trashDays`), under `<agent>/...`. */
@@ -1451,6 +1453,8 @@ export const agentDesignsDir = (agent: Pick<AgentConfig, "dir">) => path.join(ag
 export const conversationsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "conversations");
 export const sessionDesignsDir = (agent: Pick<AgentConfig, "dir">, session: string) => path.join(conversationsDir(agent), safeName(session.replace(/~u$/, "")), "designs");
 export const sessionCanvasesDir = (agent: Pick<AgentConfig, "dir">, session: string) => path.join(conversationsDir(agent), safeName(session.replace(/~u$/, "")), "canvases");
+/** A conversation's apksim devices (DROIDSIM_ROOT of every instance its simulator server starts; removed with it). */
+export const sessionDevicesDir = (agent: Pick<AgentConfig, "dir">, session: string) => path.join(conversationsDir(agent), safeName(session.replace(/~u$/, "")), "devices");
 
 /** The main agent: the one pine.json names; without that entry the one called "main", else the first one. */
 export function mainAgentId(cfg: PineConfig): string {

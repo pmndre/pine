@@ -50,6 +50,25 @@ export interface SimulatorDevice {
 	runtime?: string;
 	model?: string;
 	wifi?: boolean;
+	/** apksim: runs with fake status and navigation bars (`--system-bars`). */
+	systemBars?: boolean;
+	/** apksim, running: its display size now, in pixels (it can be resized live). */
+	screen?: { width: number; height: number };
+	/** apksim, running: its profile's own display size at the current rotation (what "reset size" goes back to). */
+	natural?: { width: number; height: number };
+	/** apksim: the primary holds the app's state (kept); a follower is a throwaway clone of it. */
+	role?: "primary" | "follower";
+	/** apksim: the app's device set (its slug), which groups a primary with its followers. */
+	set?: string;
+	/** apksim: what the grid shows, what differs from the primary ("tablet · dark"). */
+	label?: string;
+	/** apksim follower: when it was cloned from the primary (ms). */
+	clonedAt?: number;
+	/** apksim follower: the primary's state or build changed since it was cloned (Refresh brings it up to date). */
+	stale?: boolean;
+	/** apksim: the profile's device type ("tv", "wear", ...) and whether its screen is round, for the frame and remote. */
+	deviceType?: string;
+	round?: boolean;
 }
 
 export interface SimulatorState {
@@ -71,9 +90,24 @@ export interface SimulatorState {
 	missing?: { ios?: string; android?: string };
 	/** False when the agent has no enabled built-in simulator server configured. */
 	available?: boolean;
+	/** Running apksim instances (device ids) the Simulator tab previews side by side. */
+	grid?: string[];
+	/** Device profiles an apksim instance can be added with (the tab's "+"), when apksim runs. */
+	apksimProfiles?: string[];
+	/** Whether new apksim instances get system bars (the tab's global toggle). */
+	apksimSystemBars?: boolean;
+	/** Largest display side a resize may ask for (PINE_APKSIM_MAX_SIDE, default 4096). */
+	apksimMaxSide?: number;
+	/** Device groups the tab's "+" offers (built in: mobile, wear, tv), with their devices' labels. */
+	apksimGroups?: Array<{ name: string; about: string; devices: string[] }>;
+	/** Devices an agent drove in the last few seconds: the tab draws the steering glow on them. */
+	steering?: string[];
 	/** Why the simulator is unavailable ("not-configured" in pine.json or "sandbox-mode" in safe/manual mode). */
 	unavailableReason?: "not-configured" | "sandbox-mode";
 }
+
+/** A device id the UI may ask a single frame of (grid tiles): apksim instances only. */
+export const SIM_DEVICE_ID = /^apksim:[A-Za-z0-9._-]{1,80}$/;
 
 const CLOSED: SimulatorState = { open: false, devices: [], hasFrame: false, seq: 0 };
 
@@ -117,6 +151,11 @@ function chromeOf(raw: any): SimulatorChrome | undefined {
 	return { id, width, height, screen: { x: sx, y: sy, width: sw, height: sh, radiusX: Math.min(rx, 0.5), radiusY: Math.min(ry, 0.5) }, buttons };
 }
 
+function sizeOf(raw: any): { width: number; height: number } | undefined {
+	const side = (v: unknown) => Number.isInteger(v) && (v as number) > 0 && (v as number) <= 8192;
+	return raw && typeof raw === "object" && side(raw.width) && side(raw.height) ? { width: raw.width, height: raw.height } : undefined;
+}
+
 function deviceOf(raw: any): SimulatorDevice | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
 	const id = line(raw.id, 160);
@@ -124,6 +163,11 @@ function deviceOf(raw: any): SimulatorDevice | undefined {
 	if (!id || !name || !PLATFORMS.has(raw.platform) || !KINDS.has(raw.kind) || !STATES.has(raw.state)) return undefined;
 	const runtime = line(raw.runtime, 120) || undefined;
 	const model = line(raw.model, 120) || undefined;
+	const screen = sizeOf(raw.screen);
+	const natural = sizeOf(raw.natural);
+	const set = line(raw.set, 80) || undefined;
+	const label = line(raw.label, 80) || undefined;
+	const deviceType = /^[a-z]{1,20}$/.test(String(raw.deviceType ?? "")) ? (raw.deviceType as string) : undefined;
 	return {
 		id,
 		name,
@@ -133,6 +177,16 @@ function deviceOf(raw: any): SimulatorDevice | undefined {
 		...(runtime ? { runtime } : {}),
 		...(model ? { model } : {}),
 		...(raw.wifi === true ? { wifi: true } : {}),
+		...(raw.systemBars === true ? { systemBars: true } : {}),
+		...(screen ? { screen } : {}),
+		...(natural ? { natural } : {}),
+		...(raw.role === "primary" || raw.role === "follower" ? { role: raw.role } : {}),
+		...(set ? { set } : {}),
+		...(label ? { label } : {}),
+		...(Number.isFinite(raw.clonedAt) && raw.clonedAt > 0 ? { clonedAt: raw.clonedAt } : {}),
+		...(raw.stale === true ? { stale: true } : {}),
+		...(deviceType ? { deviceType } : {}),
+		...(typeof raw.round === "boolean" ? { round: raw.round } : {}),
 	};
 }
 
@@ -151,6 +205,19 @@ function stateOf(raw: any): SimulatorState {
 	const missingAndroid = line(raw.missing?.android, 300) || undefined;
 	const missing = missingIos || missingAndroid ? { ...(missingIos ? { ios: missingIos } : {}), ...(missingAndroid ? { android: missingAndroid } : {}) } : undefined;
 	const chrome = chromeOf(raw.chrome);
+	const grid = Array.isArray(raw.grid)
+		? raw.grid.slice(0, 128).filter((g: unknown): g is string => typeof g === "string" && /^apksim:[A-Za-z0-9._-]{1,80}$/.test(g))
+		: [];
+	const steering = Array.isArray(raw.steering) ? raw.steering.slice(0, 64).map((v: unknown) => line(v, 160)).filter(Boolean) : [];
+	const groups = Array.isArray(raw.apksimGroups)
+		? raw.apksimGroups
+				.slice(0, 16)
+				.map((g: any) => ({ name: line(g?.name, 40), about: line(g?.about, 120), devices: Array.isArray(g?.devices) ? g.devices.slice(0, 16).map((d: unknown) => line(d, 60)).filter(Boolean) : [] }))
+				.filter((g: { name: string }) => /^[a-z][a-z0-9-]{0,39}$/.test(g.name))
+		: [];
+	const apksimProfiles = Array.isArray(raw.apksimProfiles)
+		? raw.apksimProfiles.slice(0, 16).filter((p: unknown): p is string => typeof p === "string" && /^[a-z][a-z-]{0,20}$/.test(p))
+		: [];
 	return {
 		open: raw.open === true,
 		...(platform ? { platform } : {}),
@@ -164,6 +231,12 @@ function stateOf(raw: any): SimulatorState {
 		...(busy ? { busy } : {}),
 		...(error ? { error } : {}),
 		...(missing ? { missing } : {}),
+		...(grid.length ? { grid } : {}),
+		...(apksimProfiles.length ? { apksimProfiles } : {}),
+		...(raw.apksimSystemBars === true ? { apksimSystemBars: true } : {}),
+		...(Number.isInteger(raw.apksimMaxSide) && raw.apksimMaxSide >= 160 && raw.apksimMaxSide <= 8192 ? { apksimMaxSide: raw.apksimMaxSide } : {}),
+		...(groups.length ? { apksimGroups: groups } : {}),
+		...(steering.length ? { steering } : {}),
 	};
 }
 
@@ -230,8 +303,12 @@ export class SimulatorViews {
 	}
 
 	/** Latest JPEG or PNG frame of the active simulator/device, or undefined when none is ready. */
-	async frame(perm: string): Promise<{ bytes: Buffer; mime: "image/jpeg" | "image/png" } | undefined> {
-		const res = await this.ask(perm, "GET", "/frame", undefined, 15_000);
+	async frame(perm: string, device?: string, wait = false, edge?: number): Promise<{ bytes: Buffer; mime: "image/jpeg" | "image/png" } | undefined> {
+		if (device !== undefined && !SIM_DEVICE_ID.test(device)) return undefined;
+		// The size the client shows the frame at (longest side, device pixels): smaller frames cost less to make.
+		const shownAt = Number.isInteger(edge) && edge! >= 120 && edge! <= 4096 ? edge : undefined;
+		const q = [device ? `device=${encodeURIComponent(device)}` : "", wait ? "wait=1" : "", shownAt ? `edge=${shownAt}` : ""].filter(Boolean).join("&");
+		const res = await this.ask(perm, "GET", q ? `/frame?${q}` : "/frame", undefined, 15_000);
 		if (!res?.body) return undefined;
 		const ct = res.headers.get("content-type");
 		if (res.status !== 200 || (ct !== "image/jpeg" && ct !== "image/png")) {

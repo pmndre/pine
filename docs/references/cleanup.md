@@ -17,6 +17,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Agent caches | `sandbox/<id>/` (`.npm`, `.pnpm-store`, `.yarn/cache`, `.bun/install/cache`, `.cargo/registry`, `.gradle/caches`, `.m2/repository`, `.nuget/packages`, `go/pkg/mod/cache`, `.cache/*`, `Library/Caches/*`, Windows `AppData/Local/*` caches) | Oldest-modified caches removed whole until total fits cap | `cleanup.cacheMb` |
 | Swept workspace folders | Folders listed in `cleanup.folders` | Days since last write (permanent; respects `cleanup.protect`, never skill folders) | `cleanup.folders` |
 | Design workspaces | `agents/<id>/designs/` and `conversations/*/designs/` | Days since last file change; workspaces open in an active conversation stay | `cleanup.designDays` |
+| apksim devices | `conversations/*/devices/` | A follower (throwaway copy) is removed when it stops; one left by a crash or restart goes on the next pass; the whole folder goes with its conversation, or after this many days with no device started or changed, never while one runs | `cleanup.deviceDays` |
 | Workspace tidying | Agent workspace | Released by agent + conversation consensus + main-agent `clean_workspace` + unused for `idleDays` | `cleanup.tidy`, `cleanup.idleDays`, `cleanup.reviewDays` |
 | Pine trash | `~/.pine/trash/<agent>/` (metadata in `data/trash.json`) | Days after trashing (`0`: permanent deletion immediately) | `cleanup.trashDays` |
 | Received source files | `data/sources/<name>/` | Days kept (even if source is stopped; source's own `keepDays` takes precedence; deleting source removes files at once) | `cleanup.receivedDays` |
@@ -26,6 +27,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Staged artifacts | `data/artifacts`, `data/shares/remote-artifacts` | Evicts least-recently-used blobs when total size exceeds cap | `cleanup.artifactsMb` |
 | Abandoned worktrees | `.pine/worktrees/` | Removed once merged and clean; unmerged folded after threshold | `cleanup.worktreeDays` |
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |
+| Native helpers | `data/simulator/`, `data/computer/` | Compiled on first use (app control, iOS simulator, apksim frames); a rebuild for a changed source removes the older build, so one build per helper stays | Fixed |
 | Peer chat transcripts | `data/peers/chats/` | Days without a message (pruned on periodic tidy; identity and peer config stay) | `cleanup.conversationDays` |
 | Shared conversation grants | `data/shares/shares.json` | Expired 24 h invite links and grants for deleted/moved conversations pruned on periodic tidy (caps: 10 pending links/conv, 25 grants/conv, 200 global) | Fixed |
 | Shared room backing sessions | `agents/<id>/sessions/` (`room-live-*`, `share-*~u`) | Hidden backing sessions removed at once when you leave the room or revoke a grant, and pruned on periodic tidy once idle past `ephemeralDays` | `cleanup.ephemeralDays` |
@@ -51,6 +53,7 @@ Numeric values are whole days or megabytes. `0` means **never** (except `trashDa
 | `cleanup.trashDays` | `7` | Global + agent | Days trashed workspace files and ephemeral sessions stay in `~/.pine/trash/<agent>` (`0`: permanent delete immediately). |
 | `cleanup.receivedDays` | `7` | Global + agent | Days to keep files received by event sources (overridden by a source's own `keepDays`). |
 | `cleanup.designDays` | `30` | Global + agent | Days untouched design workspaces (session and agent-scoped) stay before removal (`0`: forever). |
+| `cleanup.deviceDays` | `14` | Global + agent | Days a conversation's unused apksim devices (`conversations/<session>/devices`) stay before removal; never while one runs (`0`: as long as the conversation). |
 | `cleanup.folders` | `{}` | Agent only | Map of workspace-relative folder to days (`1`–`3650`), e.g. `{ "audio": 2 }`. Cannot target workspace root, skill folders, or a `protect` path (a protected subfolder inside a swept folder is allowed). |
 | `cleanup.protect` | `[]` | Agent only | Workspace-relative files/folders never removed by tidying, sweeps, `release_files`, or `remove`. |
 | `cleanup.reviewDays` | `7` | Global only | Days between automatic weekly workspace reviews (`0`: off). |
@@ -76,7 +79,7 @@ Calling `cleanup` with no mutating arguments reads current settings (classified 
 
 | Argument | Meaning |
 |---|---|
-| `conversationDays`, `runDays`, `scratchDays`, `cacheMb`, `idleDays`, `trashDays`, `receivedDays`, `designDays` | Whole number or `"default"` to inherit global setting |
+| `conversationDays`, `runDays`, `scratchDays`, `cacheMb`, `idleDays`, `trashDays`, `receivedDays`, `designDays`, `deviceDays` | Whole number or `"default"` to inherit global setting |
 | `tidy` | `"auto"`, `"ask"`, `"off"`, or `"default"` |
 | `sweep` | Add/update age-swept folders: `"audio: 3, exports: 14"` (`1`–`3650` days) |
 | `unsweep` | Remove folders from age sweeps |

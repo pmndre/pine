@@ -24,7 +24,7 @@ import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, bundledSkillDirsFor, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { AwakeClock, SleepLock } from "./awake.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, SHARED_FILES, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, sessionDevicesDir, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionCanvasesDir, sessionDesignsDir, SHARED_FILES, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { ToolLoopGuard } from "./loop-guard.ts";
 import { buildCompactionPrompt, buildConsolidationPrompt, collectCompactionFiles, extractInitialRequest, formatCompactionFiles, pinOriginalRequest, shouldConsolidateCompaction } from "./compaction.ts";
@@ -69,7 +69,7 @@ import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, httpTarget, isLoopbackHost, isMetadataHost, isPrivateAddress, isUnspecifiedAddress, normalizeHost } from "./net.ts";
 import { isExplicitBrowserLocalRule, matchPermission, type PermissionRule, type PersistOffer, ruleMatches, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
-import { SIM_LOOK, simulatorSession } from "./simulator.ts";
+import { pruneDevices, quitDevices, SIM_LOOK, simulatorSession } from "./simulator.ts";
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sandboxStreamOut, sniffImage } from "./sandbox-fs.ts";
 import { ARTIFACT_HARD_BYTES, ARTIFACT_HARD_TOTAL, HAND_FILES, type HandedFile, handedText, placeFiles, placeStagedFiles } from "./handover.ts";
@@ -894,7 +894,7 @@ export interface CleanPlan {
 export interface Storage {
 	total: number;
 	/** What is pine's own: its database, its log, what it keeps of tool pictures, cached image thumbnails, folders for undo, files its sources received, and peer metadata/direct chats. */
-	pine: { database: number; log: number; media: number; thumbs: number; snapshots: number; sources: number; peers: number; shares: number };
+	pine: { database: number; log: number; media: number; thumbs: number; snapshots: number; sources: number; peers: number; shares: number; /** Native helpers compiled on first use (`data/simulator/`, `data/computer/`); a rebuild removes the older build. */ helpers: number };
 	agents: Array<{
 		id: string;
 		/** What was said in its conversations, and the copies kept of reset ones. */
@@ -904,6 +904,8 @@ export interface Storage {
 		workspace: number;
 		/** Saved design workspaces under `agents/<id>/designs`. */
 		designs: number;
+		/** Its conversations' apksim devices (`conversations/<session>/devices`). */
+		devices: number;
 		/** What was tidied out of its workspace and waits to be deleted. */
 		trash: number;
 		/** Its temp folder. */
@@ -1972,7 +1974,7 @@ export class AgentManager {
 		if (existing && existing.proc.exitCode === null && existing.proc.signalCode === null) return existing.ready;
 		const server = this.simulatorServerOf(agent, key);
 		if (!server) return Promise.resolve(false);
-		const extra = simulatorSession({ owner: true, level: this.sessionLevel(agent, key), dataDir: this.cfg.dataDir, viewFile: this.simulatorViews.file(perm) });
+		const extra = simulatorSession({ owner: true, level: this.sessionLevel(agent, key), dataDir: this.cfg.dataDir, viewFile: this.simulatorViews.file(perm), devicesDir: sessionDevicesDir(agent, key) });
 		if (!extra) return Promise.resolve(false);
 		const spec = toPiMcp("simulator", server, extra) as { command: string; args: string[]; env?: Record<string, string> };
 		const proc = spawn(spec.command, spec.args, {
@@ -2034,8 +2036,8 @@ export class AgentManager {
 	}
 
 	/** Latest JPEG/PNG frame of the conversation's active simulator or Android device. */
-	simulatorFrame(agentId: string, session: string): Promise<{ bytes: Buffer; mime: "image/jpeg" | "image/png" } | undefined> {
-		return this.simulatorViews.frame(this.browserOf(agentId, session));
+	simulatorFrame(agentId: string, session: string, device?: string, wait = false, edge?: number): Promise<{ bytes: Buffer; mime: "image/jpeg" | "image/png" } | undefined> {
+		return this.simulatorViews.frame(this.browserOf(agentId, session), device, wait, edge);
 	}
 
 	/** Native device bezel PNG for the conversation's active simulator, when available. */
@@ -6632,7 +6634,10 @@ export class AgentManager {
 		if (own) {
 			const sessDesigns = sessionDesignsDir(agent, keys[0]);
 			const sessCanvases = sessionCanvasesDir(agent, keys[0]);
-			for (const dir of [sessDesigns, sessCanvases]) {
+			const sessDevices = sessionDevicesDir(agent, keys[0]);
+			// Its apksim devices run as processes in that folder: quit them before it goes.
+			await quitDevices(sessDevices);
+			for (const dir of [sessDesigns, sessCanvases, sessDevices]) {
 				if (fs.existsSync(dir)) {
 					await removeAll(conversationsDir(agent), [dir]);
 				}
@@ -7553,8 +7558,8 @@ export class AgentManager {
 	 * has waited long enough in pine's trash. Not while it is working: a cache or a temp
 	 * file may be in use.
 	 */
-	async tidyAgent(agent: AgentConfig, except?: number): Promise<{ scratch: number; caches: number; folders: number; trash: number; designs: number }> {
-		const out = { scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0 };
+	async tidyAgent(agent: AgentConfig, except?: number): Promise<{ scratch: number; caches: number; folders: number; trash: number; designs: number; devices: number }> {
+		const out = { scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0, devices: 0 };
 		if (this.workingNow(agent.id, except)) return out;
 		const rules = cleanupOf(this.cfg, agent);
 		const home = path.join(this.cfg.home, "sandbox", agent.id);
@@ -7616,6 +7621,10 @@ export class AgentManager {
 				if (!fs.existsSync(sessDir)) continue;
 				out.designs += await pruneOldDesigns(sessDir, rules.designDays, activeSessionDesigns.get(realish(sessDir)));
 			}
+			// apksim devices: followers left by a crash, and whole devices folders unused for deviceDays.
+			for (const entry of fs.readdirSync(convRoot, { withFileTypes: true })) {
+				if (entry.isDirectory()) out.devices += await pruneDevices(path.join(convRoot, entry.name, "devices"), rules.deviceDays);
+			}
 		}
 		return out;
 	}
@@ -7626,7 +7635,7 @@ export class AgentManager {
 	 * cap, the folders emptied by age, old design workspaces and what has waited long enough in pine's trash.
 	 * `except`: the run that asks for it, which does not count as the agent working.
 	 */
-	async tidyNow(agentId: string, except?: number): Promise<{ conversations: number; ephemeral: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; sources: number }> {
+	async tidyNow(agentId: string, except?: number): Promise<{ conversations: number; ephemeral: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; devices: number; sources: number }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`there is no agent "${agentId}". Agents: ${Object.keys(this.cfg.agents).join(", ")}`);
 		if (this.workingNow(agentId, except)) throw new Error(`${agentId} is working right now. Clean up when it is done`);
@@ -7635,7 +7644,7 @@ export class AgentManager {
 		const runs = this.tidyRuns(agent);
 		const a = await this.tidyAgent(agent, except);
 		const sources = this.sources?.pruneReceived(agentId) ?? 0;
-		this.log.info(`cleaned up for ${agentId} now: ${conversations} conversations, ${ephemeral} ephemeral sessions trashed, ${runs} sub-agent records, ${a.scratch} temp files, ${sizeText(a.caches)} of caches, ${a.folders} files in folders emptied by age, ${a.trash} trashed item${a.trash === 1 ? "" : "s"}${a.designs ? `, ${a.designs} design workspace${a.designs === 1 ? "" : "s"}` : ""}${sources ? `, ${sources} received files` : ""}`);
+		this.log.info(`cleaned up for ${agentId} now: ${conversations} conversations, ${ephemeral} ephemeral sessions trashed, ${runs} sub-agent records, ${a.scratch} temp files, ${sizeText(a.caches)} of caches, ${a.folders} files in folders emptied by age, ${a.trash} trashed item${a.trash === 1 ? "" : "s"}${a.designs ? `, ${a.designs} design workspace${a.designs === 1 ? "" : "s"}` : ""}${a.devices ? `, ${a.devices} apksim device folder${a.devices === 1 ? "" : "s"}` : ""}${sources ? `, ${sources} received files` : ""}`);
 		return { conversations, ephemeral, runs, ...a, sources };
 	}
 
@@ -7779,13 +7788,13 @@ export class AgentManager {
 	 * (`pruneConversations`), then what each agent left behind, then the worktrees that are nobody's.
 	 * One step that fails says so and does not stop the others.
 	 */
-	async tidy(): Promise<{ conversations: number; ephemeral: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; worktrees: number; sources: number; thumbs: number }> {
+	async tidy(): Promise<{ conversations: number; ephemeral: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; devices: number; worktrees: number; sources: number; thumbs: number }> {
 		// One at a time: a second call waits for the one that runs, then does its own pass.
 		const before = this.tidying;
 		let done!: () => void;
 		this.tidying = new Promise<void>((r) => (done = r));
 		await before;
-		const out = { conversations: 0, ephemeral: 0, runs: 0, scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0, worktrees: 0, sources: 0, thumbs: 0 };
+		const out = { conversations: 0, ephemeral: 0, runs: 0, scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0, devices: 0, worktrees: 0, sources: 0, thumbs: 0 };
 		if (this.stopping) {
 			done();
 			return out;
@@ -7803,6 +7812,7 @@ export class AgentManager {
 					out.folders += a.folders;
 					out.trash += a.trash;
 					out.designs += a.designs;
+					out.devices += a.devices;
 				} catch (e) {
 					this.log.warn(`could not tidy what ${agent.id} left behind: ${errText(e)}`);
 				}
@@ -7867,7 +7877,7 @@ export class AgentManager {
 		const database = (await Promise.all(["pine.db", "pine.db-wal", "pine.db-shm"].map((f) => of(path.join(data, f))))).reduce((a, b) => a + b, 0);
 		const thumbsDir = thumbCacheDir(data);
 		const media = (await sizeOf(path.join(data, "media"), (f) => f === thumbsDir)).bytes;
-		const pine = { database, log: await of(path.join(data, "pine.log")), media, thumbs: await of(thumbsDir), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")), shares: await of(path.join(data, "shares")) };
+		const pine = { database, log: await of(path.join(data, "pine.log")), media, thumbs: await of(thumbsDir), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")), shares: await of(path.join(data, "shares")), helpers: (await of(path.join(data, "simulator"))) + (await of(path.join(data, "computer"))) };
 		const agents: Storage["agents"] = [];
 		for (const agent of Object.values(this.cfg.agents)) {
 			const home = path.join(this.cfg.home, "sandbox", agent.id);
@@ -7877,10 +7887,13 @@ export class AgentManager {
 			const conversations = (await sizeOf(sessions, (f) => f === tasksDir)).bytes;
 			const workspace = realish(agent.workspace);
 			let designs = await of(agentDesignsDir(agent));
+			let devices = 0;
 			const convRoot = conversationsDir(agent);
 			if (fs.existsSync(convRoot)) {
 				for (const entry of fs.readdirSync(convRoot, { withFileTypes: true })) {
-					if (entry.isDirectory()) designs += await of(path.join(convRoot, entry.name, "designs"));
+					if (!entry.isDirectory()) continue;
+					designs += await of(path.join(convRoot, entry.name, "designs"));
+					devices += await of(path.join(convRoot, entry.name, "devices"));
 				}
 			}
 			const trash = await of(trashDir(this.cfg.home, agent.id));
@@ -7897,6 +7910,7 @@ export class AgentManager {
 				runs,
 				workspace: workspaceBytes,
 				designs,
+				devices,
 				trash,
 				scratch,
 				caches: kept,
@@ -12902,9 +12916,9 @@ export class AgentManager {
 	}
 
 	/** What pine tells the mobile simulator server of a session, or undefined where the session does not get it (see simulatorSession). */
-	private simulatorFor(agent: AgentConfig, trust: Trust, cap?: Level, session = "main", viewFile?: string): { helperDir: string; viewFile?: string } | undefined {
+	private simulatorFor(agent: AgentConfig, trust: Trust, cap?: Level, session = "main", viewFile?: string): { helperDir: string; viewFile?: string; devicesDir?: string } | undefined {
 		const base = trust === "owner" ? this.sessionLevel(agent, session) : levelOf(agent);
-		return simulatorSession({ owner: trust === "owner", level: stricter(base, cap), dataDir: this.cfg.dataDir, viewFile });
+		return simulatorSession({ owner: trust === "owner", level: stricter(base, cap), dataDir: this.cfg.dataDir, viewFile, devicesDir: sessionDevicesDir(agent, session) });
 	}
 
 	private isUnattendedTask(task: Task): boolean {

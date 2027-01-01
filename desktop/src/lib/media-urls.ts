@@ -23,8 +23,13 @@ export function createMediaUrls(mediaBase: string) {
 		browser: (agent: string, session: string, n: number) => `${mediaBase}${agentBasePath(agent)}/browser/frame?session=${e(session)}&n=${n}`,
 		/** Latest live JPEG frame of the app currently steered by computer-use; `n` busts browser cache. */
 		computer: (agent: string, session: string, n: number) => `${mediaBase}${agentBasePath(agent)}/computer/frame?session=${e(session)}&n=${n}`,
-		/** Latest live JPEG/PNG frame of the conversation's iOS Simulator or Android device; `n` busts cache. */
-		simulator: (agent: string, session: string, n: number) => `${mediaBase}${agentBasePath(agent)}/simulator/frame?session=${e(session)}&n=${n}`,
+		/**
+		 * Latest live JPEG/PNG frame of the conversation's iOS Simulator or Android device; `n` busts cache.
+		 * apksim only: `device` one instance of the grid, `wait` long-poll for the next changed frame,
+		 * `edge` the longest side it is shown at (device pixels).
+		 */
+		simulator: (agent: string, session: string, n: number, opts?: { device?: string; wait?: boolean; edge?: number }) =>
+			`${mediaBase}${agentBasePath(agent)}/simulator/frame?session=${e(session)}&n=${n}${opts?.device ? `&device=${e(opts.device)}` : ""}${opts?.wait ? "&wait=1" : ""}${opts?.edge ? `&edge=${opts.edge}` : ""}`,
 		/** Native Apple device chrome bezel PNG for the active simulator; `id` caches per device/chrome. */
 		simulatorChrome: (agent: string, session: string, id: string) => `${mediaBase}${agentBasePath(agent)}/simulator/chrome?session=${e(session)}&id=${e(id)}`,
 		tool: (id: string, peer?: string) => `${mediaBase}${peerRoot(peer)}/media/tool/${e(id)}`,

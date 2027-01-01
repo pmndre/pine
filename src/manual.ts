@@ -220,7 +220,7 @@ const SYNONYMS: string[][] = [
 	["notify", "notification", "bell", "sound", "alert", "ping", "finished", "done"],
 	["compact", "compaction", "shorten", "summarise", "summarize", "summary", "full"],
 	["app", "application", "program", "desktop", "mac", "macos", "computer", "gui", "native"],
-	["simulator", "emulator", "ios", "iphone", "ipad", "xcode", "simctl", "android", "adb", "avd"],
+	["simulator", "emulator", "ios", "iphone", "ipad", "xcode", "simctl", "android", "adb", "avd", "apksim", "apk", "droidsim"],
 	["tray", "systray", "appindicator", "statusnotifier", "taskbar", "indicator"],
 	["click", "press", "tap", "mouse", "pointer", "button", "control", "operate", "drive", "automate"],
 	["hover", "mousemove", "app_move"],

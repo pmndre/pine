@@ -130,6 +130,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `cleanup.idleDays` | `14` | With `tidy: "auto"`, days a released file must sit unused before removal. `0` = no wait. |
 | `cleanup.receivedDays` | `7` | Days to keep received event-source files (source `keepDays` takes precedence). `0` = forever. |
 | `cleanup.designDays` | `30` | Days before deleting untouched design workspaces in `agents/<id>/designs/`. `0` = forever. |
+| `cleanup.deviceDays` | `14` | Days before deleting a conversation's unused apksim devices (`conversations/<session>/devices/`); never while one runs. `0` = as long as the conversation. |
 | `cleanup.eventDays` | `30` | Days of event log, tool images, and reset conversation backups to retain. Integer `>= 1` (global only). |
 | `cleanup.logMb` | `10` | Max MB for `data/pine.log` before dropping the older half. Integer `>= 1` (global only). |
 | `cleanup.artifactsMb` | `4096` | Max MB for staged conversation, board, and remote-share artifacts before LRU eviction. Integer `>= 1` (global only). |
@@ -239,7 +240,7 @@ Legacy keys `approveWhenTainted` and `allowWhenTainted` are accepted for config 
 
 ### Agent cleanup
 
-Optional `cleanup` object overriding global settings ([cleanup.md](cleanup.md)). Accepts the 8 per-agent `CLEANUP_KEYS` (`conversationDays`, `runDays`, `scratchDays`, `cacheMb`, `trashDays`, `idleDays`, `receivedDays`, `designDays`; integers `>= 0`), `tidy` (`auto`, `ask`, `off`), plus `folders` and `protect`. Omitted keys inherit from `pine.json`; unknown keys fail loading.
+Optional `cleanup` object overriding global settings ([cleanup.md](cleanup.md)). Accepts the 11 per-agent `CLEANUP_KEYS` (`conversationDays`, `archiveDays`, `ephemeralDays`, `runDays`, `scratchDays`, `cacheMb`, `trashDays`, `idleDays`, `receivedDays`, `designDays`, `deviceDays`; integers `>= 0`), `tidy` (`auto`, `ask`, `off`), plus `folders` and `protect`. Omitted keys inherit from `pine.json`; unknown keys fail loading.
 
 | Key | Default | Meaning |
 |---|---|---|

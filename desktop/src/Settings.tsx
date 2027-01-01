@@ -2533,7 +2533,7 @@ function StoragePage() {
 			setSettling(undefined);
 		}
 	};
-	const total = (a: StorageReport["agents"][number]) => a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home;
+	const total = (a: StorageReport["agents"][number]) => a.conversations + a.runs + a.workspace + a.designs + (a.devices ?? 0) + a.trash + a.scratch + a.caches + a.home;
 	const own = [
 		["Database", st?.pine.database, "Saved events, tasks, and shared data that agents pass around."],
 		["Log", st?.pine.log, "Pine's behind-the-scenes activity log."],
@@ -2542,12 +2542,13 @@ function StoragePage() {
 		["Undo history", st?.pine.snapshots, "Saved backups of your folders so /undo can roll changes back."],
 		["Received files", st?.pine.sources, "Files sent in through your sources, like email attachments, photos, and uploads."],
 		["Shared links", st?.pine.shares, "Active read-only conversation share links and paired guest browsers."],
+		["Native helpers", st?.pine.helpers, "Small programs pine builds for app control and simulators; a rebuild replaces the old one."],
 	] as const;
 
 	const cleanupList = (settings.data ?? []).filter((x) => x.key.startsWith("cleanup."));
 	const byKey = new Map(cleanupList.map((x) => [x.key, x]));
 	const pick = (keys: string[]) => keys.map((k) => byKey.get(k)).filter((x): x is Setting => Boolean(x));
-	const workspaceKeys = ["cleanup.tidy", "cleanup.idleDays", "cleanup.designDays", "cleanup.trashDays", "cleanup.reviewDays"];
+	const workspaceKeys = ["cleanup.tidy", "cleanup.idleDays", "cleanup.designDays", "cleanup.deviceDays", "cleanup.trashDays", "cleanup.reviewDays"];
 	const historyKeys = ["cleanup.conversationDays", "cleanup.archiveDays", "cleanup.ephemeralDays", "cleanup.runDays", "cleanup.worktreeDays"];
 	const seen = new Set([...workspaceKeys, ...historyKeys]);
 	const workspaceCleanup = pick(workspaceKeys);
@@ -2584,7 +2585,7 @@ function StoragePage() {
 								{[...st.agents].sort((x, y) => total(y) - total(x)).map((a, idx) => {
 									const can = CLEARABLE.filter((c) => a[c.field] > 0);
 									// Only what holds something is named: a row of "empty" says nothing.
-									const parts = ([["Conversations", a.conversations], ["sub-agent history", a.runs], ["workspace", a.workspace], ["designs", a.designs], ["temp files", a.scratch], ["caches", a.caches], ["trash", a.trash], ["other files in the agent's home", a.home]] as const).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${sizeText(n)}`);
+									const parts = ([["Conversations", a.conversations], ["sub-agent history", a.runs], ["workspace", a.workspace], ["designs", a.designs], ["apksim devices", a.devices ?? 0], ["temp files", a.scratch], ["caches", a.caches], ["trash", a.trash], ["other files in the agent's home", a.home]] as const).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${sizeText(n)}`);
 									const said = parts.join(" · ");
 									return (
 										<Fragment key={a.id}>

@@ -328,7 +328,7 @@ function freePort(): Promise<number> {
 	});
 }
 
-function parsePngSize(buf: Buffer): { width: number; height: number } {
+export function parsePngSize(buf: Buffer): { width: number; height: number } {
 	if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
 		return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 	}
@@ -1099,6 +1099,15 @@ export class AndroidController {
 			volume_up: 24,
 			volume_down: 25,
 			menu: 82,
+			// TV remote keys (Android TV emulators, and any app with D-pad focus).
+			dpad_up: 19,
+			dpad_down: 20,
+			dpad_left: 21,
+			dpad_right: 22,
+			dpad_center: 23,
+			play_pause: 85,
+			rewind: 89,
+			fast_forward: 90,
 		};
 		const code = keycodes[button];
 		if (code === undefined) throw new Error(`Unsupported Android button: ${button}`);
