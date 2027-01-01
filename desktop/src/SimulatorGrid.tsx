@@ -270,8 +270,10 @@ function Tile({
 								/>
 								<TooltipContent>Remote</TooltipContent>
 							</HoverTooltip>
-							<PopoverContent side="right" align="start" className="w-auto border-0 bg-transparent p-0 shadow-none">
-								<SimulatorRemote onKey={(key) => void act({ do: "button", button: key })} />
+							{/* One frame: the popover is the remote's body here (its rounding, no padding), and the remote
+							    leaves out its own border, fill and shadow. */}
+							<PopoverContent side="right" align="start" className="w-auto gap-0 rounded-[2rem] p-0">
+								<SimulatorRemote className="border-0 bg-transparent shadow-none" onKey={(key) => void act({ do: "button", button: key })} />
 							</PopoverContent>
 						</Popover>
 					) : null}
