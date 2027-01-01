@@ -706,6 +706,14 @@ export class ApksimController {
 		let set = readSet(this.root, app);
 		let upgraded = false;
 		const now = Date.now();
+		// The same device: the same label, or the same plain profile (a request for "phone" is met by a
+		// "phone · light" primary: light is the phone's own look).
+		const same = (d: DeviceSpec, e: { label: string; base?: string; overlay?: Record<string, unknown> }) =>
+			d.label === e.label || (d.base === e.base && !Object.keys(d.overrides).length && !Object.values(e.overlay ?? {}).some((v) => v === true || (typeof v === "number" && v !== 1) || typeof v === "string"));
+		// The primary runs when it is one of the devices asked for, or ran already; otherwise it only holds
+		// the data the others are copied from (a TV group after a phone set shows no phone).
+		const wasRunning = set ? await this.ping(this.instance(app)) : false;
+		const showPrimary = (s: DeviceSet) => wasRunning || (!o.addOnly && o.devices.some((d) => same(d, s.primary)));
 
 		// The primary: made from the first device when there is none (or fresh), else kept, upgraded in place
 		// when this is another build (apksim installs over it and keeps the data, like a store update).
@@ -728,8 +736,10 @@ export class ApksimController {
 			writeSet(this.root, set);
 			void dev;
 		} else if (build && set.primary.build && set.primary.build !== build) {
+			// apksim installs a build by starting it: the primary runs once with the new one.
 			await this.shutdown(`${APKSIM_PREFIX}${app}`);
 			await this.start({ apk, instance: app, profile: set.primary.profile, systemBars: o.systemBars });
+			if (!showPrimary(set)) await this.shutdown(`${APKSIM_PREFIX}${app}`);
 			set.primary = { ...set.primary, build, savedAt: Date.now() };
 			set.apk = apk;
 			upgraded = true;
@@ -737,16 +747,12 @@ export class ApksimController {
 			for (const f of set.followers) await this.dropFollower(f.instance);
 			set.followers = [];
 			writeSet(this.root, set);
-		} else if (!(await this.ping(this.instance(app)))) {
+		} else if (!wasRunning && showPrimary(set)) {
 			await this.start({ apk, instance: app, profile: set.primary.profile, systemBars: o.systemBars });
 		}
 		const primary = set;
 
 		// Followers for the devices the primary is not: reuse a running one with the same label.
-		// The same device: the same label, or the same plain profile (a request for "phone" is met by a
-		// "phone · light" primary: light is the phone's own look).
-		const same = (d: DeviceSpec, e: { label: string; base?: string; overlay?: Record<string, unknown> }) =>
-			d.label === e.label || (d.base === e.base && !Object.keys(d.overrides).length && !Object.values(e.overlay ?? {}).some((v) => v === true || (typeof v === "number" && v !== 1) || typeof v === "string"));
 		const want = o.addOnly ? o.devices : o.devices.filter((d) => !same(d, primary.primary));
 		const running = new Set(await this.running());
 		const fresh: Array<{ d: DeviceSpec; name: string; profile: string }> = [];
@@ -778,7 +784,9 @@ export class ApksimController {
 				}
 			}
 			const pkg = primary.package ?? this.live.get(app)?.pkg;
-			const again = this.start({ apk, instance: app, profile: primary.primary.profile, systemBars: o.systemBars });
+			// The primary: started again only where it is shown. A follower's own start needs the package,
+			// which apksim keeps in the copied instance, or the APK.
+			const again = showPrimary(primary) ? this.start({ apk, instance: app, profile: primary.primary.profile, systemBars: o.systemBars }) : Promise.resolve(undefined);
 			const clonedAt = Date.now();
 			// At most 4 starts at a time: first frames compete for the same CPU.
 			for (let i = 0; i < cloned.length; i += 4) {
@@ -802,7 +810,8 @@ export class ApksimController {
 		primary.package ??= this.live.get(app)?.pkg;
 		writeSet(this.root, primary);
 		await this.learnRoles();
-		const out = [this.device(app, true), ...reuse, ...started.map((d) => this.device(apksimInstance(d.id), true))];
+		const primaryUp = await this.ping(this.instance(app));
+		const out = [...(primaryUp ? [this.device(app, true)] : []), ...reuse, ...started.map((d) => this.device(apksimInstance(d.id), true))];
 		return { started: out, failed, upgraded };
 	}
 
