@@ -235,8 +235,8 @@ export function buildOf(apk: string): Promise<string | undefined> {
 const NOT_COPIED = ["control.sock", "frames.sock", ".lock", "launcher.conf", "last_crash.txt", ".pine-started"];
 
 /**
- * Copies an instance's folder to a new instance: an APFS clone on macOS (`cp -c`: no extra disk until
- * either side writes) and a reflink where the file system has them on Linux. The source should be
+ * Copies an instance's folder to a new instance: an APFS clone (`cp -c`: no extra disk until either side
+ * writes). The source should be
  * stopped or idle: a database caught mid-write would be copied half-written.
  */
 export async function cloneInstance(root: string, from: string, to: string): Promise<void> {
@@ -245,7 +245,7 @@ export async function cloneInstance(root: string, from: string, to: string): Pro
 	const dst = path.join(runDir(root), to);
 	if (!isDir(src)) throw new Error(`No device "${from}" to copy.`);
 	if (fs.existsSync(dst)) throw new Error(`A device "${to}" already exists.`);
-	const args = process.platform === "darwin" ? ["-c", "-R", src, dst] : ["-a", "--reflink=auto", src, dst];
+	const args = ["-c", "-R", src, dst];
 	await new Promise<void>((resolve, reject) =>
 		execFile("cp", args, { timeout: 120_000 }, (err, _out, stderr) => (err ? reject(new Error(`Copying ${from} failed: ${String(stderr || err.message).trim()}`)) : resolve())),
 	);

@@ -17,7 +17,7 @@
 //   - Uses `mcp/simulator-android.ts`: headless Android Emulator via official gRPC over node:http2
 //     (`-no-window -grpc`), with automatic ADB fallback for emulators and physical USB/Wi-Fi phones.
 //
-// apksim backend (macOS arm64, Linux x86_64):
+// apksim backend (macOS on Apple silicon):
 //   - Uses `mcp/simulator-apksim.ts`: `ANDROID_CLI_APKSIM=1 android apksim` runs one app natively
 //     per instance (no emulator). Devices are `apksim:<instance>`; many can run at once and the
 //     Simulator tab previews them all as a grid (`grid` in the state, `/frame?device=`).
@@ -1499,7 +1499,7 @@ function buildTools(runtime: SimulatorRuntime, images: boolean): McpTool[] {
 		{
 			name: "sim_run_apk",
 			description:
-				"Run an .apk natively with apksim (no emulator; macOS Apple silicon or Linux x86_64) on a group of devices shown side by side in the Simulator pane. The first device is the app's primary: it keeps the app's data (sign in there once). Every other device is a follower: a throwaway copy of the primary's data on another device, removed when it stops. Running a new build upgrades the primary in place (data kept) and re-copies the followers. Groups: mobile (phone, foldable, tablet), wear (round, round small, square), tv (720p, 1080p, 4K), or any single profile. overlay adds variations to every device, each combination one device, e.g. {\"night\": [false, true], \"fontScale\": [1, 1.3]}.",
+				"Run an .apk natively with apksim (no emulator; Macs with Apple silicon) on a group of devices shown side by side in the Simulator pane. The first device is the app's primary: it keeps the app's data (sign in there once). Every other device is a follower: a throwaway copy of the primary's data on another device, removed when it stops. Running a new build upgrades the primary in place (data kept) and re-copies the followers. Groups: mobile (phone, foldable, tablet), wear (round, round small, square), tv (720p, 1080p, 4K), or any single profile. overlay adds variations to every device, each combination one device, e.g. {\"night\": [false, true], \"fontScale\": [1, 1.3]}.",
 			inputSchema: {
 				type: "object",
 				required: ["path"],
@@ -1895,7 +1895,7 @@ function withoutApksim(): Record<string, string> {
 }
 
 /**
- * apksim runs on macOS (Apple silicon) and Linux x86_64 only. Elsewhere it is not offered at all: its
+ * apksim runs on Macs with Apple silicon only. Elsewhere it is not offered at all: its
  * own tools are left out and the others lose what is for it (element, device "all", all: true), so a
  * model never tries what cannot run. Decided once per server (the machine does not change).
  */

@@ -24,7 +24,7 @@ For contributors. Ground rules for what to test (and what not to test) live in [
   `test/cli.test.ts`); the variable exists for tests only and is not a user option.
 - `PINE_APKSIM_SDL=0` in the simulator server's environment runs apksim instances headless (PNG
   screenshots over the control socket) instead of through pine's SDL frame helper
-  (`mcp/simulator-apksim-sdl.c`): for telling a helper fault from an apksim one; not a user option.
+  (`mcp/simulator-apksim-sdl.swift`): for telling a helper fault from an apksim one; not a user option.
 - A browser sign-in to a model provider cannot happen in a test. A test daemon can be given
   `PINE_LOGIN_STAND_IN=<file>` instead (`browserStandIn` in `src/owner.ts`, for tests only, not a
   user option): it shows a page and a device code, and once the test writes a key into that file it

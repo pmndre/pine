@@ -153,7 +153,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		try {
 			await api.addMcp("simulator", {
 				pine: "simulator",
-				description: "Boot, view, and drive iOS simulators, Android emulators, USB/Wi-Fi devices, and Android apps in apksim (Apple silicon Macs and Linux x86_64).",
+				description: "Boot, view, and drive iOS simulators, Android emulators, USB/Wi-Fi devices, and Android apps in apksim (Macs with Apple silicon).",
 			});
 			await refreshDevices();
 		} catch (e) {
@@ -737,7 +737,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 								{error
 									? error
 									: notConfigured
-										? "The bundled simulator MCP server isn't configured in pine.json yet. Enable it below to boot and drive iOS simulators, Android emulators, or Android apps in apksim (Apple silicon Macs and Linux x86_64)."
+										? "The bundled simulator MCP server isn't configured in pine.json yet. Enable it below to boot and drive iOS simulators, Android emulators, or Android apps in apksim (Macs with Apple silicon)."
 										: "Local simulators and emulators run outside the agent sandbox. Switch this conversation to auto or bypass mode to use them."}
 							</EmptyDescription>
 						</EmptyHeader>

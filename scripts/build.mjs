@@ -18,10 +18,10 @@ const images = path.join(root, "docs", "images");
 for (const name of ["README.md", "LICENSE", "docs", "examples", "extension", "sandbox-bin", "skills"]) {
 	fs.cpSync(path.join(root, name), path.join(out, name), { recursive: true, filter: (file) => file !== images });
 }
-// pine's helpers are built from their sources on the computer they run on (Swift or C on a Mac, C#
-// on Windows) or run as they are (Python on Linux): their sources travel with the package.
+// pine's helpers are built from their sources on the computer they run on (Swift on a Mac, C# on
+// Windows) or run as they are (Python on Linux): their sources travel with the package.
 for (const dir of ["mcp", "src", path.join("src", "tui"), path.join("src", "sources")]) {
-	for (const name of fs.readdirSync(path.join(root, dir))) if (/\.(swift|c|cs|py)$/.test(name)) fs.copyFileSync(path.join(root, dir, name), path.join(out, dir, name));
+	for (const name of fs.readdirSync(path.join(root, dir))) if (/\.(swift|cs|py)$/.test(name)) fs.copyFileSync(path.join(root, dir, name), path.join(out, dir, name));
 }
 // What the owner's views import ("pine/view"): pine copies the TypeScript itself into <home>/views for their editor (src/views.ts).
 fs.copyFileSync(path.join(root, "src", "view-kit.ts"), path.join(out, "src", "view-kit.ts"));

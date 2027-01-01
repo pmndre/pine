@@ -1,5 +1,5 @@
 // apksim backend for Pine's bundled "simulator" MCP server: runs one Android app natively on the
-// host (macOS arm64, Linux x86_64) as one process, through `ANDROID_CLI_APKSIM=1 android apksim`.
+// host (macOS on Apple silicon) as one process, through `ANDROID_CLI_APKSIM=1 android apksim`.
 // No emulator and no system image: each app is its own *instance* (a data sandbox under the
 // conversation's devices folder, `DROIDSIM_ROOT`, never ~/.apksim), so many instances of one or more APKs can run side
 // by side — with different device profiles (phone, tablet, foldable, ...) — and Pine previews them
@@ -9,7 +9,7 @@
 // opens the Simulator tab. Pine only ever starts instances headless (`--headless`) and reads frames
 // and sends input over each instance's `control.sock` (line protocol: `CMD\n` -> `OK <len>\n<payload>`
 // or `ERR <message>\n`), which is ~80 ms for a full PNG frame and needs no extra process per call.
-import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -36,7 +36,7 @@ import {
 } from "./simulator-devices.ts";
 import { type DeviceSpec, deviceTypeOf, profileArg, profileDirs } from "./simulator-groups.ts";
 
-export const APKSIM_SDL_SOURCE = path.join(import.meta.dirname, "simulator-apksim-sdl.c");
+export const APKSIM_SDL_SOURCE = path.join(import.meta.dirname, "simulator-apksim-sdl.swift");
 
 type Run = (file: string, args: string[], ms: number) => Promise<{ code: number; stdout: string; stderr: string }>;
 
@@ -48,8 +48,8 @@ const runProgram: Run = (file, args, ms) =>
 	});
 
 /**
- * Build the SDL2 stand-in (mcp/simulator-apksim-sdl.c) on first use, or return the prebuilt one a
- * packed Pine.app carries. Same contract as buildIosHelper (and scripts/helpers.mjs): one file for
+ * Build the SDL2 stand-in (mcp/simulator-apksim-sdl.swift, a dynamic library) on first use, or return
+ * the prebuilt one a packed Pine.app carries. Same contract as buildIosHelper (and scripts/helpers.mjs): one file for
  * both kinds of Mac, older builds removed, and an error that says what to do when it cannot build.
  */
 export async function buildApksimSdl(dir: string, source: string = APKSIM_SDL_SOURCE, run: Run = runProgram): Promise<string> {
@@ -61,12 +61,11 @@ export async function buildApksimSdl(dir: string, source: string = APKSIM_SDL_SO
 	if (fs.existsSync(file)) return file;
 	fs.mkdirSync(dir, { recursive: true });
 	const tmp = `${file}.${process.pid}.tmp`;
-	const frameworks = ["ApplicationServices", "ImageIO", "CoreFoundation", "Accelerate"].flatMap((f) => ["-framework", f]);
-	const built = await run("/usr/bin/cc", ["-O2", "-dynamiclib", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=13.0", "-o", tmp, source, ...frameworks], 120_000);
+	const built = await run("/usr/bin/swiftc", ["-swift-version", "5", "-O", "-emit-library", "-module-name", "PineApksimSDL", "-o", tmp, source], 300_000);
 	if (built.code !== 0 || !fs.existsSync(tmp)) {
 		fs.rmSync(tmp, { force: true });
 		const why = built.stderr.split("\n").filter((l) => /error/i.test(l)).slice(0, 3).join(" | ") || built.stderr.trim().split("\n").slice(-2).join(" | ");
-		throw new Error(`Could not build Pine's apksim frame helper (${why.slice(0, 400) || "cc failed"}). Install the command line tools ("xcode-select --install"); until then apksim runs headless with slower frames.`);
+		throw new Error(`Could not build Pine's apksim frame helper (${why.slice(0, 400) || "swiftc failed"}). Install the command line tools ("xcode-select --install"); until then apksim runs headless with slower frames.`);
 	}
 	fs.renameSync(tmp, file);
 	for (const old of fs.readdirSync(dir)) {
@@ -110,7 +109,7 @@ export function framesDir(): string | undefined {
 
 /**
  * The path to connect to for a socket in an instance folder. A socket path holds 104 bytes on macOS
- * (108 on Linux) and pine keeps devices deep in a conversation's folder, so apksim (control.sock) and our
+ * and pine keeps devices deep in a conversation's folder, so apksim (control.sock) and our
  * shim (frames.sock) bind in /tmp and leave a link here; connect to where the link points.
  */
 export function socketPath(file: string): string {
@@ -296,28 +295,15 @@ export function findAndroidCli(env: NodeJS.ProcessEnv = process.env): string | u
 	return undefined;
 }
 
-/** apksim ships for macOS arm64 and Linux x86_64 only. */
 /** Where Google says how to install the Android CLI, which carries apksim. */
 export const ANDROID_CLI_URL = "https://developer.android.com/tools/agents/android-cli";
 
-let hostSupported: boolean | undefined;
-
 /**
- * Whether apksim runs on this machine: macOS on Apple silicon or Linux x86_64 (the Android CLI refuses
- * every other host, and its macOS pack is arm64 only). An Apple silicon Mac counts also when this Node
- * is an Intel build under Rosetta, which reports x64: macOS says so (sysctl.proc_translated).
+ * Whether apksim runs on this machine: pine offers it on macOS on Apple silicon only (the Android CLI's
+ * apksim pack for macOS is arm64; pine's frame helper is macOS's own).
  */
 export function apksimHostSupported(): boolean {
-	if (hostSupported !== undefined) return hostSupported;
-	if (process.platform === "linux") return (hostSupported = process.arch === "x64");
-	if (process.platform !== "darwin") return (hostSupported = false);
-	if (process.arch === "arm64") return (hostSupported = true);
-	try {
-		hostSupported = execFileSync("/usr/sbin/sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8", timeout: 2_000 }).trim() === "1";
-	} catch {
-		hostSupported = false;
-	}
-	return hostSupported;
+	return process.platform === "darwin" && process.arch === "arm64";
 }
 
 /** A unique instance name from a base, skipping names already running or reserved. */
@@ -658,7 +644,7 @@ export class ApksimController {
 
 	missing(): string {
 		if (this.rootBroken) return this.rootBroken;
-		if (!apksimHostSupported()) return "apksim runs on macOS (Apple silicon) and Linux x86_64 only.";
+		if (!apksimHostSupported()) return "apksim runs on Macs with Apple silicon only.";
 		if (!this.androidCli()) return `To run Android apps with apksim, install Google's Android CLI (the \`android\` command): ${ANDROID_CLI_URL}. Pine turns apksim on by itself.`;
 		return `This Android CLI has no apksim yet: run \`android update\`, or reinstall it from ${ANDROID_CLI_URL}.`;
 	}

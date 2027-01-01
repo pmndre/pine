@@ -92,7 +92,7 @@ try {
 		["src/tui/voice.swift", buildVoice],
 		["mcp/computer.swift", buildComputer],
 		["mcp/simulator-ios.swift", buildSimulatorIos],
-		["mcp/simulator-apksim-sdl.c", buildApksimSdl],
+		["mcp/simulator-apksim-sdl.swift", buildApksimSdl],
 		["src/sources/system.swift", buildSystem],
 	];
 	// One of an earlier run would be handed back as it is, whatever it was built for. Empty each
