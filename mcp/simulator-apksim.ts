@@ -9,7 +9,7 @@
 // opens the Simulator tab. Pine only ever starts instances headless (`--headless`) and reads frames
 // and sends input over each instance's `control.sock` (line protocol: `CMD\n` -> `OK <len>\n<payload>`
 // or `ERR <message>\n`), which is ~80 ms for a full PNG frame and needs no extra process per call.
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -300,7 +300,25 @@ export function findAndroidCli(env: NodeJS.ProcessEnv = process.env): string | u
 /** Where Google says how to install the Android CLI, which carries apksim. */
 export const ANDROID_CLI_URL = "https://developer.android.com/tools/agents/android-cli";
 
-export const apksimHostSupported = (): boolean => (process.platform === "darwin" && process.arch === "arm64") || (process.platform === "linux" && process.arch === "x64");
+let hostSupported: boolean | undefined;
+
+/**
+ * Whether apksim runs on this machine: macOS on Apple silicon or Linux x86_64 (the Android CLI refuses
+ * every other host, and its macOS pack is arm64 only). An Apple silicon Mac counts also when this Node
+ * is an Intel build under Rosetta, which reports x64: macOS says so (sysctl.proc_translated).
+ */
+export function apksimHostSupported(): boolean {
+	if (hostSupported !== undefined) return hostSupported;
+	if (process.platform === "linux") return (hostSupported = process.arch === "x64");
+	if (process.platform !== "darwin") return (hostSupported = false);
+	if (process.arch === "arm64") return (hostSupported = true);
+	try {
+		hostSupported = execFileSync("/usr/sbin/sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8", timeout: 2_000 }).trim() === "1";
+	} catch {
+		hostSupported = false;
+	}
+	return hostSupported;
+}
 
 /** A unique instance name from a base, skipping names already running or reserved. */
 export function uniqueInstance(base: string, taken: Set<string>): string {
