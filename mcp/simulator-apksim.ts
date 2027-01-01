@@ -898,6 +898,7 @@ export class ApksimController {
 
 	/** Clones a follower again from its primary (the primary stops for the copy), same device and label. */
 	async refresh(id: string): Promise<SimulatorDevice> {
+		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
 		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.slice(0, name.indexOf(FOLLOWER_SEP));
@@ -922,6 +923,7 @@ export class ApksimController {
 	 * swap and start again; other followers are now behind (Refresh).
 	 */
 	async makePrimary(id: string): Promise<SimulatorDevice> {
+		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
 		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.slice(0, name.indexOf(FOLLOWER_SEP));
@@ -956,6 +958,7 @@ export class ApksimController {
 
 	/** A throwaway copy of a device (the primary or a follower) as another follower, optionally as another device. */
 	async fork(id: string, device?: DeviceSpec): Promise<SimulatorDevice> {
+		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
 		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.includes(FOLLOWER_SEP) ? name.slice(0, name.indexOf(FOLLOWER_SEP)) : name;

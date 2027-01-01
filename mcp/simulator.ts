@@ -809,6 +809,7 @@ class SimulatorRuntime {
 	 * optional overlay, as followers cloned from the app's primary.
 	 */
 	async addApksim(fromId: string | undefined, o: { profile?: string; group?: string; overlay?: unknown }): Promise<SimulatorDevice[]> {
+		if (!apksimHostSupported()) throw new Error(this.apksim.missing());
 		const source = fromId && isApksimId(fromId) ? fromId : this.active && isApksimId(this.active.id) ? this.active.id : this.grid[0];
 		if (!source) throw new Error("No apksim device to add to. Start an app with sim_run_apk first.");
 		const apk = await this.apksim.apkOf(source);
@@ -902,6 +903,7 @@ class SimulatorRuntime {
 
 	/** Tap an element by the name sim_views gives it (`Sign in`, `Filled#2`), on one apksim device. */
 	async tapElement(element: string, opts?: { holdMs?: number; device?: string }): Promise<string> {
+		if (!apksimHostSupported()) throw new Error(this.apksim.missing());
 		const dev = await this.resolveActive(opts?.device);
 		if (!isApksimId(dev.id)) throw new Error("element works on apksim devices (their view tree names what is on screen). Use x and y from a screenshot here.");
 		const screen = await this.apksim.screen(dev.id);
@@ -917,6 +919,7 @@ class SimulatorRuntime {
 	 * app's primary and followers), or every running apksim device when the active one is in none.
 	 */
 	private async allDevices(): Promise<{ source: SimulatorDevice; devices: SimulatorDevice[] }> {
+		if (!apksimHostSupported()) throw new Error(this.apksim.missing());
 		const source = this.active;
 		if (!source || !isApksimId(source.id)) throw new Error('device "all" acts on apksim devices: start them with sim_run_apk first.');
 		await this.refreshGrid();
