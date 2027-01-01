@@ -39,6 +39,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { api, media, type SimulatorChrome, type SimulatorDevice, type SimulatorState } from "./api.ts";
+import { bridge } from "./bridge.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { cornerRadius, deviceFrame } from "@/lib/device-frame";
@@ -971,9 +972,9 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 										<>
 											<p>{state.missing.apksim.replace(/:?\s*https:\/\/\S+?(?=\.?(?:\s|$))/, "")}</p>
 											<div className="flex justify-center">
-												<Button variant="link" size="sm" onClick={() => store.openLink(agent, session, ANDROID_CLI_URL, "outside")}>
+												<Button variant="outline" size="sm" onClick={() => void bridge.open(ANDROID_CLI_URL)}>
+													<ExternalLinkIcon data-icon="inline-start" />
 													Install the Android CLI
-													<ExternalLinkIcon />
 												</Button>
 											</div>
 										</>
