@@ -57,7 +57,8 @@ export async function systemOne(o: { url: string; key?: string; model: string; q
 	}
 }
 
-function refusal(who: string, model: string, status: number): string {
+/** What a status means for the owner, without a word of what the server wrote. */
+export function refusal(who: string, model: string, status: number): string {
 	if (status === 401 || status === 403) return `${who} did not accept the key (${status}). Set the source up again with the right key`;
 	if (status === 404) return `${who} does not know the model "${model}" (404). Set the source up again with a model it has`;
 	if (status === 413) return `the data is too large for ${who} (413)`;

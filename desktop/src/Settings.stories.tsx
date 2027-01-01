@@ -186,8 +186,8 @@ const answers: Record<string, unknown> = {
 		agents: { main: [], scout: [{ action: "bash", target: "git push *", effect: "deny" }], mail: [] },
 	} satisfies PermissionsList,
 	"/routes": routes,
-	// Decision models: one on a model server of the owner's own, which a route asks; TypeSafe not signed in.
-	"/decisions": { typesafe: { signedIn: false, console: "https://console.typesafe.ai" }, models: [{ name: "decider", model: "decider", server: "studio", where: "the model server studio", routes: ["mail-judge"] }] },
+	// Decision models: one on a model server of the owner's own, which a route asks; TypeSafe not signed in, Cloudflare signed in.
+	"/decisions": { typesafe: { signedIn: false, console: "https://console.typesafe.ai" }, workersAi: { signedIn: true }, models: [{ name: "clef", model: "@cf/cloudflare/clef-2", server: "cloudflare-workers-ai", where: "Cloudflare Workers AI", routes: [] }, { name: "decider", model: "decider", server: "studio", where: "the model server studio", routes: ["mail-judge"] }] },
 	"/acp": {
 		offered: ["antigravity-acp", "gemini", "claude-acp", "codex-acp", "opencode"],
 		installed: [
@@ -398,6 +398,31 @@ export const ModelsAcp: Story = {
 		await expect(within(gemini).getByText("not signed in")).toBeVisible();
 		await expect(within(gemini).getByRole("button", { name: "Sign in" })).toBeVisible();
 		await expect(within(gemini).getByText("Gemini CLI needs a sign-in")).toBeVisible();
+	},
+};
+
+/** Models › Decision models: the list, and the sign-ins of the services that have one. */
+export const ModelsDecisions: Story = {
+	args: { section: "models" },
+	play: async ({ canvas, canvasElement, userEvent }) => {
+		await userEvent.click(await canvas.findByRole("tab", { name: "Decision models" }));
+		await waitFor(() => expect(canvasElement.querySelector('[data-provider="cloudflare-workers-ai"]')).not.toBeNull());
+	},
+};
+
+/** The page that adds one, with Cloudflare Workers AI chosen: there is one model, so none is asked for. */
+export const ModelsNewDecision: Story = {
+	args: { section: "models" },
+	play: async ({ canvas, userEvent }) => {
+		await userEvent.click(await canvas.findByRole("tab", { name: "Decision models" }));
+		const add = await canvas.findByRole("button", { name: "Add a decision model" });
+		await waitFor(() => expect(add).toBeEnabled());
+		await userEvent.click(add);
+		await userEvent.click(await canvas.findByRole("combobox", { name: "Where it runs" }));
+		await userEvent.click(await within(document.body).findByRole("option", { name: "Cloudflare Workers AI" }));
+		await userEvent.type(canvas.getByRole("textbox", { name: "Name" }), "clef");
+		await expect(canvas.queryByRole("textbox", { name: "Model" })).toBeNull();
+		await expect(canvas.getByRole("button", { name: "Add decision model" })).toBeEnabled();
 	},
 };
 

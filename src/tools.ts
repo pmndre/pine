@@ -16,7 +16,7 @@ import { parseRemoteBoardRef } from "./live-links.ts";
 import type { AskedQuestion, PineEvent, TaskResult } from "./types.ts";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { addServer, findServer, mcpEnvName, piMcp, removeServer, splitCommand, validateServer } from "./mcp-config.ts";
-import { addDecision, checkDecision, decisionsText, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, usersOf, whereIs } from "./decisions.ts";
+import { addDecision, checkDecision, decisionsText, removeDecision, SIGN_INS, signInTypesafe, signOutTypesafe, TYPESAFE, usersOf, whereIs } from "./decisions.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { setEnv } from "./env-file.ts";
 import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, attachLongText, isInside, levelOf, type QuestionOption, realish, skillFolders } from "./security.ts";
@@ -3331,19 +3331,19 @@ ${found.description}`,
 				defineTool({
 					name: "add_decision_model",
 					label: "Add a decision model",
-					description: `Add a decision model when your owner asks: a model that answers typed questions about a text (how likely yes is, which option, which level) in a fraction of a second, for routes (add_route with ask_model set to its name). Not a chat model: no agent runs on one. Where it is: "server" names a model server pine has that also serves it (such as Pinecone; the models tool lists the servers), with the server's name for it as "model"; or "typesafe" for TypeSafe's Jev (sign_in typesafe first); or "url" for another server that speaks TypeSafe's API. Your owner confirms it.`,
+					description: `Add a decision model when your owner asks: a model that answers typed questions about a text (how likely yes is, which option, which level) in a fraction of a second, for routes (add_route with ask_model set to its name). Not a chat model: no agent runs on one. Where it is: "server" names a model server pine has that also serves it (such as Pinecone; the models tool lists the servers), with the server's name for it as "model"; or "typesafe" for TypeSafe's Jev (sign_in typesafe first); or "cloudflare-workers-ai" for Cloudflare's Clef 2 (sign_in cloudflare-workers-ai first); or "url" for another server that speaks TypeSafe's API. Your owner confirms it.`,
 					parameters: Type.Object({
 						name: Type.String({ description: 'Its name, which a route gives in ask_model: lowercase letters, digits, - and _, e.g. "decider"' }),
-						server: Type.Optional(Type.String({ description: 'A model server pine has that serves it, e.g. "studio", or "typesafe" for TypeSafe' })),
-						model: Type.Optional(Type.String({ description: 'The server\'s name for the model, e.g. "decider". For TypeSafe: leave out for jev-latest' })),
+						server: Type.Optional(Type.String({ description: 'A model server pine has that serves it, e.g. "studio", or "typesafe" for TypeSafe, or "cloudflare-workers-ai" for Cloudflare' })),
+						model: Type.Optional(Type.String({ description: 'The server\'s name for the model, e.g. "decider". For TypeSafe: leave out for jev-latest. For Cloudflare: leave out' })),
 						url: Type.Optional(Type.String({ description: "Instead of server: the address of another server that speaks TypeSafe's API, without /v1" })),
 						local: Type.Optional(Type.Boolean({ description: "With url: the server is on your owner's network under a name that does not say so (a Tailscale name)" })),
 						key: Type.Optional(Type.Boolean({ description: "With url: true if that server wants a key. Your owner types it into pine's dialog, never into the conversation" })),
 					}),
 					execute: async (_id, p, signal) => {
 						run();
-						const checked = checkDecision(cfg, p);
-						if (checked.needsKey) throw new Error("pine is not signed in to TypeSafe. Call sign_in with provider typesafe first (your owner types the key into pine's dialog), then this again");
+						const checked = checkDecision(cfg, manager.models, p);
+						if (checked.signIn) throw new Error(`pine is not signed in to ${SIGN_INS[checked.signIn]}. Call sign_in with provider ${checked.signIn} first (your owner types the key into pine's dialog), then this again`);
 						const needsKey = Boolean(p.url && p.key);
 						let key: string | undefined;
 						if (needsKey || routineAsks()) {
@@ -3648,7 +3648,7 @@ ${found.description}`,
 					label: "Sign in to a model provider",
 					description: `Sign pine in to a model provider when your owner asks: with an account or subscription in the browser (Claude, ChatGPT, GitHub Copilot, Google AI Ultra), or with an API key (OpenAI, Gemini, Mistral, OpenRouter and the other providers pine knows). Also a key for web search: provider brave or keenable, when your owner has one for Brave Search or Keenable (it goes to the web tool all agents search with; never add an MCP server for it). pine runs the sign-in itself. Your owner confirms it, then pine's own dialog shows them the page to open, or a field to type the key into. What they type goes to pine and never to you: never ask for a key in the conversation, and never take one from it. Afterwards the provider's models can be used, and if the agents had no model that answers, pine chooses one of the new ones. Not possible in a conversation that has read outside content.`,
 					parameters: Type.Object({
-						provider: Type.String({ description: "The provider's id: anthropic (Claude), openai-codex (ChatGPT), github-copilot, google-ai-ultra (Google AI Ultra), openai, google, mistral, openrouter, and so on. A wrong one is answered with the list. typesafe: TypeSafe, for its decision model Jev (a key). brave, keenable: a key for web search" }),
+						provider: Type.String({ description: "The provider's id: anthropic (Claude), openai-codex (ChatGPT), github-copilot, google-ai-ultra (Google AI Ultra), openai, google, mistral, openrouter, cloudflare-workers-ai (Cloudflare Workers AI, also for its decision model Clef 2), and so on. A wrong one is answered with the list. typesafe: TypeSafe, for its decision model Jev (a key). brave, keenable: a key for web search" }),
 						way: Type.Optional(Type.Union([Type.Literal("browser"), Type.Literal("key")], { description: "browser: sign in with an account or subscription; key: with an API key. Left out: the provider's usual way" })),
 					}),
 					execute: async (_id, p, signal) => {

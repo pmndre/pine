@@ -42,6 +42,7 @@ const KNOWN: Record<string, { title?: string; about?: string; words: string }> =
 	zai: { words: "glm zhipu" },
 	"zai-coding-cn": { words: "glm zhipu" },
 	meta: { words: "llama" },
+	"cloudflare-workers-ai": { about: "Needs an API token with the permission Workers AI Read and your account ID, both from the Workers AI page of your Cloudflare dashboard", words: "cf clef" },
 	"qwen-token-plan": { words: "qwen alibaba" },
 	"qwen-token-plan-individual": { words: "qwen alibaba" },
 };

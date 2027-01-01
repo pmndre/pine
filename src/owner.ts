@@ -15,12 +15,12 @@ import { AGENT_TOOLS } from "./agent-admin.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
 import { readAgentOrigin } from "./catalog-sync.ts";
-import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
+import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKERS_AI, WORKSPACE_FILES } from "./config.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { findServer, piMcp, serverStates } from "./mcp-config.ts";
 import { isKeyed, KEYED, searchState, signInSearch, signOutSearch } from "./search.ts";
 import { githubState, signInGitHub, signOutGitHub } from "./github.ts";
-import { addDecision, checkDecision, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, typesafeSignedIn, usersOf, whereIs } from "./decisions.ts";
+import { addDecision, checkDecision, removeDecision, SIGN_INS, signInTypesafe, signOutTypesafe, TYPESAFE, typesafeSignedIn, usersOf, whereIs } from "./decisions.ts";
 import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, modelKeys, modelRuntime, modelServerUsers, pingDiskModels, refreshModelServer, removeModelServer, serverKey, serverUrl, setDefaultLimits } from "./models.ts";
 import type { Router } from "./router.ts";
 import { pineVersion } from "./service.ts";
@@ -418,6 +418,7 @@ export class OwnerApi {
 		if (at === "decisions")
 			return {
 				typesafe: { signedIn: typesafeSignedIn(cfg), console: TYPESAFE.console },
+				workersAi: { signedIn: this.manager.models.hasConfiguredAuth(WORKERS_AI) },
 				models: Object.entries(cfg.decisions).map(([name, d]) => ({ name, model: d.model, server: d.server, host: d.url ? new URL(d.url).host : undefined, where: whereIs(d), routes: usersOf(cfg, name) })),
 			};
 		if (at === "models/servers") return listModelServers(cfg.home).map((x) => ({ ...x, models: x.models.map((m) => ({ ...m, ...(cfg.limits.models[`${x.name}/${m.id}`] !== undefined ? { limit: cfg.limits.models[`${x.name}/${m.id}`] } : {}) })), runs: cfg.limits.maxConcurrentRuns }));
@@ -735,8 +736,8 @@ export class OwnerApi {
 		// Decision models: the owner's own hand, with the checks of add_decision_model, remove_decision_model and sign_in.
 		if (at === "decisions") {
 			const input = { name: String(body.name ?? ""), server: body.server ? String(body.server) : undefined, url: body.url ? String(body.url) : undefined, model: body.model ? String(body.model) : undefined, local: body.local === true };
-			const checked = checkDecision(cfg, input);
-			if (checked.needsKey) throw new Refusal(409, "pine is not signed in to TypeSafe: sign in first, with a key from console.typesafe.ai", { signIn: "typesafe" });
+			const checked = checkDecision(cfg, manager.models, input);
+			if (checked.signIn) throw new Refusal(409, `pine is not signed in to ${SIGN_INS[checked.signIn]}: sign in there first`, { signIn: checked.signIn });
 			const key = input.url && typeof body.key === "string" && body.key.trim() ? body.key.trim() : undefined;
 			if (key) manager.sources?.keepOut([key]);
 			const made = addDecision(cfg, input.name, checked.entry, key);

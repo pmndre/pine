@@ -335,7 +335,7 @@ export class Router {
 		// The data as it is, unless it is long: then cut, as text.
 		const given = text.length < this.cfg.limits.maxEventChars ? data : text;
 		const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(ASK_TIMEOUT_MS)]);
-		return checkAnswers(await askDecision(this.cfg, a.model, a.questions, given, signal), a.questions);
+		return checkAnswers(await askDecision(this.cfg, this.manager.models, a.model, a.questions, given, signal), a.questions);
 	}
 
 	/**

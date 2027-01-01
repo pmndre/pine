@@ -3,20 +3,22 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { fetch } from "undici";
 import type { AskQuestions } from "./ask.ts";
-import { type DecisionModel, loadConfig, type PineConfig } from "./config.ts";
+import { type DecisionModel, loadConfig, type PineConfig, WORKERS_AI, WORKERS_AI_MODEL } from "./config.ts";
 import { setEnv, unsetEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
 import { listModelServers, serverKey } from "./models.ts";
 import { isLocalHost, publicOnlyAgent } from "./net.ts";
 import { systemOne } from "./systemone.ts";
 import { errText } from "./util.ts";
+import { askWorkersAi, type Classifier, clef } from "./workers-ai.ts";
 
 // Decision models: models that answer typed questions about a text (a probability of yes, one of
 // named options, a level) over TypeSafe's API, by the name a route's `ask.model` gives
 // (docs/references/events.md, "Typed questions"). They are kept in pine.json under `decisions`, beside
-// the chat models of models.json, and are no source: they report nothing. Three places:
+// the chat models of models.json, and are no source: they report nothing. Four places:
 //   { server: "studio", model: "decider" }   a model server pine has: its address and key, read at each request
 //   { server: "typesafe" }                   TypeSafe's own service (Jev): the key pine was signed in with
+//   { server: "cloudflare-workers-ai" }      Cloudflare Workers AI (Clef 2), over Cloudflare's API: the sign-in of pi's provider
 //   { url, model, key?, local? }             another server that answers the same way
 // What any of them answers is checked against the questions by the router (src/ask.ts).
 
@@ -31,14 +33,24 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 /** Where a decision model is, in a few words, for lists and the owner's dialog. */
 export function whereIs(d: DecisionModel): string {
 	if (d.server === "typesafe") return `TypeSafe (api.typesafe.ai)${d.key ? "" : ", not signed in"}`;
+	if (d.server === WORKERS_AI) return "Cloudflare Workers AI";
 	if (d.server) return `the model server ${d.server}`;
 	return d.url ? new URL(d.url).host : "?";
 }
 
-/** Put typed questions to a decision model by its name. What comes back is unchecked; the router checks it. */
-export async function askDecision(cfg: PineConfig, name: string, questions: AskQuestions, data: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
+/** Put typed questions to a decision model by its name. What comes back is unchecked; the router checks it. `pi` is asked for the ones at a provider of pi's. */
+export async function askDecision(cfg: PineConfig, pi: Classifier, name: string, questions: AskQuestions, data: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
 	const d = Object.hasOwn(cfg.decisions, name) ? cfg.decisions[name] : undefined;
 	if (!d) throw new Error(`there is no decision model "${name}"`);
+	if (d.server === WORKERS_AI) {
+		const timeoutMs = d.timeoutMs ?? 20_000;
+		const guard = isLocalHost(new URL(clef.baseUrl).hostname) ? undefined : publicOnlyAgent(timeoutMs);
+		try {
+			return await askWorkersAi({ pi, questions, data, signal, timeoutMs, guard, retries: decisionPace.retries });
+		} finally {
+			await guard?.close().catch(() => {});
+		}
+	}
 	let url: string;
 	let key: string | undefined;
 	let local: boolean;
@@ -109,27 +121,34 @@ export function typesafeSignedIn(cfg: PineConfig): boolean {
 	return fs.existsSync(file) && Boolean((parseEnv(fs.readFileSync(file, "utf8")) as Record<string, string>)[TYPESAFE.keyName]);
 }
 
+/** The services a decision model can be at that pine signs in to, by the provider `sign_in` takes. */
+export const SIGN_INS = { typesafe: "TypeSafe", [WORKERS_AI]: "Cloudflare Workers AI" } as const;
+
 function checkNewName(cfg: PineConfig, name: string): void {
 	if (!NAME.test(name)) throw new Error(`"${name}" is not a usable name: lowercase letters, digits, - and _, starting with a letter (a route names it in ask.model)`);
 	if (Object.hasOwn(cfg.decisions, name)) throw new Error(`there is a decision model "${name}" already. Remove it first to change it`);
 }
 
-/** A decision model as the owner or the main agent proposes it, checked. Returns the entry for pine.json and the lines the owner is shown. */
-export function checkDecision(cfg: PineConfig, input: { name: string; server?: string; url?: string; model?: string; local?: boolean }): { entry: Record<string, unknown>; lines: string[]; needsKey: boolean } {
+/** A decision model as the owner or the main agent proposes it, checked. Returns the entry for pine.json, the lines the owner is shown, and where pine has to be signed in first. */
+export function checkDecision(cfg: PineConfig, pi: Pick<Classifier, "hasConfiguredAuth">, input: { name: string; server?: string; url?: string; model?: string; local?: boolean }): { entry: Record<string, unknown>; lines: string[]; signIn?: keyof typeof SIGN_INS } {
 	const name = String(input.name ?? "");
 	checkNewName(cfg, name);
-	if (!input.server === !input.url) throw new Error('give "server" (a model server pine has, such as studio, or "typesafe" for TypeSafe) or "url" (another server that speaks TypeSafe\'s API), one of them');
+	if (!input.server === !input.url) throw new Error('give "server" (a model server pine has, such as studio, "typesafe" for TypeSafe, or "cloudflare-workers-ai" for Cloudflare Workers AI) or "url" (another server that speaks TypeSafe\'s API), one of them');
+	if (input.server === WORKERS_AI) {
+		if (input.model && input.model !== WORKERS_AI_MODEL) throw new Error(`on Cloudflare Workers AI pine asks ${WORKERS_AI_MODEL} only. Leave "model" out`);
+		return { entry: { server: WORKERS_AI }, lines: [`the decision model "${name}": Cloudflare's Clef 2 (${WORKERS_AI_MODEL})`, "what a route asks it about (the event's data) goes to Cloudflare Workers AI at api.cloudflare.com, with pine's Cloudflare API token"], ...(pi.hasConfiguredAuth(WORKERS_AI) ? {} : { signIn: WORKERS_AI }) };
+	}
 	if (input.model !== undefined && !MODEL.test(String(input.model))) throw new Error(`"${input.model}" is not a model name, such as decider or jev-latest`);
 	if (input.server === "typesafe") {
 		const model = input.model || TYPESAFE.model;
-		return { entry: { server: "typesafe", ...(input.model ? { model } : {}) }, lines: [`the decision model "${name}": TypeSafe's ${model}`, "what a route asks it about (the event's data) goes to TypeSafe at api.typesafe.ai, with pine's TypeSafe key"], needsKey: !typesafeSignedIn(cfg) };
+		return { entry: { server: "typesafe", ...(input.model ? { model } : {}) }, lines: [`the decision model "${name}": TypeSafe's ${model}`, "what a route asks it about (the event's data) goes to TypeSafe at api.typesafe.ai, with pine's TypeSafe key"], ...(typesafeSignedIn(cfg) ? {} : { signIn: "typesafe" as const }) };
 	}
 	if (!input.model) throw new Error('"model" is needed: the server\'s name for the decision model, e.g. "decider"');
 	if (input.server) {
 		const servers = listModelServers(cfg.home);
 		const found = servers.find((s) => s.name === input.server);
-		if (!found) throw new Error(`there is no model server "${input.server}". ${servers.map((s) => s.name).join(", ") || "There is none"}, or "typesafe" for TypeSafe`);
-		return { entry: { server: input.server, model: input.model }, lines: [`the decision model "${name}": the model ${input.model} of the model server ${input.server}`, `what a route asks it about (the event's data) goes to ${new URL(found.baseUrl).host}, with that server's key`], needsKey: false };
+		if (!found) throw new Error(`there is no model server "${input.server}". ${servers.map((s) => s.name).join(", ") || "There is none"}, "typesafe" for TypeSafe, or "cloudflare-workers-ai" for Cloudflare Workers AI`);
+		return { entry: { server: input.server, model: input.model }, lines: [`the decision model "${name}": the model ${input.model} of the model server ${input.server}`, `what a route asks it about (the event's data) goes to ${new URL(found.baseUrl).host}, with that server's key`] };
 	}
 	let url: URL;
 	try {
@@ -145,7 +164,6 @@ export function checkDecision(cfg: PineConfig, input: { name: string; server?: s
 	return {
 		entry: { url: base, model: input.model, ...(input.local === true ? { local: true } : {}) },
 		lines: [`the decision model "${name}": the model ${input.model} at ${url.host}`, `what a route asks it about (the event's data) goes to ${url.host}${local ? ", on your network" : ""}`],
-		needsKey: false,
 	};
 }
 
@@ -219,7 +237,7 @@ export function removeDecision(cfg: PineConfig, name: string): boolean {
 /** The decision models as lines, for the main agent's list. */
 export function decisionsText(cfg: PineConfig): string {
 	const all = Object.entries(cfg.decisions);
-	if (!all.length) return "No decision models. A route with typed questions needs one. The main agent adds one with add_decision_model: a model a model server of pine's serves (such as Pinecone), or TypeSafe's Jev (sign_in typesafe first).";
+	if (!all.length) return "No decision models. A route with typed questions needs one. The main agent adds one with add_decision_model: a model a model server of pine's serves (such as Pinecone), TypeSafe's Jev (sign_in typesafe first), or Cloudflare's Clef 2 (sign_in cloudflare-workers-ai first).";
 	return all.map(([name, d]) => {
 		const users = usersOf(cfg, name);
 		return `- ${name}: ${d.model}, ${whereIs(d)}${users.length ? ` · asked by the routes ${users.join(", ")}` : ""}`;

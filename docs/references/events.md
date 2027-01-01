@@ -257,7 +257,7 @@ Operators: `eq`, `ne`, `in`, `gt`, `gte`, `lt`, `lte`, `exists`, `contains` (str
 Rules and limits:
 - Up to 16 questions per route. Question names must match `/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/` (1–64 chars, starting with a letter or `_`). Read answers as `payload.answers.<name>` or `{{answers.<name>}}`.
 - `ask` must pair with `run`, `publish`, or `set` (never `agent` or `call`).
-- `model` must name a configured decision model (not a chat model). Router timeout is 3 minutes (per-model default is 20 s for TypeSafe, 120 s otherwise).
+- `model` must name a configured decision model (not a chat model). Router timeout is 3 minutes (per-model default is 20 s for TypeSafe and Cloudflare Workers AI, 120 s otherwise).
 - Question text, option names/descriptions, and levels must be fixed text (no `{{`). Put event content in `ask.data` (default: entire payload, truncated at `limits.maxEventChars`).
 - All questions go in one request. Any missing or out-of-type answer fails the route (`pine/route-failed`) and publishes nothing. Valid answers contain no event text and preserve the event's trust.
 

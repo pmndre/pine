@@ -77,7 +77,7 @@ test("decisions: TypeSafe is signed in to with a key it accepts, and Jev answers
 	atTypesafe(t, p.url);
 	const h = await harness({ pine: { http: { port: 0 }, routes: [judge("jev")] }, agents: { main: {} } });
 	const a = api(h);
-	assert.deepEqual((await a.get("/decisions")).body, { typesafe: { signedIn: false, console: "https://console.typesafe.ai" }, models: [] });
+	assert.deepEqual((await a.get("/decisions")).body, { typesafe: { signedIn: false, console: "https://console.typesafe.ai" }, workersAi: { signedIn: false }, models: [] });
 	const early = await a.post("/decisions", { name: "jev", server: "typesafe" });
 	assert.equal(early.status, 409, "Jev needs pine to be signed in to TypeSafe first");
 	assert.equal(early.body.signIn, "typesafe");
@@ -134,11 +134,11 @@ test("decisions: what is proposed is checked, and a source of the old typesafe t
 	assert.equal(cfg.sources.decider, undefined, "and no source any more");
 	assert.ok(audit(cfg).some((l) => /route "lost" asks "nothing", which is no decision model/.test(l)));
 	const tailnet = "http://studio.tail784ebe.ts.net:8080";
-	assert.throws(() => checkDecision(cfg, { name: "a", url: tailnet, model: "decider" }), /"local": true/, "plain http to a name that does not say it is local");
-	assert.deepEqual(checkDecision(cfg, { name: "a", url: `${tailnet}/v1/`, model: "decider", local: true }).entry, { url: tailnet, model: "decider", local: true }, "kept without /v1");
-	assert.throws(() => checkDecision(cfg, { name: "decider", server: "typesafe" }), /there is a decision model "decider" already/);
-	assert.throws(() => checkDecision(cfg, { name: "b", server: "typesafe", url: tailnet }), /one of them/);
-	assert.throws(() => checkDecision(cfg, { name: "c", url: "http://user:pw@127.0.0.1:8080", model: "m" }), /no user name, password/);
-	assert.throws(() => checkDecision(cfg, { name: "d", url: tailnet, local: true }), /"model" is needed/);
+	assert.throws(() => checkDecision(cfg, h.pine.agents.models, { name: "a", url: tailnet, model: "decider" }), /"local": true/, "plain http to a name that does not say it is local");
+	assert.deepEqual(checkDecision(cfg, h.pine.agents.models, { name: "a", url: `${tailnet}/v1/`, model: "decider", local: true }).entry, { url: tailnet, model: "decider", local: true }, "kept without /v1");
+	assert.throws(() => checkDecision(cfg, h.pine.agents.models, { name: "decider", server: "typesafe" }), /there is a decision model "decider" already/);
+	assert.throws(() => checkDecision(cfg, h.pine.agents.models, { name: "b", server: "typesafe", url: tailnet }), /one of them/);
+	assert.throws(() => checkDecision(cfg, h.pine.agents.models, { name: "c", url: "http://user:pw@127.0.0.1:8080", model: "m" }), /no user name, password/);
+	assert.throws(() => checkDecision(cfg, h.pine.agents.models, { name: "d", url: tailnet, local: true }), /"model" is needed/);
 	await h.close();
 });

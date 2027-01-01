@@ -319,23 +319,28 @@ For llama.cpp, `pine model add` and `add_model_server` read `chat_template_caps.
 
 ## Decision models
 
-Decision models answer typed questions for event routes (`ask.model`, speaking TypeSafe's `POST /v1/systemone`; [events.md](events.md)). Agents do not run on them. Configured under `decisions` in `pine.json`:
+Decision models answer typed questions for event routes (`ask.model`; [events.md](events.md)), over TypeSafe's `POST /v1/systemone` or Cloudflare's Workers AI API. Agents do not run on them. Configured under `decisions` in `pine.json`:
 
 ```json
 "decisions": {
   "decider": { "server": "studio", "model": "decider" },
   "jev": { "server": "typesafe" },
+  "clef": { "server": "cloudflare-workers-ai" },
   "other": { "url": "http://box.tail1234.ts.net:8080", "model": "judge-7b", "key": "${PINE_DECISION_OTHER_KEY}", "local": true }
 }
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `server` | none | Model server name in `models.json` (address and key read fresh per request; treated as local) or `"typesafe"` (`https://api.typesafe.ai` with `TYPESAFE_API_KEY`). Mutually exclusive with `url`. |
-| `model` | `jev-latest` for `typesafe`; required otherwise | Server's model name (`/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/`). |
+| `server` | none | Model server name in `models.json` (address and key read fresh per request; treated as local), `"typesafe"` (`https://api.typesafe.ai` with `TYPESAFE_API_KEY`), or `"cloudflare-workers-ai"` (`https://api.cloudflare.com` with that provider's sign-in). Mutually exclusive with `url`. |
+| `model` | `jev-latest` for `typesafe`; `@cf/cloudflare/clef-2` for `cloudflare-workers-ai`, which takes no other; required otherwise | Server's model name (`/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/`). |
 | `url` | none | Custom TypeSafe-compatible base URL (trailing `/` and `/v1` stripped; no userinfo, query, or fragment). `http://` requires a local host or `local: true`. Mutually exclusive with `server`. |
-| `key` | none | API key for `url` (usually `${PINE_DECISION_<NAME>_KEY}`). Ignored for `server: "typesafe"`. |
+| `key` | none | API key for `url` (usually `${PINE_DECISION_<NAME>_KEY}`). Ignored for `server: "typesafe"` and `"cloudflare-workers-ai"`. |
 | `local` | `false` | With `url`: marks a private-network host (e.g. Tailscale), allowing `http://` and bypassing the public-only SSRF guard. |
-| `timeout` | `20s` (`typesafe`); `120s` elsewhere | Duration for one request, model loading included. |
+| `timeout` | `20s` (`typesafe`, `cloudflare-workers-ai`); `120s` elsewhere | Duration for one request, model loading included. |
 
-For TypeSafe, get a key at [console.typesafe.ai](https://console.typesafe.ai) and sign in via Settings > Models > Decision models, `pine login typesafe`, or `sign_in typesafe` (writes `TYPESAFE_API_KEY` to `.env`, with fallback to `process.env.TYPESAFE_API_KEY`; `pine logout typesafe` removes it). Manage entries via Settings > Models or `add_decision_model` / `remove_decision_model`. Legacy `sources.<name>` entries with `type: "typesafe"` still load into `decisions`.
+For TypeSafe, get a key at [console.typesafe.ai](https://console.typesafe.ai) and sign in via Settings > Models > Decision models, `pine login typesafe`, or `sign_in typesafe` (writes `TYPESAFE_API_KEY` to `.env`, with fallback to `process.env.TYPESAFE_API_KEY`; `pine logout typesafe` removes it).
+
+For Cloudflare Workers AI (Clef 2), open [Workers AI in the Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai), select **Use REST API**, and copy the account ID and an API token with the **Workers AI Read** permission for that account. Sign in to the provider `cloudflare-workers-ai` via Settings > Models (Providers or Decision models), `pine login cloudflare-workers-ai`, or `sign_in cloudflare-workers-ai`. It is one sign-in, kept in `auth.json`: agents can run on Cloudflare's chat models (`cloudflare-workers-ai/<model>`) with it too, and signing out ends both. Questions go with text or JSON data only, no images. Cloudflare bills that account.
+
+Manage entries via Settings > Models or `add_decision_model` / `remove_decision_model`. Legacy `sources.<name>` entries with `type: "typesafe"` still load into `decisions`.

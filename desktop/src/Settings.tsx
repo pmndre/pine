@@ -3195,6 +3195,7 @@ function Models() {
 		if (s.settingsFind?.filter !== undefined) setQuery(s.settingsFind.filter);
 	}, [s.settingsFind?.filter]);
 	const connecting = useRef<DialogRootActions>(null);
+	const [adding, setAdding] = useState<Decisions>();
 	const fallback = useLoad(() => api.settings().then((all) => all.find((x) => x.key === "defaults.model")?.now), [LISTS.v]);
 	// Only the first load shows a skeleton: a reload with no default set keeps what is there.
 	const [fallbackSeen, setFallbackSeen] = useState(false);
@@ -3211,6 +3212,18 @@ function Models() {
 	const listed = (q ? hosted.filter((p) => matchesAllWords(q, providerWords(p))) : showAll || !usual.length ? hosted : usual).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
 	const anyModel = Boolean(fallback.data && fallback.data !== "none") && !stuck.some((a) => !a.model);
 	const fallbackWorks = anyModel && !stuck.some((a) => !a.ownModel);
+	if (adding) {
+		const close = () => setAdding(undefined);
+		return (
+			<Page
+				back={{ label: "Decision models", onClick: close }}
+				title="Add a decision model"
+				lead={<>Give this decision model a name so your event rules can use it. To put it to work, go to Events &gt; New route &gt; Make a decision.</>}
+			>
+				<NewDecision servers={(servers.data ?? []).map((x) => x.name)} decisions={adding} close={close} />
+			</Page>
+		);
+	}
 	return (
 		<Page title="Models" navigation={{ tabs: MODEL_TABS, value: tab, onChange: setTab }}>
 			{/* With no model at all, connecting one is said once, not for every agent. */}
@@ -3326,7 +3339,7 @@ function Models() {
 			</PageTabPanel>
 
 			<PageTabPanel value="decisions">
-				<DecisionModels servers={(servers.data ?? []).map((x) => x.name)} />
+				<DecisionModels onAdd={setAdding} reloadProviders={reload} />
 			</PageTabPanel>
 		</Page>
 	);
@@ -3627,10 +3640,9 @@ function AcpSection() {
 	);
 }
 
-/** Settings › Models › Decision models: models that answer routes' typed questions fast, by name; TypeSafe's sign-in. */
-function DecisionModels({ servers }: { servers: string[] }) {
+/** Settings › Models › Decision models: models that answer routes' typed questions fast, by name; the sign-ins of TypeSafe and Cloudflare. */
+function DecisionModels({ onAdd, reloadProviders }: { onAdd: (decisions: Decisions) => void; reloadProviders: () => void }) {
 	const list = useLoad(() => api.decisions());
-	const adding = useRef<DialogRootActions>(null);
 	return (
 		<Section
 			title="Decision models"
@@ -3638,10 +3650,7 @@ function DecisionModels({ servers }: { servers: string[] }) {
 			about="Fast models that help event rules (routes) make quick yes/no, multiple-choice, or rating decisions in a split second. Regular agents don't chat with these models."
 			flush={!list.error}
 			actions={
-				<Dialog actionsRef={adding}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="new-decision" disabled={!list.data} />}><PlusIcon data-icon="inline-start" />Add a decision model</DialogTrigger>
-					<DialogContent showCloseButton={false} className="sm:max-w-xl">{list.data ? <NewDecision servers={servers} signedIn={list.data.typesafe.signedIn} made={() => (adding.current?.close(), list.reload())} /> : <DialogHeader><DialogTitle>Add a decision model</DialogTitle></DialogHeader>}</DialogContent>
-				</Dialog>
+				<Button variant="outline" size="sm" data-action="new-decision" disabled={!list.data} onClick={() => list.data && onAdd(list.data)}><PlusIcon data-icon="inline-start" />Add a decision model</Button>
 			}
 		>
 			{list.data ? (
@@ -3672,6 +3681,12 @@ function DecisionModels({ servers }: { servers: string[] }) {
 					))}
 					{list.data.models.length > 0 ? <ItemSeparator className="my-0" /> : null}
 					<TypesafeRow decisions={list.data} reload={list.reload} />
+					{list.data.workersAi ? (
+						<>
+							<ItemSeparator className="my-0" />
+							<WorkersAiRow signedIn={list.data.workersAi.signedIn} reload={() => (list.reload(), reloadProviders())} />
+						</>
+					) : null}
 				</ItemGroup>
 			) : list.error ? (
 				<Failed error={list.error} />
@@ -3724,6 +3739,27 @@ function TypesafeRow({ decisions, reload }: { decisions: Decisions; reload: () =
 	);
 }
 
+/** Cloudflare Workers AI, whose decision model is Clef 2: signed in to as the model provider it is too, with the same dialog. */
+function WorkersAiRow({ signedIn, reload }: { signedIn: boolean; reload: () => void }) {
+	return (
+		<SettingsItem
+			variant="default"
+			data-provider={WORKERS_AI}
+			title={<>
+					Cloudflare Workers AI
+					{signedIn ? <Badge>signed in</Badge> : null}
+				</>}
+			description={signedIn ? 'You\'re signed in. Click "Add a decision model" and pick Cloudflare Workers AI to add Clef 2. Manage the sign-in under Providers.' : "Offers the fast Clef 2 decision model. Add an API token with the Workers AI Read permission and your account ID, both from the Workers AI page of your Cloudflare dashboard. Agents can use Cloudflare's chat models with it too."}
+			actions={signedIn ? undefined : (
+				<Dialog onOpenChange={(open) => open || reload()}>
+					<DialogTrigger render={<Button variant="outline" size="sm" />}>API token</DialogTrigger>
+					<DialogContent className="sm:max-w-xl"><SignIn provider={WORKERS_AI} type="api_key" reload={reload} /></DialogContent>
+				</Dialog>
+			)}
+		/>
+	);
+}
+
 /** Shared Dialog body for verifying and saving an API key into pine's .env file (TypeSafe, web search engines). */
 function ApiKeyDialog({ title, description, doneText, submitLabel, busyLabel, console: where, onSave }: { title: string; description: string; doneText: string; submitLabel: string; busyLabel: string; console: string; onSave: (key: string) => Promise<unknown> }) {
 	const [key, setKey] = useState("");
@@ -3762,35 +3798,43 @@ function ApiKeyDialog({ title, description, doneText, submitLabel, busyLabel, co
 	);
 }
 
-/** The content of a stock Dialog: a decision model, on a model server of yours, at TypeSafe, or at an address. */
-function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn: boolean; made: () => void }) {
+/** pi's provider for Cloudflare Workers AI, which is also where its decision model is (src/config.ts). */
+const WORKERS_AI = "cloudflare-workers-ai";
+
+/** The form of a page of its own: a decision model, on a model server of yours, at TypeSafe or Cloudflare, or at an address. */
+function NewDecision({ servers, decisions, close }: { servers: string[]; decisions: Decisions; close: () => void }) {
 	const [f, setF] = useState({ name: "", where: servers[0] ?? "typesafe", model: "", url: "", local: false, key: "" });
 	const [busy, setBusy] = useState(false);
 	const field = useId();
-	const whereItems = [...servers.map((x) => ({ value: x, label: `The model server ${x}` })), { value: "typesafe", label: signedIn ? "TypeSafe" : "TypeSafe (sign in first)" }, { value: "url", label: "Another server, by address" }];
+	const signedIn = decisions.typesafe.signedIn;
+	const whereItems = [...servers.map((x) => ({ value: x, label: `The model server ${x}` })), { value: "typesafe", label: signedIn ? "TypeSafe" : "TypeSafe (sign in first)" }, ...(decisions.workersAi ? [{ value: WORKERS_AI, label: decisions.workersAi.signedIn ? "Cloudflare Workers AI" : "Cloudflare Workers AI (sign in first)" }] : []), { value: "url", label: "Another server, by address" }];
 	const typesafe = f.where === "typesafe";
-	const ready = f.name.trim() && (typesafe ? signedIn : f.model.trim()) && (f.where !== "url" || f.url.trim());
+	const workersAi = f.where === WORKERS_AI;
+	const ready = f.name.trim() && (typesafe ? signedIn : workersAi ? decisions.workersAi?.signedIn : f.model.trim()) && (f.where !== "url" || f.url.trim());
 	const add = async () => {
 		setBusy(true);
 		const done = await store.attempt(() =>
-			api.addDecision({ name: f.name.trim(), model: f.model.trim() || undefined, ...(f.where === "url" ? { url: f.url.trim(), local: f.local, key: f.key.trim() || undefined } : { server: f.where }) }),
+			api.addDecision({ name: f.name.trim(), model: workersAi ? undefined : f.model.trim() || undefined, ...(f.where === "url" ? { url: f.url.trim(), local: f.local, key: f.key.trim() || undefined } : { server: f.where }) }),
 		);
 		setBusy(false);
 		if (!done) return;
 		store.flash(`Added the decision model ${done.name}: ${done.lines.join("; ")}.`, "good", 8000);
-		made();
+		close();
 	};
 	return (
-		<>
-			<DialogHeader>
-				<DialogTitle>Add a decision model</DialogTitle>
-				<DialogDescription>Give this decision model a name so your event rules can use it. To put it to work, go to Events &gt; New route &gt; Make a decision.</DialogDescription>
-			</DialogHeader>
-			<DialogFields>
+		<Section
+			footer={
+				<div className="flex flex-wrap gap-2">
+					<Button variant="outline" onClick={close}>Cancel</Button>
+					<Button data-action="submit" data-create="" disabled={busy || !ready} onClick={() => void add()}>Add decision model</Button>
+				</div>
+			}
+		>
+			<FieldGroup>
 				<Field>
 					<FieldLabel htmlFor={`${field}-where`}>Where it runs</FieldLabel>
 					<Choose id={`${field}-where`} items={whereItems} value={f.where} onChange={(where) => setF({ ...f, where })} />
-					<FieldDescription>{typesafe ? (signedIn ? "Uses TypeSafe's Jev model with your saved TypeSafe key." : "Sign in to TypeSafe below the list first.") : f.where === "url" ? "Any server that supports the TypeSafe decision API (POST /v1/systemone)." : "Uses a local model server you already connected, with its saved address and key."}</FieldDescription>
+					<FieldDescription>{typesafe ? (signedIn ? "Uses TypeSafe's Jev model with your saved TypeSafe key." : "Sign in to TypeSafe below the list first.") : workersAi ? (decisions.workersAi?.signedIn ? "Uses Cloudflare's Clef 2 (@cf/cloudflare/clef-2) with your Cloudflare sign-in. Cloudflare bills your account." : "Sign in to Cloudflare Workers AI below the list first.") : f.where === "url" ? "Any server that supports the TypeSafe decision API (POST /v1/systemone)." : "Uses a local model server you already connected, with its saved address and key."}</FieldDescription>
 				</Field>
 				{f.where === "url" ? (
 					<>
@@ -3811,22 +3855,20 @@ function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn:
 						</Field>
 					</>
 				) : null}
-				<Field>
-					<FieldLabel htmlFor={`${field}-model`}>Model</FieldLabel>
-					<Input id={`${field}-model`} className="font-mono" placeholder={typesafe ? "jev-latest" : "decider"} value={f.model} onChange={(e) => setF({ ...f, model: e.target.value })} />
-					<FieldDescription>{typesafe ? "Optional. Leave blank to use jev-latest." : "The exact model name your server expects (for Pinecone, use the resource name)."}</FieldDescription>
-				</Field>
+				{workersAi ? null : (
+					<Field>
+						<FieldLabel htmlFor={`${field}-model`}>Model</FieldLabel>
+						<Input id={`${field}-model`} className="font-mono" placeholder={typesafe ? "jev-latest" : "decider"} value={f.model} onChange={(e) => setF({ ...f, model: e.target.value })} />
+						<FieldDescription>{typesafe ? "Optional. Leave blank to use jev-latest." : "The exact model name your server expects (for Pinecone, use the resource name)."}</FieldDescription>
+					</Field>
+				)}
 				<Field>
 					<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
 					<Input id={`${field}-name`} className="font-mono" placeholder="decider" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
 					<FieldDescription>A short nickname your routes will use. Lowercase letters, numbers, dashes (-), and underscores (_) only.</FieldDescription>
 				</Field>
-			</DialogFields>
-			<DialogFooter>
-				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" data-create="" disabled={busy || !ready} onClick={() => void add()}>Add decision model</Button>
-			</DialogFooter>
-		</>
+			</FieldGroup>
+		</Section>
 	);
 }
 

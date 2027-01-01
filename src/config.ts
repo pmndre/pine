@@ -206,7 +206,8 @@ export interface SubscriptionConfig {
 /**
  * A model that answers typed questions over TypeSafe's API (POST /v1/systemone), by the name a route's
  * `ask.model` gives. On a model server pine has (`server`, its address and key), at TypeSafe itself
- * (`server: "typesafe"`, the key from signing in), or at an address of its own (`url`, `key`).
+ * (`server: "typesafe"`, the key from signing in), or at an address of its own (`url`, `key`). Cloudflare
+ * Workers AI (`server: "cloudflare-workers-ai"`) has its own API and pi's sign-in (src/workers-ai.ts).
  */
 export interface DecisionModel {
 	server?: string;
@@ -219,6 +220,10 @@ export interface DecisionModel {
 	model: string;
 	timeoutMs?: number;
 }
+
+/** pi's provider for Cloudflare Workers AI, and the decision model pine asks there. */
+export const WORKERS_AI = "cloudflare-workers-ai";
+export const WORKERS_AI_MODEL = "@cf/cloudflare/clef-2";
 
 export interface RouteConfig {
 	name: string;
@@ -1526,9 +1531,10 @@ function loadDecisions(raw: any, sources: any, env: Record<string, string | unde
 	const one = (name: string, v: any, where: string) => {
 		if (!/^[a-z][a-z0-9_-]{0,39}$/.test(name)) return problems.push(`${where}: a decision model's name is lowercase letters, digits, - and _`);
 		if (!v || typeof v !== "object") return problems.push(`${where} must be an object: {"server": "studio", "model": "decider"}`);
-		if (!v.server === !v.url) return problems.push(`${where} needs "server" (a model server pine has, or "typesafe") or "url" (another server that speaks TypeSafe's API)`);
-		const model = typeof v.model === "string" && v.model ? v.model : v.server === "typesafe" ? "jev-latest" : "";
+		if (!v.server === !v.url) return problems.push(`${where} needs "server" (a model server pine has, "typesafe" or "cloudflare-workers-ai") or "url" (another server that speaks TypeSafe's API)`);
+		const model = typeof v.model === "string" && v.model ? v.model : v.server === "typesafe" ? "jev-latest" : v.server === WORKERS_AI ? WORKERS_AI_MODEL : "";
 		if (!model) return problems.push(`${where} needs "model": the server's name for the decision model`);
+		if (v.server === WORKERS_AI && model !== WORKERS_AI_MODEL) return problems.push(`${where}: on Cloudflare Workers AI pine asks ${WORKERS_AI_MODEL} only. Leave "model" out`);
 		const key = v.server === "typesafe" ? env.TYPESAFE_API_KEY || undefined : typeof v.key === "string" && v.key ? v.key : undefined;
 		const timeout = v.timeout !== undefined ? parseDuration(v.timeout) : undefined;
 		out[name] = { ...(v.server ? { server: String(v.server) } : { url: String(v.url).replace(/\/+$/, "").replace(/\/v1$/, "") }), model, ...(key ? { key } : {}), ...(v.local === true ? { local: true } : {}), ...(timeout ? { timeoutMs: timeout } : {}) };

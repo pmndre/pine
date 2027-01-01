@@ -668,9 +668,11 @@ export interface SourceInfo {
 	events: number;
 }
 
-/** Decision models (src/decisions.ts): by name, where each is, and which routes ask it; whether pine is signed in to TypeSafe. */
+/** Decision models (src/decisions.ts): by name, where each is, and which routes ask it; whether pine is signed in to TypeSafe and to Cloudflare Workers AI. */
 export interface Decisions {
 	typesafe: { signedIn: boolean; console: string };
+	/** Left out by a pine that is older than this page. */
+	workersAi?: { signedIn: boolean };
 	models: Array<{ name: string; model: string; server?: string; host?: string; where: string; routes: string[] }>;
 }
 

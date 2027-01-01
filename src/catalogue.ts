@@ -137,7 +137,7 @@ const BRIEF: Record<string, string> = {
 	routes: "event routing rules (subscriptions are in sources)",
 	add_route: 'add an event rule (run_command, set state, publish, conditional wake); for simple source waking use add_source/subscribe',
 	remove_route: "remove a route",
-	add_decision_model: "add a fast typed decision model for routes (Pinecone, TypeSafe Jev, or URL)",
+	add_decision_model: "add a fast typed decision model for routes (Pinecone, TypeSafe Jev, Cloudflare Clef 2, or URL)",
 	remove_decision_model: "remove a decision model",
 	add_model_server: "add an OpenAI-compatible model server URL",
 	remove_model_server: "remove a model server",

@@ -191,3 +191,8 @@ the `jev` block in `pine.json`, `TYPESAFE_API_KEY` as a name core knows, `pine l
   second try) is gone: it took seconds per event and its numbers were guesses, which is what a
   decision is meant to avoid, and it made a route fall back to a large model unnoticed. `call` is
   how a chat model is asked, in words.
+- **Cloudflare Workers AI is a fourth place** (`{ "server": "cloudflare-workers-ai" }`,
+  `src/workers-ai.ts`), for Clef 2. It answers the same kinds of question, but under an account's
+  address and in Cloudflare's envelope, so a `url` cannot name it. pi's classifier makes the request
+  with the sign-in of pi's provider, which the chat models there use too; pine gives it its own
+  guarded fetch and says its errors itself.

@@ -179,7 +179,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `routes` | Any | Lists all routes (main) or the agent's own routes |
 | `add_route` | Any (own) / Main | `name`, `on`, [`when`], [`agent`, `prompt`, `session`], [`set`], [`publish_topic`, `publish_payload`], [`call_prompt`, `call_system`, `call_model`], [`ask_questions`, `ask_data`, `ask_model`], [`run_command`, `run_agent`], [`throttle`], [`debounce`], [`trust`] ([events.md](events.md)) |
 | `remove_route` | Any (own) / Main | `name`. Removes a route immediately |
-| `add_decision_model` | Main | `name`, (`server` [`model`] or `url` `model` [`local`] [`key`]). Adds Pinecone, `typesafe` Jev (after `sign_in`), or a TypeSafe-compatible URL ([configuration.md](configuration.md)) |
+| `add_decision_model` | Main | `name`, (`server` [`model`] or `url` `model` [`local`] [`key`]). Adds Pinecone, `typesafe` Jev or `cloudflare-workers-ai` Clef 2 (after `sign_in`), or a TypeSafe-compatible URL ([configuration.md](configuration.md)) |
 | `remove_decision_model` | Main | `name`. Removes an unused decision model |
 | `mcp_servers` | Any | Lists active MCP servers, scope, connection/tool status, and other-conversation servers |
 | `add_mcp_server` | Any (main: `global`) | `name`, `url` or `command`, [`secrets`], [`description`], [`scope`]. Remote https URL or local sandboxed command (`secrets` = env var names prompted via dialog). Re-adding a `local` server with `scope: "agent"` promotes it ([mcp.md](mcp.md)) |
