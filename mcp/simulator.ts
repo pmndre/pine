@@ -33,7 +33,7 @@ import { SIM_LOOK } from "../src/simulator.ts";
 import type { SimulatorChrome, SimulatorDevice, SimulatorOrientation, SimulatorPlatform, SimulatorState } from "../src/simulator-view.ts";
 import { type McpContent, type McpTool, onLines, options, serve } from "./lib.ts";
 import { AndroidController } from "./simulator-android.ts";
-import { APKSIM_GONE, APKSIM_PROFILES, APKSIM_SIZE, ApksimController, apksimInstance, elementAt, findElement, isApksimId, type ViewScreen } from "./simulator-apksim.ts";
+import { APKSIM_GONE, APKSIM_PROFILES, APKSIM_SIZE, ApksimController, apksimHostSupported, apksimInstance, elementAt, findElement, isApksimId, type ViewScreen } from "./simulator-apksim.ts";
 import { BUILTIN_GROUPS, expandGroup, groupEntries } from "./simulator-groups.ts";
 
 export interface SimulatorOptions {
@@ -430,7 +430,7 @@ class SimulatorRuntime {
 	active?: SimulatorDevice;
 	devices: SimulatorDevice[] = [];
 	orientation: SimulatorOrientation = "portrait";
-	missing?: { ios?: string; android?: string };
+	missing?: { ios?: string; android?: string; apksim?: string };
 	busy?: string;
 	error?: string;
 
@@ -670,11 +670,11 @@ class SimulatorRuntime {
 	 */
 	private changes = 0;
 
-	async refreshDevices(platform: SimulatorPlatform | "all" = "all"): Promise<{ devices: SimulatorDevice[]; missing?: { ios?: string; android?: string } }> {
+	async refreshDevices(platform: SimulatorPlatform | "all" = "all"): Promise<{ devices: SimulatorDevice[]; missing?: { ios?: string; android?: string; apksim?: string } }> {
 		const before = this.changes;
 		const stale = () => this.changes !== before;
 		const out: SimulatorDevice[] = [];
-		const missing: { ios?: string; android?: string } = {};
+		const missing: { ios?: string; android?: string; apksim?: string } = {};
 		if (platform === "all" || platform === "ios") {
 			const r = await this.ios.listDevices();
 			out.push(...r.devices);
@@ -684,7 +684,10 @@ class SimulatorRuntime {
 			const [r, ap] = await Promise.all([this.android.listDevices(), this.apksim.listDevices().catch(() => ({ devices: [] as SimulatorDevice[], missing: undefined }))]);
 			out.push(...r.devices, ...ap.devices);
 			// No Android SDK is fine when apksim is there: it needs neither adb nor an emulator.
-			if (r.missing && !ap.devices.length && !(await this.apksim.available())) missing.android = r.missing;
+			const apksimReady = ap.devices.length > 0 || (await this.apksim.available());
+			if (r.missing && !apksimReady) missing.android = r.missing;
+			// Only where apksim can run: elsewhere it is not offered, so nothing is missing either.
+			if (!apksimReady && apksimHostSupported()) missing.apksim = this.apksim.missing();
 			if (stale()) return { devices: out, missing: Object.keys(missing).length ? missing : undefined };
 			this.grid = ap.devices.filter((d) => d.state === "booted").map((d) => d.id);
 		}
@@ -696,8 +699,10 @@ class SimulatorRuntime {
 			// Merge refreshed platform without wiping the other platform's list.
 			this.devices = [...this.devices.filter((d) => d.platform !== platform), ...out];
 			const nextMissing = { ...(this.missing ?? {}) };
-			if (missing[platform]) nextMissing[platform] = missing[platform];
-			else delete nextMissing[platform];
+			for (const key of platform === "android" ? (["android", "apksim"] as const) : ([platform] as const)) {
+				if (missing[key]) nextMissing[key] = missing[key];
+				else delete nextMissing[key];
+			}
 			this.missing = Object.keys(nextMissing).length ? nextMissing : undefined;
 		}
 		if (this.active) {
@@ -1865,10 +1870,51 @@ if (isMain) {
 		{
 			name: "pine-simulator",
 			version: "1.0.0",
-			instructions: "Control local iOS Simulators (macOS + Xcode), Android Emulators or USB/Wi-Fi phones, and apksim instances (one Android app run natively, many at once). Call sim_boot first (or sim_devices to inspect available targets; sim_run_apk for an .apk in apksim), then sim_screenshot before sim_tap/sim_swipe.",
+			instructions: apksimHostSupported()
+				? "Control local iOS Simulators (macOS + Xcode), Android Emulators or USB/Wi-Fi phones, and apksim instances (one Android app run natively, many at once). Call sim_boot first (or sim_devices to inspect available targets; sim_run_apk for an .apk in apksim), then sim_screenshot before sim_tap/sim_swipe."
+				: "Control local iOS Simulators (macOS + Xcode), Android Emulators or USB/Wi-Fi phones. Call sim_boot first (or sim_devices to inspect available targets), then sim_screenshot before sim_tap/sim_swipe.",
 		},
-		inOrder(buildTools(runtime, opts.images !== false)),
+		inOrder(forHost(buildTools(runtime, opts.images !== false), apksimHostSupported())),
 	);
+}
+
+/** What the tools say where apksim cannot run: no word of it, as on a server without it. (A function
+ * declaration: the server starts before constants further down this file exist.) */
+function withoutApksim(): Record<string, string> {
+	return {
+	sim_shutdown: "Shut down a booted iOS Simulator or Android Emulator (never shuts down physical phones).",
+	sim_screenshot: "Capture the current simulator or phone screen. Use its pixel dimensions for sim_tap and sim_swipe coordinates.",
+	sim_tap: "Tap at pixel coordinates (x, y) from the last sim_screenshot. Use holdMs for a long press.",
+	sim_swipe: "Swipe or scroll from (x, y) to (to_x, to_y) in screenshot pixel coordinates.",
+	sim_button:
+		"Press a hardware or navigation button (home, back, recents, lock, volume_up, volume_down, rotate_left, rotate_right, shake), or a TV remote key (dpad_up, dpad_down, dpad_left, dpad_right, dpad_center for OK, menu, play_pause, rewind, fast_forward; Android only).",
+	};
+}
+
+/**
+ * apksim runs on macOS (Apple silicon) and Linux x86_64 only. Elsewhere it is not offered at all: its
+ * own tools are left out and the others lose what is for it (element, device "all", all: true), so a
+ * model never tries what cannot run. Decided once per server (the machine does not change).
+ */
+function forHost(tools: McpTool[], apksim: boolean): McpTool[] {
+	if (apksim) return tools;
+	// The tools that exist for apksim alone.
+	const own = new Set(["sim_run_apk", "sim_fork", "sim_views", "sim_resize"]);
+	const plain = withoutApksim();
+	return tools
+		.filter((t) => !own.has(t.name))
+		.map((t) => {
+			const schema = t.inputSchema as { properties?: Record<string, unknown>; required?: string[] };
+			const props = { ...(schema.properties ?? {}) };
+			delete props.element;
+			delete props.all;
+			if (props.device) props.device = { type: "string", description: "Device UDID, Android serial, AVD name, or simulator name (optional once booted)" };
+			return {
+				...t,
+				description: plain[t.name] ?? t.description,
+				inputSchema: { ...schema, properties: props, ...(t.name === "sim_tap" ? { required: ["x", "y"] } : {}) },
+			};
+		});
 }
 
 /**

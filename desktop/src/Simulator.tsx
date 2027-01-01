@@ -15,6 +15,7 @@ import {
 	RotateCwIcon,
 	SmartphoneIcon,
 	SquareIcon,
+	ExternalLinkIcon,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -57,6 +58,9 @@ function fitRect(availW: number, availH: number, aspect: number): { w: number; h
 	const w = Math.min(availW, availH * aspect);
 	return { w, h: w / aspect };
 }
+
+/** Where Google says how to install the Android CLI, which carries apksim (as in mcp/simulator-apksim.ts). */
+const ANDROID_CLI_URL = "https://developer.android.com/tools/agents/android-cli";
 
 /** Variations the "+" menu can add devices with: fixed overlay values (agents can ask for permutations). */
 const VARIATIONS = [
@@ -148,7 +152,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 		try {
 			await api.addMcp("simulator", {
 				pine: "simulator",
-				description: "Boot, view, and drive iOS simulators, Android emulators, USB/Wi-Fi devices, and Android apps in apksim.",
+				description: "Boot, view, and drive iOS simulators, Android emulators, USB/Wi-Fi devices, and Android apps in apksim (Apple silicon Macs and Linux x86_64).",
 			});
 			await refreshDevices();
 		} catch (e) {
@@ -732,7 +736,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 								{error
 									? error
 									: notConfigured
-										? "The bundled simulator MCP server isn't configured in pine.json yet. Enable it below to boot and drive iOS simulators, Android emulators, or Android apps in apksim."
+										? "The bundled simulator MCP server isn't configured in pine.json yet. Enable it below to boot and drive iOS simulators, Android emulators, or Android apps in apksim (Apple silicon Macs and Linux x86_64)."
 										: "Local simulators and emulators run outside the agent sandbox. Switch this conversation to auto or bypass mode to use them."}
 							</EmptyDescription>
 						</EmptyHeader>
@@ -963,6 +967,17 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 								<div className="flex max-w-sm flex-col gap-1.5 text-center text-xs text-muted-foreground">
 									{state?.missing?.ios ? <p>{state.missing.ios}</p> : null}
 									{state?.missing?.android ? <p>{state.missing.android}</p> : null}
+									{state?.missing?.apksim ? (
+										<>
+											<p>{state.missing.apksim.replace(/:?\s*https:\/\/\S+?(?=\.?(?:\s|$))/, "")}</p>
+											<div className="flex justify-center">
+												<Button variant="link" size="sm" onClick={() => store.openLink(agent, session, ANDROID_CLI_URL, "outside")}>
+													Install the Android CLI
+													<ExternalLinkIcon />
+												</Button>
+											</div>
+										</>
+									) : null}
 									<div className="flex justify-center pt-1">
 										<Button variant="outline" size="sm" disabled={acting} onClick={() => void refreshDevices()}>
 											<RefreshCwIcon />

@@ -87,7 +87,7 @@ export interface SimulatorState {
 	seq: number;
 	busy?: string;
 	error?: string;
-	missing?: { ios?: string; android?: string };
+	missing?: { ios?: string; android?: string; apksim?: string };
 	/** False when the agent has no enabled built-in simulator server configured. */
 	available?: boolean;
 	/** Running apksim instances (device ids) the Simulator tab previews side by side. */
@@ -203,7 +203,11 @@ function stateOf(raw: any): SimulatorState {
 	const error = line(raw.error, 400) || undefined;
 	const missingIos = line(raw.missing?.ios, 300) || undefined;
 	const missingAndroid = line(raw.missing?.android, 300) || undefined;
-	const missing = missingIos || missingAndroid ? { ...(missingIos ? { ios: missingIos } : {}), ...(missingAndroid ? { android: missingAndroid } : {}) } : undefined;
+	const missingApksim = line(raw.missing?.apksim, 300) || undefined;
+	const missing =
+		missingIos || missingAndroid || missingApksim
+			? { ...(missingIos ? { ios: missingIos } : {}), ...(missingAndroid ? { android: missingAndroid } : {}), ...(missingApksim ? { apksim: missingApksim } : {}) }
+			: undefined;
 	const chrome = chromeOf(raw.chrome);
 	const grid = Array.isArray(raw.grid)
 		? raw.grid.slice(0, 128).filter((g: unknown): g is string => typeof g === "string" && /^apksim:[A-Za-z0-9._-]{1,80}$/.test(g))

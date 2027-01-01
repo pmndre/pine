@@ -297,6 +297,9 @@ export function findAndroidCli(env: NodeJS.ProcessEnv = process.env): string | u
 }
 
 /** apksim ships for macOS arm64 and Linux x86_64 only. */
+/** Where Google says how to install the Android CLI, which carries apksim. */
+export const ANDROID_CLI_URL = "https://developer.android.com/tools/agents/android-cli";
+
 export const apksimHostSupported = (): boolean => (process.platform === "darwin" && process.arch === "arm64") || (process.platform === "linux" && process.arch === "x64");
 
 /** A unique instance name from a base, skipping names already running or reserved. */
@@ -638,8 +641,8 @@ export class ApksimController {
 	missing(): string {
 		if (this.rootBroken) return this.rootBroken;
 		if (!apksimHostSupported()) return "apksim runs on macOS (Apple silicon) and Linux x86_64 only.";
-		if (!this.androidCli()) return "The Android CLI (`android`) was not found. Install it to use apksim.";
-		return "`ANDROID_CLI_APKSIM=1 android apksim` is not available in this Android CLI. Update the Android CLI.";
+		if (!this.androidCli()) return `To run Android apps with apksim, install Google's Android CLI (the \`android\` command): ${ANDROID_CLI_URL}. Pine turns apksim on by itself.`;
+		return `This Android CLI has no apksim yet: run \`android update\`, or reinstall it from ${ANDROID_CLI_URL}.`;
 	}
 
 	private instance(name: string, dir?: string): Instance {
