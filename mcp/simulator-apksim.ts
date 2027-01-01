@@ -87,6 +87,28 @@ export interface StreamFrame {
  * a time. `next(after)` waits (up to 1.5 s, in the instance) for a frame newer than `after`.
  */
 /**
+ * The short folder the SDL stand-in binds frames.sock in when an instance folder's path is too long
+ * for a socket: /tmp/pine-frames-<uid>, made here (the engine's own uid is an Android app's) and used
+ * only as a real folder of this user's with no access for others; anything else, no frames socket.
+ */
+export function framesDir(): string | undefined {
+	const uid = process.getuid?.();
+	if (uid === undefined) return undefined;
+	const dir = path.join("/tmp", `pine-frames-${uid}`);
+	try {
+		fs.mkdirSync(dir, { mode: 0o700 });
+	} catch {
+		// there already
+	}
+	try {
+		const st = fs.lstatSync(dir);
+		return st.isDirectory() && st.uid === uid && (st.mode & 0o077) === 0 ? dir : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
  * The path to connect to for a socket in an instance folder. A socket path holds 104 bytes on macOS
  * (108 on Linux) and pine keeps devices deep in a conversation's folder, so apksim (control.sock) and our
  * shim (frames.sock) bind in /tmp and leave a link here; connect to where the link points.
@@ -560,6 +582,20 @@ export class ApksimController {
 		this.root = path.resolve(root);
 	}
 
+	/**
+	 * Marks the devices folder as in use now: pine's tidy pass leaves a folder alone while any of it is
+	 * recent, and a server that copies or starts devices need not be one the daemon knows (a sub-agent's).
+	 */
+	private inUse(): void {
+		try {
+			fs.mkdirSync(this.root, { recursive: true });
+			const now = new Date();
+			fs.utimesSync(this.root, now, now);
+		} catch {
+			// gone: nothing to keep
+		}
+	}
+
 	private env(): NodeJS.ProcessEnv {
 		return apksimEnv(this.root);
 	}
@@ -691,6 +727,7 @@ export class ApksimController {
 		addOnly?: boolean;
 		group?: { name?: string; overlay?: Record<string, unknown> };
 	}): Promise<{ started: SimulatorDevice[]; failed: string[]; upgraded: boolean }> {
+		this.inUse();
 		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
 		const apk = path.resolve(o.apk);
 		if (!fs.existsSync(apk)) throw new Error(`APK not found: ${apk}`);
@@ -840,6 +877,7 @@ export class ApksimController {
 
 	/** Clones a follower again from its primary (the primary stops for the copy), same device and label. */
 	async refresh(id: string): Promise<SimulatorDevice> {
+		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.slice(0, name.indexOf(FOLLOWER_SEP));
 		const set = this.isFollower(id) ? readSet(this.root, app) : undefined;
@@ -863,6 +901,7 @@ export class ApksimController {
 	 * swap and start again; other followers are now behind (Refresh).
 	 */
 	async makePrimary(id: string): Promise<SimulatorDevice> {
+		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.slice(0, name.indexOf(FOLLOWER_SEP));
 		const set = this.isFollower(id) ? readSet(this.root, app) : undefined;
@@ -896,6 +935,7 @@ export class ApksimController {
 
 	/** A throwaway copy of a device (the primary or a follower) as another follower, optionally as another device. */
 	async fork(id: string, device?: DeviceSpec): Promise<SimulatorDevice> {
+		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.includes(FOLLOWER_SEP) ? name.slice(0, name.indexOf(FOLLOWER_SEP)) : name;
 		const set = readSet(this.root, app);
@@ -968,6 +1008,7 @@ export class ApksimController {
 
 	/** Start an APK or installed package in a (new) headless instance; resolves once its first activity is idle. */
 	async start(o: ApksimStart): Promise<SimulatorDevice> {
+		this.inUse();
 		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
 		if (!o.apk && !o.pkg) throw new Error("Give an .apk path (or the package of an installed app) to start in apksim.");
 		if (o.profile && !(APKSIM_PROFILES as readonly string[]).includes(o.profile) && !/\.json$/i.test(o.profile)) {
@@ -1022,7 +1063,11 @@ export class ApksimController {
 		inst.size = undefined;
 		this.starting.add(name);
 		fs.mkdirSync(this.root, { recursive: true });
-		const proc = spawn(cli, args, { env: sdl ? { ...this.env(), DROIDSIM_SDL2_LIB: sdl } : this.env(), stdio: ["ignore", "pipe", "pipe"] });
+		const frames = sdl ? framesDir() : undefined;
+		const proc = spawn(cli, args, {
+			env: sdl ? { ...this.env(), DROIDSIM_SDL2_LIB: sdl, ...(frames ? { PINE_FRAMES_DIR: frames } : {}) } : this.env(),
+			stdio: ["ignore", "pipe", "pipe"],
+		});
 		inst.proc = proc;
 
 		let ready: (() => void) | undefined;

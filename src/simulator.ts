@@ -141,6 +141,10 @@ export async function staleDevices(dir: string, days: number): Promise<string[]>
 		newest = Math.max(newest, used);
 		if (!live && name.includes("--") && /^[A-Za-z0-9._-]{1,80}$/.test(name) && Date.now() - used > DEVICE_SETTLE_MS) out.push(inst);
 	}
+	// The folder itself is touched by the simulator server whenever it copies or starts devices.
+	const touched = mtime(dir);
+	newest = Math.max(newest, touched);
+	if (Date.now() - touched < DEVICE_SETTLE_MS) return [];
 	if (days > 0 && !alive && newest && Date.now() - newest > days * 86_400_000) return [dir];
 	return out;
 }

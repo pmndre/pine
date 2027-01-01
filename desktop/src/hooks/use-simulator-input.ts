@@ -126,6 +126,8 @@ export function useSimulatorInput(opts: SimulatorInputOptions) {
 
 	const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
 		if (e.button !== 0 || !o.current.enabled) return;
+		// What was typed goes to the field it was typed in, before the press moves focus elsewhere.
+		flushTyped();
 		e.currentTarget.focus();
 		e.currentTarget.setPointerCapture(e.pointerId);
 		dragging.current = true;

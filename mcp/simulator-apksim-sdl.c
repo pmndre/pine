@@ -311,12 +311,14 @@ static void start_server(void) {
 	if (strlen(path) < sizeof addr.sun_path) {
 		snprintf(bound, sizeof bound, "%s", path);
 	} else {
-		char tmpdir[64];
-		snprintf(tmpdir, sizeof tmpdir, "/tmp/pine-frames-%d", (int)getuid());
-		mkdir(tmpdir, 0700);
-		// Anyone can make a name in /tmp first: use the folder only if it is ours, a real folder, private.
-		struct stat st;
-		if (lstat(tmpdir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077) != 0) return;
+		// Pine makes that folder (PINE_FRAMES_DIR) and checks it: the engine's getuid() is an Android app's
+		// uid, not the owner's. Used only as a real, private folder of the instance folder's owner (whom
+		// the kernel names), since anyone can make a name in /tmp first.
+		const char *tmpdir = getenv("PINE_FRAMES_DIR");
+		if (!tmpdir || strlen(tmpdir) > 48) return;
+		struct stat own, st;
+		if (stat(dir, &own) != 0) return;
+		if (lstat(tmpdir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != own.st_uid || (st.st_mode & 077) != 0) return;
 		uint64_t h = 1469598103934665603ULL; // FNV-1a of the instance folder: one socket per instance
 		for (const char *c = path; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ULL;
 		snprintf(bound, sizeof bound, "%s/%016llx.sock", tmpdir, (unsigned long long)h);
