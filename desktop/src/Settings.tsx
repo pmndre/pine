@@ -3196,6 +3196,10 @@ function Models() {
 	}, [s.settingsFind?.filter]);
 	const connecting = useRef<DialogRootActions>(null);
 	const [adding, setAdding] = useState<Decisions>();
+	// The search of Settings leads to what is on the tabs, so the page that adds a decision model gives way to them.
+	useEffect(() => {
+		if (s.settingsFind) setAdding(undefined);
+	}, [s.settingsFind]);
 	const fallback = useLoad(() => api.settings().then((all) => all.find((x) => x.key === "defaults.model")?.now), [LISTS.v]);
 	// Only the first load shows a skeleton: a reload with no default set keeps what is there.
 	const [fallbackSeen, setFallbackSeen] = useState(false);
@@ -3834,7 +3838,7 @@ function NewDecision({ servers, decisions, close }: { servers: string[]; decisio
 				<Field>
 					<FieldLabel htmlFor={`${field}-where`}>Where it runs</FieldLabel>
 					<Choose id={`${field}-where`} items={whereItems} value={f.where} onChange={(where) => setF({ ...f, where })} />
-					<FieldDescription>{typesafe ? (signedIn ? "Uses TypeSafe's Jev model with your saved TypeSafe key." : "Sign in to TypeSafe below the list first.") : workersAi ? (decisions.workersAi?.signedIn ? "Uses Cloudflare's Clef 2 (@cf/cloudflare/clef-2) with your Cloudflare sign-in. Cloudflare bills your account." : "Sign in to Cloudflare Workers AI below the list first.") : f.where === "url" ? "Any server that supports the TypeSafe decision API (POST /v1/systemone)." : "Uses a local model server you already connected, with its saved address and key."}</FieldDescription>
+					<FieldDescription>{typesafe ? (signedIn ? "Uses TypeSafe's Jev model with your saved TypeSafe key." : "Go back and sign in to TypeSafe below the list first.") : workersAi ? (decisions.workersAi?.signedIn ? "Uses Cloudflare's Clef 2 (@cf/cloudflare/clef-2) with your Cloudflare sign-in. Cloudflare bills your account." : "Go back and sign in to Cloudflare Workers AI below the list first.") : f.where === "url" ? "Any server that supports the TypeSafe decision API (POST /v1/systemone)." : "Uses a local model server you already connected, with its saved address and key."}</FieldDescription>
 				</Field>
 				{f.where === "url" ? (
 					<>
