@@ -510,6 +510,48 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			}
 			return;
 		}
+		const mcpArg = /^\/mcp\s+(.*)$/i.exec(before);
+		if (mcpArg) {
+			const tail = mcpArg[1];
+			const loginMatch = /^login\s+([^\s@]*)$/i.exec(tail);
+			if (loginMatch) {
+				const q = loginMatch[1].toLowerCase();
+				const id = findId.current;
+				findTimer.current = setTimeout(async () => {
+					const servers = await api.mcp().catch(() => []);
+					if (!wanted(id)) return;
+					const remote = servers.filter((sv) => sv.remote && sv.enabled !== false && sv.auth?.mode !== "bearer");
+					// Current agent's own servers first, then global, then others.
+					remote.sort((a, b) => {
+						const rank = (s: typeof a) => (s.scope === tab.agent ? 0 : s.scope === "global" ? 1 : 2);
+						return rank(a) - rank(b) || a.name.localeCompare(b.name);
+					});
+					const seen = new Set<string>();
+					const out: Suggestion[] = [];
+					for (const sv of remote) {
+						if (seen.has(sv.name)) continue;
+						if (q && !sv.name.toLowerCase().includes(q) && !sv.target.toLowerCase().includes(q)) continue;
+						seen.add(sv.name);
+						out.push({
+							value: `mcp login ${sv.name}`,
+							label: sv.name,
+							about: `${sv.target}${sv.scope !== "global" ? ` · ${sv.scope}` : ""}`,
+						});
+					}
+					setKind("slash");
+					setItems(out.slice(0, 12));
+				}, 60);
+				return;
+			}
+			const sub = tail.trim().toLowerCase();
+			if (!tail.includes(" ") && "login".startsWith(sub)) {
+				setKind("slash");
+				setItems([{ value: "mcp login", label: "login", about: "Sign in to a remote MCP server in your browser" }]);
+				return;
+			}
+			close();
+			return;
+		}
 		const designArg = /^\/design\s+([^\s@]*)$/i.exec(before);
 		if (designArg) {
 			const q = designArg[1].toLowerCase();
@@ -812,8 +854,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			void suggest(whole, inserted.length);
 			return;
 		}
-		if (activeKind === "slash" && s.value === "design") {
-			const whole = "/design ";
+		if (activeKind === "slash" && (s.value === "design" || s.value === "mcp login")) {
+			const whole = `/${s.value} `;
 			set(whole);
 			highlighted.current = undefined;
 			setActiveItem(undefined);

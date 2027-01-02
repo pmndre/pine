@@ -7,6 +7,17 @@ import { loadPermissions, type PermissionRule } from "./permissions.ts";
 import type { ReplyTarget } from "./types.ts";
 import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, safeName, validateWhen, type LogLevel } from "./util.ts";
 
+/** Pre-registered OAuth client settings for a remote MCP server that does not allow dynamic registration. */
+export interface McpOAuthConfig {
+	clientId?: string;
+	clientSecret?: string;
+	callbackPort?: number;
+	callbackUrl?: string;
+	scope?: string;
+	clientName?: string;
+	clientRegistration?: "auto" | "dcr" | "cimd";
+}
+
 /** One MCP server, in the shape of an `mcpServers` entry of pi's mcp.json, plus `agents` for global servers. */
 export interface McpServerConfig {
 	command?: string;
@@ -15,6 +26,7 @@ export interface McpServerConfig {
 	cwd?: string;
 	url?: string;
 	headers?: Record<string, string>;
+	oauth?: McpOAuthConfig;
 	exposure?: "direct" | "codemode" | "deferred" | "hidden";
 	toolExposure?: Record<string, string>;
 	description?: string;

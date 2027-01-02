@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, type McpServerConfig, mcpTaints, PINE_ROOT, type PineConfig, toPiMcp } from "./config.ts";
-import { secretName, unsetEnv } from "./env-file.ts";
+import { loadConfig, type McpOAuthConfig, type McpServerConfig, mcpTaints, PINE_ROOT, type PineConfig, toPiMcp } from "./config.ts";
+import { secretName, setEnv, unsetEnv } from "./env-file.ts";
 import type { Kv } from "./store.ts";
 
 /** Change a JSON configuration file in place, keeping what is not touched (including ${NAME} placeholders). */
@@ -18,6 +18,62 @@ export function editJson(file: string, change: (json: any) => void): void {
 }
 
 const fileFor = (cfg: PineConfig, agentId?: string) => (agentId ? path.join(cfg.agents[agentId].dir, "agent.json") : path.join(cfg.home, "pine.json"));
+
+const REGISTRATION_MODES = new Set(["auto", "dcr", "cimd"]);
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+export interface McpAuthInput {
+	/** "auto" clears pre-registered oauth & bearer header; "oauth" sets oauth client fields; "bearer" sets Authorization: Bearer token. */
+	mode: "auto" | "oauth" | "bearer";
+	clientId?: string;
+	/** Plaintext secret to store in .env (undefined/empty keeps existing; null clears it). */
+	clientSecret?: string | null;
+	callbackPort?: number | null;
+	callbackUrl?: string | null;
+	scope?: string | null;
+	/** Plaintext bearer token to store in .env (undefined/empty keeps existing). */
+	bearerToken?: string;
+}
+
+export interface McpAuthSummary {
+	mode: "auto" | "oauth" | "bearer";
+	clientId?: string;
+	hasClientSecret?: boolean;
+	callbackPort?: number;
+	callbackUrl?: string;
+	scope?: string;
+	hasBearerToken?: boolean;
+}
+
+function validateOAuth(oauth: McpOAuthConfig | undefined): void {
+	if (oauth === undefined) return;
+	if (!oauth || typeof oauth !== "object" || Array.isArray(oauth)) throw new Error("oauth must be an object");
+	if (oauth.clientId !== undefined && (typeof oauth.clientId !== "string" || !oauth.clientId.trim() || /\s/.test(oauth.clientId))) {
+		throw new Error("oauth.clientId must be a non-empty string without spaces");
+	}
+	if (oauth.clientSecret !== undefined && typeof oauth.clientSecret !== "string") throw new Error("oauth.clientSecret must be a string");
+	if (oauth.callbackPort !== undefined) {
+		if (!Number.isInteger(oauth.callbackPort) || oauth.callbackPort < 1 || oauth.callbackPort > 65535) {
+			throw new Error("oauth.callbackPort must be an integer between 1 and 65535");
+		}
+	}
+	if (oauth.callbackUrl !== undefined) {
+		let parsed: URL;
+		try {
+			parsed = new URL(oauth.callbackUrl);
+		} catch {
+			throw new Error(`oauth.callbackUrl "${oauth.callbackUrl}" is not a valid URL`);
+		}
+		if (parsed.protocol !== "http:" || !LOOPBACK_HOSTS.has(parsed.hostname)) {
+			throw new Error("oauth.callbackUrl must be an http loopback URL (http://127.0.0.1:... or http://localhost:...)");
+		}
+	}
+	if (oauth.scope !== undefined && typeof oauth.scope !== "string") throw new Error("oauth.scope must be a string");
+	if (oauth.clientName !== undefined && typeof oauth.clientName !== "string") throw new Error("oauth.clientName must be a string");
+	if (oauth.clientRegistration !== undefined && !REGISTRATION_MODES.has(oauth.clientRegistration)) {
+		throw new Error('oauth.clientRegistration must be "auto", "dcr" or "cimd"');
+	}
+}
 
 export function validateServer(cfg: PineConfig, name: string, server: McpServerConfig, agentId?: string): void {
 	if (agentId && !Object.hasOwn(cfg.agents, agentId)) throw new Error(`unknown agent "${agentId}"`);
@@ -36,8 +92,9 @@ export function validateServer(cfg: PineConfig, name: string, server: McpServerC
 		} catch {
 			throw new Error(`"${server.url}" is not a valid URL`);
 		}
-		if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) throw new Error("a remote MCP server must use https");
+		if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))) throw new Error("a remote MCP server must use https");
 	}
+	validateOAuth(server.oauth);
 }
 
 /**
@@ -70,12 +127,128 @@ export function splitCommand(line: string): string[] {
 
 /** Only keys pine put in .env for this server, not ones the owner named. */
 function serverKeys(server?: McpServerConfig): string[] {
-	const keys: string[] = [];
-	for (const value of Object.values(server?.env ?? {})) {
-		const m = typeof value === "string" ? /^\$\{(PINE_MCP_[A-Z0-9_]+)\}$/.exec(value) : null;
-		if (m) keys.push(m[1]);
+	const keys = new Set<string>();
+	const scan = (value: unknown) => {
+		if (typeof value !== "string") return;
+		for (const m of value.matchAll(/\$\{(PINE_MCP_[A-Z0-9_]+)\}/g)) keys.add(m[1]);
+	};
+	for (const value of Object.values(server?.env ?? {})) scan(value);
+	for (const value of Object.values(server?.headers ?? {})) scan(value);
+	scan(server?.oauth?.clientSecret);
+	return [...keys];
+}
+
+/**
+ * Configure authentication (automatic OAuth, pre-registered OAuth app, or static Bearer token)
+ * on an existing remote MCP server. Any client secret or bearer token is stored in `.env` under
+ * a managed `PINE_MCP_*` key, referenced by placeholder in JSON, and applied in memory at once.
+ */
+export function setServerAuth(cfg: PineConfig, name: string, auth: McpAuthInput, agentId?: string): boolean {
+	if (!auth || (auth.mode !== "auto" && auth.mode !== "oauth" && auth.mode !== "bearer")) {
+		throw new Error('auth.mode must be "auto", "oauth" or "bearer"');
 	}
-	return keys;
+	const target = agentId ? cfg.agents[agentId]?.mcp : cfg.mcp;
+	if (!target || !Object.hasOwn(target, name)) return false;
+	const live = target[name];
+	if (!live.url) throw new Error(`"${name}" is a local server; only remote servers take OAuth or Bearer auth`);
+
+	const clientId = typeof auth.clientId === "string" ? auth.clientId.trim() : undefined;
+	const callbackUrl = typeof auth.callbackUrl === "string" ? auth.callbackUrl.trim() : undefined;
+	const scope = typeof auth.scope === "string" ? auth.scope.trim() : undefined;
+	const callbackPort = auth.callbackPort === null || auth.callbackPort === undefined ? undefined : Number(auth.callbackPort);
+	const rawSecret = typeof auth.clientSecret === "string" ? auth.clientSecret.trim() : undefined;
+	const rawBearer = typeof auth.bearerToken === "string" ? auth.bearerToken.trim().replace(/^Bearer\s+/i, "") : undefined;
+
+	const envUpdates: Record<string, string> = {};
+	const drop = new Set<string>();
+	let nextOAuthJson: McpOAuthConfig | undefined;
+	let nextOAuthLive: McpOAuthConfig | undefined;
+	let nextAuthHeaderJson: string | undefined;
+	let nextAuthHeaderLive: string | undefined;
+
+	if (auth.mode === "oauth") {
+		const effectiveClientId = clientId ?? live.oauth?.clientId;
+		if (!effectiveClientId) throw new Error("OAuth app auth requires clientId");
+		const candidate: McpOAuthConfig = {
+			clientId: effectiveClientId,
+			...(callbackPort !== undefined ? { callbackPort } : auth.callbackPort === null ? {} : live.oauth?.callbackPort !== undefined ? { callbackPort: live.oauth.callbackPort } : {}),
+			...(callbackUrl ? { callbackUrl } : auth.callbackUrl === null ? {} : live.oauth?.callbackUrl ? { callbackUrl: live.oauth.callbackUrl } : {}),
+			...(scope ? { scope } : auth.scope === null ? {} : live.oauth?.scope ? { scope: live.oauth.scope } : {}),
+		};
+		validateOAuth(candidate);
+		nextOAuthJson = { ...candidate };
+		nextOAuthLive = { ...candidate };
+		if (rawSecret) {
+			const envKey = mcpEnvName(name, agentId, "OAUTH_CLIENT_SECRET");
+			envUpdates[envKey] = rawSecret;
+			nextOAuthJson.clientSecret = `\${${envKey}}`;
+			nextOAuthLive.clientSecret = rawSecret;
+		} else if (auth.clientSecret !== null && live.oauth?.clientSecret) {
+			// Keep existing secret placeholder on disk and resolved value in memory.
+			nextOAuthLive.clientSecret = live.oauth.clientSecret;
+		}
+	} else if (auth.mode === "bearer") {
+		if (rawBearer) {
+			const envKey = mcpEnvName(name, agentId, "BEARER_TOKEN");
+			envUpdates[envKey] = rawBearer;
+			nextAuthHeaderJson = `Bearer \${${envKey}}`;
+			nextAuthHeaderLive = `Bearer ${rawBearer}`;
+		} else if (live.headers?.Authorization) {
+			nextAuthHeaderLive = live.headers.Authorization;
+		} else {
+			throw new Error("Bearer auth requires bearerToken");
+		}
+	}
+
+	if (Object.keys(envUpdates).length) setEnv(cfg.home, envUpdates);
+	editJson(fileFor(cfg, agentId), (json) => {
+		const entry: McpServerConfig | undefined = json.mcp && Object.hasOwn(json.mcp, name) ? json.mcp[name] : undefined;
+		if (!entry || typeof entry !== "object") return;
+		const beforeKeys = new Set(serverKeys(entry));
+		const prevSecretPlaceholder = entry.oauth?.clientSecret;
+		const prevAuthHeader = entry.headers?.Authorization;
+		if (auth.mode === "auto") {
+			delete entry.oauth;
+			if (entry.headers) {
+				delete entry.headers.Authorization;
+				if (!Object.keys(entry.headers).length) delete entry.headers;
+			}
+		} else if (auth.mode === "oauth") {
+			if (nextOAuthJson) {
+				if (!rawSecret && auth.clientSecret !== null && prevSecretPlaceholder) nextOAuthJson.clientSecret = prevSecretPlaceholder;
+				entry.oauth = nextOAuthJson;
+			}
+			if (entry.headers) {
+				delete entry.headers.Authorization;
+				if (!Object.keys(entry.headers).length) delete entry.headers;
+			}
+		} else if (auth.mode === "bearer") {
+			delete entry.oauth;
+			const headerVal = nextAuthHeaderJson ?? prevAuthHeader;
+			if (headerVal) entry.headers = { ...(entry.headers ?? {}), Authorization: headerVal };
+		}
+		const afterKeys = new Set(serverKeys(entry));
+		for (const k of beforeKeys) if (!afterKeys.has(k)) drop.add(k);
+	});
+	if (drop.size) unsetEnv(cfg.home, [...drop]);
+
+	if (auth.mode === "auto") {
+		delete live.oauth;
+		if (live.headers) {
+			delete live.headers.Authorization;
+			if (!Object.keys(live.headers).length) delete live.headers;
+		}
+	} else if (auth.mode === "oauth") {
+		live.oauth = nextOAuthLive;
+		if (live.headers) {
+			delete live.headers.Authorization;
+			if (!Object.keys(live.headers).length) delete live.headers;
+		}
+	} else if (auth.mode === "bearer") {
+		delete live.oauth;
+		if (nextAuthHeaderLive) live.headers = { ...(live.headers ?? {}), Authorization: nextAuthHeaderLive };
+	}
+	return true;
 }
 
 /**
@@ -212,6 +385,26 @@ export interface ServerInfo {
 	approve: string;
 	allowTools?: string[];
 	enabled: boolean;
+	/** Non-secret auth summary for remote servers (never exposes tokens or client secrets). */
+	auth?: McpAuthSummary;
+}
+
+function summarizeAuth(s: McpServerConfig): McpAuthSummary | undefined {
+	if (!s.url) return undefined;
+	if (s.headers && Object.keys(s.headers).some((k) => k.toLowerCase() === "authorization" && s.headers![k])) {
+		return { mode: "bearer", hasBearerToken: true };
+	}
+	if (s.oauth && (s.oauth.clientId || s.oauth.clientSecret || s.oauth.callbackPort !== undefined || s.oauth.callbackUrl || s.oauth.scope)) {
+		return {
+			mode: "oauth",
+			...(s.oauth.clientId ? { clientId: s.oauth.clientId } : {}),
+			...(s.oauth.clientSecret ? { hasClientSecret: true } : {}),
+			...(s.oauth.callbackPort !== undefined ? { callbackPort: s.oauth.callbackPort } : {}),
+			...(s.oauth.callbackUrl ? { callbackUrl: s.oauth.callbackUrl } : {}),
+			...(s.oauth.scope ? { scope: s.oauth.scope } : {}),
+		};
+	}
+	return { mode: "auto" };
 }
 
 export function listServers(cfg: PineConfig): ServerInfo[] {
@@ -223,9 +416,13 @@ export function listServers(cfg: PineConfig): ServerInfo[] {
 			const scope = s.agents ?? ["*"];
 			return a.globalMcp === true ? scope.includes("*") || scope.includes(a.id) : Array.isArray(a.globalMcp) && a.globalMcp.includes(name);
 		});
-		out.push({ name, scope: "global", agents: agents.map((a) => a.id), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
+		const auth = summarizeAuth(s);
+		out.push({ name, scope: "global", agents: agents.map((a) => a.id), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false, ...(auth ? { auth } : {}) });
 	}
-	for (const a of Object.values(cfg.agents)) for (const [name, s] of Object.entries(a.mcp)) out.push({ name, scope: a.id, ...(s.session ? { session: s.session } : {}), agents: [a.id], target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
+	for (const a of Object.values(cfg.agents)) for (const [name, s] of Object.entries(a.mcp)) {
+		const auth = summarizeAuth(s);
+		out.push({ name, scope: a.id, ...(s.session ? { session: s.session } : {}), agents: [a.id], target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false, ...(auth ? { auth } : {}) });
+	}
 	return out;
 }
 

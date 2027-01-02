@@ -244,7 +244,7 @@ test("the main agent signs pine in to a model provider and out again: the owner 
 	assert.equal(asked.length, 0);
 	// The owner says no: nothing is stored, and the agent is told where the owner can do it.
 	await h.pine.agents.run({ agent: "main", prompt: call("sign_in", { provider: "opencode", way: "key" }), ...owner });
-	assert.ok(h.toolResults().at(-1)!.includes("test") && h.toolResults().at(-1)!.includes("pine login opencode"));
+	assert.ok(h.toolResults().at(-1)!.includes("test") && h.toolResults().at(-1)!.includes("Settings > Models"));
 	assert.equal(asked.length, 1);
 	assert.ok(asked[0].summary.includes("opencode"));
 	assert.equal(auth().opencode, undefined);
@@ -285,7 +285,7 @@ test("the main agent adds a model server by tool call: safe mode confirms the ad
 
 	// Refused in safe mode: the server is not even asked, and nothing is written.
 	await h.pine.agents.run({ agent: "main", prompt: add, ...owner });
-	assert.ok(h.toolResults().at(-1)!.includes("test") && h.toolResults().at(-1)!.includes(`pine model add studio ${box.url}/v1`));
+	assert.ok(h.toolResults().at(-1)!.includes("test") && h.toolResults().at(-1)!.includes("Settings > Models"));
 	assert.equal(asked.length, 1, "asked in safe mode");
 	assert.ok(asked[0].summary.includes("studio") && asked[0].summary.includes(`${box.url}/v1`));
 	assert.equal(box.seen.length, 0, "no request leaves pine before the owner has said yes");

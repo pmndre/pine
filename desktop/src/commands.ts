@@ -4,6 +4,7 @@ import { api } from "./api.ts";
 import { isPick, store, type Tab } from "./model.ts";
 import { canShareText, shareConversation } from "./share.ts";
 import { ago, errText, MODES, oneLine, plural, REASONING, short } from "./text.ts";
+import { goTo } from "./things.ts";
 
 export interface Command {
 	name: string;
@@ -21,6 +22,25 @@ export interface Command {
 
 const chat = (tab: Tab | undefined): Tab | undefined => (tab?.kind === "chat" ? tab : (store.flash("Switch to a conversation first."), undefined));
 const menu = (name: string) => () => store.command(name);
+
+async function runMcpSignIn(name: string, agent: string | undefined, tab: Tab | undefined): Promise<void> {
+	store.flash(`Opening sign-in for ${name} in your browser…`);
+	const r = await store.attempt(() => api.mcpLogin(name, agent));
+	if (!r) return;
+	if (r.code === 0) {
+		store.flash(`Signed in to ${name}.`, "good");
+		if (tab?.kind === "chat") (tab.note(`Signed in to MCP server "${name}".`), tab.touch());
+		return;
+	}
+	const out = r.out.trim();
+	const dcr = /invalid_client_metadata|dynamic.*registration/i.test(out);
+	if (dcr) {
+		store.flash(`${name} blocks automatic OAuth registration — configure an OAuth Client ID or Bearer token in Settings.`, "bad", 7000);
+		goTo(agent ? { section: "agents", agent, tab: "capabilities", find: `[data-find="mcp:${agent}:${name}"]` } : { section: "mcp", find: `[data-find="mcp:global:${name}"]` });
+		return;
+	}
+	store.flash(out || `Sign-in to ${name} failed (exit ${r.code}).`, "bad", 7000);
+}
 
 export const COMMANDS: Command[] = [
 	{
@@ -295,7 +315,47 @@ export const COMMANDS: Command[] = [
 			t.touch();
 		},
 	},
-	{ name: "mcp", title: "MCP servers", about: "List them, add one, or sign in to one", run: menu("settings:mcp") },
+	{
+		name: "mcp", title: "MCP servers", about: "List them, add one, or sign in to one", hint: "[login [name]]",
+		run: async (args, tab) => {
+			const words = args.trim().split(/\s+/).filter(Boolean);
+			if (!words.length) return store.command("settings:mcp");
+			if (words[0].toLowerCase() !== "login") return store.flash("Usage: /mcp, or /mcp login [name]");
+			const list = await store.attempt(() => api.mcp());
+			if (!list) return;
+			const agentId = tab?.kind === "chat" ? tab.agent : undefined;
+			const remote = list.filter((x) => x.remote && x.enabled !== false && x.auth?.mode !== "bearer");
+			if (!remote.length) return store.flash("No remote OAuth MCP servers are configured.");
+			let targetName = words[1];
+			if (!targetName) {
+				if (remote.length === 1) targetName = remote[0].name;
+				else {
+					const picked = await store.pick({
+						title: "Sign in to which MCP server?",
+						items: remote.map((x) => ({
+							value: `${x.scope}:${x.name}`,
+							label: x.name,
+							about: `${x.target}${x.scope !== "global" ? ` · ${x.scope}` : ""}`,
+						})),
+						placeholder: "Search MCP servers",
+					});
+					if (!picked) return;
+					const sep = picked.indexOf(":");
+					const scope = picked.slice(0, sep);
+					const name = picked.slice(sep + 1);
+					const chosen = remote.find((x) => x.scope === scope && x.name === name);
+					if (!chosen) return;
+					return await runMcpSignIn(chosen.name, chosen.scope === "global" ? undefined : chosen.scope, tab);
+				}
+			}
+			const chosen =
+				(agentId ? remote.find((x) => x.scope === agentId && x.name === targetName) : undefined) ??
+				remote.find((x) => x.scope === "global" && x.name === targetName) ??
+				remote.find((x) => x.name === targetName);
+			if (!chosen) return store.flash(`No remote OAuth MCP server named "${targetName}".`, "bad");
+			await runMcpSignIn(chosen.name, chosen.scope === "global" ? undefined : chosen.scope, tab);
+		},
+	},
 	{ name: "attention", title: "Attention", about: "Handle waiting permissions, tokens, and questionnaires", keys: "⇧⌘N", run: menu("attention") },
 	{ name: "events", title: "Event log", about: "Watch everything that happens, live", keys: "⇧⌘L", run: menu("events") },
 	{ name: "files", title: "Files", about: "Look through the files in pine's home", run: menu("files") },

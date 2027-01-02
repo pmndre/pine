@@ -26,7 +26,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type BundleProvenance, type CatalogSyncStatus, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAvailable, type AcpProgram, type AgentDetail, type AgentExportInventory, type AgentExportOptions, api, type BundleProvenance, type CatalogSyncStatus, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type McpAuthPatch, type McpServer, type ModelServer, type P2PCatalogEntry, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
@@ -3840,18 +3840,146 @@ function words(line: string): string[] {
 	return out;
 }
 
+/** Remote MCP authentication form fields, shared by NewMcpServer and inline row editing in McpList. */
+interface McpAuthDraft {
+	mode: "auto" | "oauth" | "bearer";
+	clientId: string;
+	clientSecret: string;
+	callbackPort: string;
+	callbackUrl: string;
+	scope: string;
+	bearerToken: string;
+}
+
+const emptyMcpAuth = (cur?: McpServer["auth"]): McpAuthDraft => ({
+	mode: cur?.mode ?? "auto",
+	clientId: cur?.clientId ?? "",
+	clientSecret: "",
+	callbackPort: cur?.callbackPort !== undefined ? String(cur.callbackPort) : "",
+	callbackUrl: cur?.callbackUrl ?? "",
+	scope: cur?.scope ?? "",
+	bearerToken: "",
+});
+
+function buildMcpAuthPatch(draft: McpAuthDraft, cur?: McpServer["auth"]): McpAuthPatch {
+	if (draft.mode === "auto") return { mode: "auto" };
+	if (draft.mode === "bearer") {
+		return {
+			mode: "bearer",
+			...(draft.bearerToken.trim() ? { bearerToken: draft.bearerToken.trim() } : {}),
+		};
+	}
+	const port = draft.callbackPort.trim();
+	return {
+		mode: "oauth",
+		clientId: draft.clientId.trim(),
+		...(draft.clientSecret.trim() ? { clientSecret: draft.clientSecret.trim() } : {}),
+		callbackPort: port ? Number(port) : null,
+		callbackUrl: draft.callbackUrl.trim() || null,
+		scope: draft.scope.trim() || null,
+	};
+}
+
+function mcpAuthReady(draft: McpAuthDraft, cur?: McpServer["auth"]): boolean {
+	if (draft.mode === "auto") return true;
+	if (draft.mode === "bearer") return Boolean(draft.bearerToken.trim() || cur?.hasBearerToken);
+	if (!draft.clientId.trim()) return false;
+	const port = draft.callbackPort.trim();
+	if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) return false;
+	return true;
+}
+
+function McpAuthFields({
+	id,
+	value,
+	onChange,
+	existing,
+}: {
+	id: string;
+	value: McpAuthDraft;
+	onChange: (next: McpAuthDraft) => void;
+	existing?: McpServer["auth"];
+}) {
+	return (
+		<>
+			<Field>
+				<FieldLabel htmlFor={`${id}-auth-mode`}>Authentication</FieldLabel>
+				<Choose
+					id={`${id}-auth-mode`}
+					items={[
+						{ value: "auto" as const, label: "Automatic OAuth (default)" },
+						{ value: "oauth" as const, label: "OAuth app (client ID)" },
+						{ value: "bearer" as const, label: "Bearer token" },
+					]}
+					value={value.mode}
+					onChange={(mode) => onChange({ ...value, mode })}
+				/>
+				<FieldDescription>
+					{value.mode === "auto"
+						? "Works automatically for servers that allow dynamic OAuth registration."
+						: value.mode === "oauth"
+							? "For servers like Meta Ads that require your own registered OAuth app instead of dynamic registration."
+							: "Sends a static Authorization: Bearer token saved in Pine's .env file (no browser sign-in needed)."}
+				</FieldDescription>
+			</Field>
+			{value.mode === "oauth" ? (
+				<>
+					<FieldGroup className={FORM_GRID}>
+						<Field>
+							<FieldLabel htmlFor={`${id}-client-id`}>Client ID</FieldLabel>
+							<Input id={`${id}-client-id`} className="font-mono" placeholder="123456789012345" value={value.clientId} onChange={(e) => onChange({ ...value, clientId: e.target.value })} />
+							<FieldDescription>App or client ID from the provider's developer portal.</FieldDescription>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor={`${id}-client-secret`}>Client secret</FieldLabel>
+							<Input id={`${id}-client-secret`} type="password" className="font-mono" placeholder={existing?.hasClientSecret ? "Saved in .env (leave blank to keep)" : "Optional"} value={value.clientSecret} onChange={(e) => onChange({ ...value, clientSecret: e.target.value })} />
+							<FieldDescription>Optional. Kept in Pine's .env file, unreadable to agents.</FieldDescription>
+						</Field>
+					</FieldGroup>
+					<FieldGroup className={FORM_GRID}>
+						<Field>
+							<FieldLabel htmlFor={`${id}-callback-port`}>Callback port</FieldLabel>
+							<Input id={`${id}-callback-port`} className="font-mono" placeholder="8765" value={value.callbackPort} onChange={(e) => onChange({ ...value, callbackPort: e.target.value })} />
+							<FieldDescription>Optional. Uses http://127.0.0.1:&lt;port&gt;/callback.</FieldDescription>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor={`${id}-callback-url`}>Callback URL</FieldLabel>
+							<Input id={`${id}-callback-url`} className="font-mono" placeholder="http://localhost:8765/callback" value={value.callbackUrl} onChange={(e) => onChange({ ...value, callbackUrl: e.target.value })} />
+							<FieldDescription>Optional. Overrides the default loopback redirect URL.</FieldDescription>
+						</Field>
+					</FieldGroup>
+					<Field>
+						<FieldLabel htmlFor={`${id}-scope`}>Scopes</FieldLabel>
+						<Input id={`${id}-scope`} className="font-mono" placeholder="Optional, space-separated" value={value.scope} onChange={(e) => onChange({ ...value, scope: e.target.value })} />
+					</Field>
+				</>
+			) : null}
+			{value.mode === "bearer" ? (
+				<Field>
+					<FieldLabel htmlFor={`${id}-bearer`}>Bearer token</FieldLabel>
+					<Input id={`${id}-bearer`} type="password" className="font-mono" placeholder={existing?.hasBearerToken ? "Saved in .env (enter a new token to replace)" : "Paste access token"} value={value.bearerToken} onChange={(e) => onChange({ ...value, bearerToken: e.target.value })} />
+					<FieldDescription>Saved in Pine's .env file, where no agent can read it.</FieldDescription>
+				</Field>
+			) : null}
+		</>
+	);
+}
+
 /** The content of a stock Dialog: an MCP server, remote by its address or a program on this computer. */
 function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 	const [f, setF] = useState({ name: "", kind: "remote" as "remote" | "local", target: "", agent: agent ?? "", description: "", taints: false });
+	const [auth, setAuth] = useState<McpAuthDraft>(() => emptyMcpAuth());
 	const s = useModel(store);
 	const field = useId();
 	const forItems = whom(s.agents);
+	const authValid = f.kind !== "remote" || mcpAuthReady(auth);
 	const add = async () => {
 		const argv = words(f.target);
 		const server = f.kind === "remote" ? { url: f.target.trim() } : { command: argv[0], args: argv.slice(1) };
-		const done = await store.attempt(() => api.addMcp(f.name.trim(), { ...server, ...(f.description.trim() ? { description: f.description.trim() } : {}), ...(f.taints ? { taints: true } : {}) }, f.agent || undefined));
+		const authPatch = f.kind === "remote" && auth.mode !== "auto" ? buildMcpAuthPatch(auth) : undefined;
+		const done = await store.attempt(() => api.addMcp(f.name.trim(), { ...server, ...(f.description.trim() ? { description: f.description.trim() } : {}), ...(f.taints ? { taints: true } : {}) }, f.agent || undefined, authPatch));
 		if (!done) return;
-		store.flash(`Added ${f.name} for ${f.agent || "all agents"}.${f.kind === "remote" ? " If the server needs a sign-in, press Sign in on that row." : ""}`, "good", 6000);
+		store.flash(`Added ${f.name} for ${f.agent || "all agents"}.${f.kind === "remote" && auth.mode !== "bearer" ? " If the server needs a sign-in, press Sign in on that row." : ""}`, "good", 6000);
 		LISTS.touch();
 		made();
 	};
@@ -3881,6 +4009,7 @@ function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 							</Field>
 							{agent ? null : <ForField id={`${field}-for`} items={forItems} value={f.agent} onChange={(v) => setF({ ...f, agent: v })} />}
 						</FieldGroup>
+						{f.kind === "remote" ? <McpAuthFields id={field} value={auth} onChange={setAuth} /> : null}
 						<Field>
 							<FieldLabel htmlFor={`${field}-description`}>Description</FieldLabel>
 							<Input id={`${field}-description`} placeholder="Reads and writes my notes" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
@@ -3898,9 +4027,48 @@ function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" data-create="" disabled={!f.name.trim() || !f.target.trim()} onClick={() => void add()}>Add server</Button>
+				<Button data-action="submit" data-create="" disabled={!f.name.trim() || !f.target.trim() || !authValid} onClick={() => void add()}>Add server</Button>
 			</DialogFooter>
 		</>
+	);
+}
+
+/** Inline auth editor for an existing remote MCP server row in McpList. */
+function McpAuthEditor({ server, dcrHint, onClose, onSaved }: { server: McpServer; dcrHint?: boolean; onClose: () => void; onSaved: () => void }) {
+	const [draft, setDraft] = useState<McpAuthDraft>(() => {
+		const initial = emptyMcpAuth(server.auth);
+		return dcrHint && initial.mode === "auto" ? { ...initial, mode: "oauth" } : initial;
+	});
+	const [saving, setSaving] = useState(false);
+	const id = useId();
+	const of = server.scope === "global" ? undefined : server.scope;
+	const ready = mcpAuthReady(draft, server.auth);
+	const save = async () => {
+		setSaving(true);
+		const done = await store.attempt(() => api.updateMcp(server.name, { auth: buildMcpAuthPatch(draft, server.auth) }, of));
+		setSaving(false);
+		if (!done) return;
+		store.flash(`Saved auth for ${server.name}.${draft.mode === "oauth" ? " Press Sign in to authorize with your app." : ""}`, "good", 5000);
+		onSaved();
+		onClose();
+	};
+	return (
+		<div className="border-t bg-muted/20 px-3.5 py-3">
+			<FieldGroup className="gap-3">
+				{dcrHint ? (
+					<Alert>
+						<AlertDescription>
+							This server blocks automatic OAuth registration. Enter a pre-registered OAuth Client ID (plus callback port/URL) or switch to a Bearer token, then save.
+						</AlertDescription>
+					</Alert>
+				) : null}
+				<McpAuthFields id={id} value={draft} onChange={setDraft} existing={server.auth} />
+				<div className="flex items-center justify-end gap-2">
+					<Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+					<Button size="sm" data-action="save-auth" disabled={saving || !ready} onClick={() => void save()}>{saving ? "Saving…" : "Save auth"}</Button>
+				</div>
+			</FieldGroup>
+		</div>
 	);
 }
 
@@ -3911,14 +4079,26 @@ function McpList({ agent }: { agent?: string }) {
 	const states = useLoad(() => api.mcpStates(), [LISTS.v]);
 	const [busy, setBusy] = useState<string>();
 	const [out, setOut] = useState<string>();
+	const [authOpen, setAuthOpen] = useState<string>();
+	const [dcrServer, setDcrServer] = useState<string>();
 	const adding = useRef<DialogRootActions>(null);
 	const list = servers.data?.filter((x) => (agent ? x.scope === agent : x.scope === "global"));
 	const login = async (name: string, of?: string) => {
 		setBusy(name);
 		setOut(undefined);
+		setDcrServer(undefined);
 		const r = await store.attempt(() => api.mcpLogin(name, of));
 		setBusy(undefined);
-		if (r) (setOut(r.out.trim() || (r.code === 0 ? "Signed in." : `The sign-in ended with exit code ${r.code}.`)), changed());
+		if (r) {
+			const text = r.out.trim();
+			setOut(text || (r.code === 0 ? "Signed in." : `The sign-in ended with exit code ${r.code}.`));
+			if (r.code !== 0 && /invalid_client_metadata|dynamic.*registration/i.test(text)) {
+				const key = `${of ?? "global"}:${name}`;
+				setDcrServer(key);
+				setAuthOpen(key);
+			}
+			changed();
+		}
 	};
 	const compactEmpty = Boolean(agent && list && !list.length && !out);
 	return (
@@ -3938,43 +4118,49 @@ function McpList({ agent }: { agent?: string }) {
 				<>
 					<Listed load={servers} list={list} bars={agent ? 1 : 3} empty={<NoneYet agent={agent} icon={PlugIcon} title="No MCP servers for all agents">Add a tool server with its web address or command, or just ask an agent to set one up for you.</NoneYet>}>
 						{(x) => {
+							const rowKey = `${x.scope}:${x.name}`;
 							const state = !x.enabled ? "turned off" : (states.data?.[x.name] ?? (states.loading ? undefined : x.remote ? "unknown" : "local"));
 							const of = x.scope === "global" ? undefined : x.scope;
 							const tone = state === undefined ? undefined : /connected|ok|local|authenticated/i.test(state) ? "good" : /needs|error|fail|unauth/i.test(state) ? "warn" : undefined;
+							const editingAuth = authOpen === rowKey;
 							return (
-								<SettingsItem
-									key={`${x.scope}:${x.name}`}
-									variant="default"
-									data-find={`mcp:${x.scope}:${x.name}`}
-									data-tone={tone}
-									title={<>
-											{x.name}
-											{state === undefined ? <Skeleton className="h-5 w-16 rounded-full" /> : <Badge variant={tone === "good" ? "default" : tone === "warn" ? "destructive" : "secondary"}>{state}</Badge>}
-											<OnlyIn session={x.session} />
-											{x.taints ? <Badge variant="secondary">brings in outside content</Badge> : null}
-											{x.allowTools?.length ? <Badge variant="secondary">allow: {x.allowTools.join(", ")}</Badge> : null}
+								<Fragment key={rowKey}>
+									<SettingsItem
+										variant="default"
+										data-find={`mcp:${x.scope}:${x.name}`}
+										data-tone={tone}
+										title={<>
+												{x.name}
+												{state === undefined ? <Skeleton className="h-5 w-16 rounded-full" /> : <Badge variant={tone === "good" ? "default" : tone === "warn" ? "destructive" : "secondary"}>{state}</Badge>}
+												{x.auth?.mode === "oauth" ? <Badge variant="secondary">OAuth app</Badge> : x.auth?.mode === "bearer" ? <Badge variant="secondary">Bearer token</Badge> : null}
+												<OnlyIn session={x.session} />
+												{x.taints ? <Badge variant="secondary">brings in outside content</Badge> : null}
+												{x.allowTools?.length ? <Badge variant="secondary">allow: {x.allowTools.join(", ")}</Badge> : null}
+											</>}
+										description={<span className="font-mono text-[13px]">{x.target}</span>}
+										actionsClassName={SELECT_ACTION_GRID}
+										actions={x.target.startsWith("bundled:") && !x.remote ? undefined : <>
+											{x.target.startsWith("bundled:") ? null : (
+												<Choose
+													row
+													id={`mcp-approve-${x.scope}-${x.name}`}
+													label={`Approval for ${x.name}`}
+													items={[
+														{ value: "never", label: "No approval" },
+														{ value: "tainted", label: "Ask after outside content" },
+														{ value: "always", label: "Always ask" },
+													]}
+													value={x.approve === "always" || x.approve === "tainted" ? x.approve : "never"}
+													onChange={(approve) => void store.attempt(() => api.updateMcp(x.name, { approve: approve as "never" | "tainted" | "always" }, of)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
+												/>
+											)}
+											{x.remote && x.auth?.mode !== "bearer" ? <Button variant="outline" size="sm" className="@min-[36rem]/page:order-first @min-[36rem]/page:w-23" data-action="sign-in" disabled={busy === x.name} onClick={() => void login(x.name, of)}>{busy === x.name ? <><Pulse label="Loading" data-icon="inline-start" />In your browser…</> : "Sign in"}</Button> : null}
+											{x.remote ? <Button variant={editingAuth ? "secondary" : "outline"} size="sm" className="@min-[36rem]/page:w-23" data-action="auth" onClick={() => setAuthOpen(editingAuth ? undefined : rowKey)}>Auth</Button> : null}
+											{x.target.startsWith("bundled:") ? null : <RemoveButton className="col-start-2 @min-[36rem]/page:w-23" what={`the MCP server ${x.name}`} onRemove={() => store.attempt(() => api.removeMcp(x.name, of)).then((r) => r && (store.flash(`Removed ${x.name}.`), changed()))} />}
 										</>}
-									description={<span className="font-mono text-[13px]">{x.target}</span>}
-									actionsClassName={SELECT_ACTION_GRID}
-									actions={x.target.startsWith("bundled:") && !x.remote ? undefined : <>
-										{x.target.startsWith("bundled:") ? null : (
-											<Choose
-												row
-												id={`mcp-approve-${x.scope}-${x.name}`}
-												label={`Approval for ${x.name}`}
-												items={[
-													{ value: "never", label: "No approval" },
-													{ value: "tainted", label: "Ask after outside content" },
-													{ value: "always", label: "Always ask" },
-												]}
-												value={x.approve === "always" || x.approve === "tainted" ? x.approve : "never"}
-												onChange={(approve) => void store.attempt(() => api.updateMcp(x.name, { approve: approve as "never" | "tainted" | "always" }, of)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
-											/>
-										)}
-										{x.remote ? <Button variant="outline" size="sm" className="@min-[36rem]/page:order-first @min-[36rem]/page:w-23" data-action="sign-in" disabled={busy === x.name} onClick={() => void login(x.name, of)}>{busy === x.name ? <><Pulse label="Loading" data-icon="inline-start" />In your browser…</> : "Sign in"}</Button> : null}
-										{x.target.startsWith("bundled:") ? null : <RemoveButton className="col-start-2 @min-[36rem]/page:w-23" what={`the MCP server ${x.name}`} onRemove={() => store.attempt(() => api.removeMcp(x.name, of)).then((r) => r && (store.flash(`Removed ${x.name}.`), changed()))} />}
-									</>}
-								/>
+									/>
+									{editingAuth ? <McpAuthEditor server={x} dcrHint={dcrServer === rowKey} onClose={() => setAuthOpen(undefined)} onSaved={changed} /> : null}
+								</Fragment>
 							);
 						}}
 					</Listed>

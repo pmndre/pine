@@ -182,7 +182,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `add_decision_model` | Main | `name`, (`server` [`model`] or `url` `model` [`local`] [`key`]). Adds Pinecone, `typesafe` Jev (after `sign_in`), or a TypeSafe-compatible URL ([configuration.md](configuration.md)) |
 | `remove_decision_model` | Main | `name`. Removes an unused decision model |
 | `mcp_servers` | Any | Lists active MCP servers, scope, connection/tool status, and other-conversation servers |
-| `add_mcp_server` | Any (main: `global`) | `name`, `url` or `command`, [`secrets`], [`description`], [`scope`]. Remote https URL or local sandboxed command (`secrets` = env var names prompted via dialog). Re-adding a `local` server with `scope: "agent"` promotes it ([mcp.md](mcp.md)) |
+| `add_mcp_server` | Any (main: `global`) | `name`, `url` or `command`, [`secrets`], [`clientId`, `callbackPort`, `callbackUrl`, `oauthScope`, `clientSecret`, `bearerToken`], [`description`], [`scope`]. Remote https URL (with optional pre-registered OAuth app or static Bearer token) or local sandboxed command (`secrets`/`clientSecret`/`bearerToken` prompted via hidden dialog into `.env`). Re-adding promotes a `local` server or updates remote auth in place ([mcp.md](mcp.md)) |
 | `remove_mcp_server` | Any (main: `global`) | `name`. Removes a server and its tools from the next message |
 | `sign_in_mcp_server` | Any (main: `agent`) | `name`, [`agent`]. Opens remote MCP OAuth sign-in on pine's host browser; same as `pine mcp login <name>` |
 | `skills` | Any | Lists active skills, scope, kind, skill folders, and other-conversation skills |

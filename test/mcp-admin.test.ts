@@ -69,7 +69,7 @@ test("an agent proposes a remote server: safe mode confirms, auto mode adds sile
 
 	// Refused in safe mode: nothing changes, and the agent is told how the owner can do it.
 	const no = await h.pine.agents.run({ agent: "main", prompt: propose, ...owner });
-	assert.ok(no.text.includes("test") && no.text.includes("pine mcp add notes"), no.text);
+	assert.ok(no.text.includes("test") && no.text.includes("Settings > MCP servers"), no.text);
 	assert.equal(asked.length, 1, "asked in safe mode");
 	assert.ok(asked[0].summary.includes("notes") && asked[0].summary.includes(stub.url) && /ALL agents/i.test(asked[0].summary));
 	assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "pine.json"), "utf8")).mcp, undefined);
@@ -406,7 +406,7 @@ test("an agent proposes a local server by its command; the owner confirms the co
 
 	// A no: nothing is written, and the agent can say how the owner would do it.
 	await main([{ tools: [call("add_mcp_server", { name: "cad", command, description: "builds parts" })] }]);
-	assert.ok(h.toolResults().at(-1)!.includes("test") && h.toolResults().at(-1)!.includes(`pine mcp add cad -- ${command}`), h.toolResults().at(-1)!);
+	assert.ok(h.toolResults().at(-1)!.includes("test") && h.toolResults().at(-1)!.includes("Settings > MCP servers"), h.toolResults().at(-1)!);
 	assert.equal(agentJson().mcp, undefined);
 	assert.equal(asked.length, 1);
 	assert.ok(asked[0].summary.includes(command) && /sandbox/i.test(asked[0].summary), asked[0].summary);
