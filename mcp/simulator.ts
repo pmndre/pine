@@ -586,7 +586,9 @@ class SimulatorRuntime {
 		// A device restarting in place keeps its tile (the tab blurs its last frame) instead of leaving and coming back.
 		const down = this.apksim.restartingNow().map((n) => `apksim:${n}`);
 		const up = names.map((n) => `apksim:${n}`);
-		this.grid = [...up, ...this.grid.filter((id) => down.includes(id) && !up.includes(id))];
+		// The order stays as it was, so no tile jumps to another row (a moved tile starts over, blank).
+		const keep = this.grid.filter((id) => up.includes(id) || down.includes(id));
+		this.grid = [...keep, ...up.filter((id) => !keep.includes(id))];
 		for (const id of this.pumps.keys()) if (!this.grid.includes(id)) this.pumps.delete(id);
 		// The active instance quit or was removed elsewhere: leave the tab, as a device that is gone does,
 		// instead of reporting a failed frame on every poll.
@@ -1506,7 +1508,7 @@ function buildTools(runtime: SimulatorRuntime, images: boolean): McpTool[] {
 		{
 			name: "sim_run_apk",
 			description:
-				"Run an .apk natively with apksim (no emulator; Macs with Apple silicon; Android 17 / API 37 only, so the app must target it) on a group of devices shown side by side in the Simulator pane. The first device is the app's primary: it keeps the app's data (sign in there once). Every other device is a follower: a throwaway copy of the primary's data on another device, removed when it stops. Running a new build (same .apk path after a rebuild) restarts every device in place with it, each keeping its data: call sim_run_apk again, not sim_boot. Groups: mobile (phone, foldable, tablet), wear (round, round small, square), tv (720p, 1080p, 4K), or any single profile. overlay adds variations to every device, each combination one device, e.g. {\"night\": [false, true], \"fontScale\": [1, 1.3]}.",
+				"Run an .apk natively with apksim (no emulator; Macs with Apple silicon; Android 17 / API 37 only, so the app must target it) on a group of devices shown side by side in the Simulator pane. The first device is the app's primary: it keeps the app's data (sign in there once). Every other device is a follower: a throwaway copy of the primary's data on another device, removed when it stops. Running a new build (same .apk path after a rebuild) restarts every device in place with it, each keeping its data: call sim_run_apk again, not sim_boot. Groups: mobile (phone, foldable, tablet), wear (large watch, small watch), tv (720p, 1080p, 4K), or any single profile. overlay adds variations to every device, each combination one device, e.g. {\"night\": [false, true], \"fontScale\": [1, 1.3]}.",
 			inputSchema: {
 				type: "object",
 				required: ["path"],

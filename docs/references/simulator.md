@@ -33,7 +33,7 @@ Everything stays lazy until you use it: Pine never probes Xcode or the Android S
 | `sim_launch` | Launch an app by bundle ID or package name (`stop: true` terminates it) |
 | `sim_open_url` | Open a web URL or custom deep link on the device |
 | `sim_logs` | Read recent iOS unified logs or Android `logcat` output |
-| `sim_run_apk` | Run an `.apk` in apksim on a group of devices: `group` (`mobile`: phone, foldable, tablet; `wear`: round, round small, square; `tv`: 720p, 1080p, 4K; or one profile: `phone`, `phone-small`, `foldable`, `tablet`, `tv`, `wear`, `auto`) or `profiles`, plus `overlay` variations (every combination one device); `fresh` wipes the primary's data, `systemBars` adds status and navigation bars |
+| `sim_run_apk` | Run an `.apk` in apksim on a group of devices: `group` (`mobile`: phone, foldable, tablet; `wear`: large watch, small watch; `tv`: 720p, 1080p, 4K; or one profile: `phone`, `phone-small`, `foldable`, `tablet`, `tv`, `wear`, `auto`) or `profiles`, plus `overlay` variations (every combination one device); `fresh` wipes the primary's data, `systemBars` adds status and navigation bars |
 | `sim_fork` | Copy an apksim device (primary or follower) into a throwaway follower with the same data, optionally as another `profile` or with an `overlay` |
 | `sim_resize` | Resize an apksim instance's display to `width` x `height` pixels, live (160–4096 per side: larger sides crash apksim's GPU renderer); `reset: true` puts the profile's size back |
 | `sim_views` | List an apksim app's on-screen elements from its own view tree (text, buttons, fields), each by the name `sim_tap`'s `element` takes |

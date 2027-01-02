@@ -468,8 +468,14 @@ export function SimulatorGrid({
 	send: (op: Op, markBusy?: boolean) => Promise<void>;
 	onExpand: (id: string) => void;
 }) {
+	// A device restarting in place is briefly missing from the device list: what it was stays known, so
+	// its tile keeps its place, label and shape.
+	const known = useRef(new Map<string, SimulatorDevice>());
+	for (const d of devices) known.current.set(d.id, d);
+	for (const id of known.current.keys()) if (!given.includes(id)) known.current.delete(id);
+	const shown = given.map((id) => known.current.get(id)).filter((d): d is SimulatorDevice => d !== undefined);
 	// An app's devices together: its primary first, then its followers in the order they were made.
-	const ids = byDeviceSet(given, devices);
+	const ids = byDeviceSet(given, shown);
 	const boxRef = useRef<HTMLDivElement>(null);
 	const [box, setBox] = useState({ w: 0, h: 0 });
 	const [aspects, setAspects] = useState<Record<string, number>>({});
@@ -619,7 +625,7 @@ export function SimulatorGrid({
 										agent={agent}
 										session={session}
 										id={id}
-										device={devices.find((d) => d.id === id)}
+										device={known.current.get(id)}
 										active={id === activeId}
 										visible={visible}
 										send={send}

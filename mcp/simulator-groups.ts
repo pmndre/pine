@@ -40,11 +40,12 @@ export const BUILTIN_GROUPS: Record<string, { about: string; devices: GroupEntry
 		],
 	},
 	wear: {
-		about: "Round and square watches",
+		// Wear OS watches are round: the two common sizes (about 41 mm, as a Pixel Watch 41 mm; about 44-45 mm,
+		// between a Pixel Watch 45 mm at 456 px and a Galaxy Watch 44 mm at 480 px).
+		about: "Round watches, small and large",
 		devices: [
-			{ label: "round", base: "wear" },
-			{ label: "round small", base: "wear", overrides: { width: 384, height: 384 } },
-			{ label: "square", base: "wear", overrides: { width: 320, height: 320, densityDpi: 240, round: false } },
+			{ label: "large watch", base: "wear", overrides: { width: 466, height: 466 } },
+			{ label: "small watch", base: "wear", overrides: { width: 384, height: 384 } },
 		],
 	},
 	tv: {

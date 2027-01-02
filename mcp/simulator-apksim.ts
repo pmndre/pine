@@ -535,14 +535,35 @@ export function viewScreen(json: string): ViewScreen | undefined {
 		return out;
 	};
 	const found: Array<Omit<ViewElement, "key">> = [];
+	const field = (n: any) => /Edit|TextField/i.test(String(n?.class ?? ""));
+	const top = (n: any) => (Array.isArray(n?.bounds) ? Number(n.bounds[1]) : 0);
+	// A field is named by the label above it in its group ("Email"), not by what is typed in it, so the
+	// name stays the same once text is in and is the same on every device; the label is not listed apart.
+	const label = new Map<any, string>();
+	const absorbed = new Set<any>();
+	const pairLabels = (kids: any[]) => {
+		kids.forEach((k, i) => {
+			if (!field(k) || !visible(k)) return;
+			for (let j = i - 1; j >= 0; j--) {
+				const l = kids[j];
+				const text = clean(l?.text) || clean(l?.desc);
+				if (!visible(l) || field(l) || l?.clickable === true) continue;
+				if (text && top(l) <= top(k) && !absorbed.has(l)) {
+					label.set(k, text);
+					absorbed.add(l);
+				}
+				break;
+			}
+		});
+	};
 	const walk = (n: any, depth: number, inTap: boolean) => {
 		if (!visible(n) || depth > 200 || found.length >= 600) return;
 		const b = Array.isArray(n.bounds) && n.bounds.length === 4 ? (n.bounds.map(Number) as [number, number, number, number]) : undefined;
 		const sized = b !== undefined && b[2] > b[0] && b[3] > b[1];
 		const tap = n.clickable === true || (n.focusable === true && /Edit|TextField/i.test(String(n.class ?? "")));
-		const own = clean(n.text) || clean(n.desc);
+		const own = label.get(n) ?? (clean(n.text) || clean(n.desc));
 		let named = false;
-		if (sized && b) {
+		if (sized && b && !absorbed.has(n)) {
 			const label = own || (tap ? inner(n, []).join(" ").slice(0, 80) : "") || (tap && typeof n.resourceId === "string" ? `#${n.resourceId.split("/").pop()}` : "");
 			if (label && (tap || !inTap)) {
 				const flags = [n.checked === true && "checked", n.selected === true && "selected", n.focused === true && "focused", n.enabled === false && "disabled"].filter(Boolean) as string[];
@@ -550,7 +571,10 @@ export function viewScreen(json: string): ViewScreen | undefined {
 				named = tap;
 			}
 		}
-		if (Array.isArray(n.children)) for (const c of n.children) walk(c, depth + 1, inTap || named);
+		if (Array.isArray(n.children)) {
+			pairLabels(n.children);
+			for (const c of n.children) walk(c, depth + 1, inTap || named);
+		}
 	};
 	const windows = Array.isArray(doc?.windows) ? doc.windows : [];
 	for (const w of windows) walk(w.root, 0, false);
