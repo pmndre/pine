@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { Boards } from "../src/boards.ts";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
 import { parseLiveShareLink } from "../src/live-links.ts";
+import { isRemoteBoardWorkerAuthorized } from "../src/remote-board-worker.ts";
 import { ShareManager } from "../src/shares.ts";
 import { openDb } from "../src/store.ts";
 import { harness, type Harness } from "./support/harness.ts";
@@ -523,5 +524,155 @@ describe("Distributed room boards security invariants (Tier 1)", () => {
 		});
 		assert.equal(ownerRead.boardName, "pr-reels", "owner-peer grant must retain board access alongside demoted collaborator");
 		assert.ok(ownerRead.items.length >= 1);
+	});
+
+	it("enforces remote board worker authorization matrix fail-closed (pure)", () => {
+		const localCfg = { agentId: "reels", boardName: "", boardScope: "local" as const };
+		const agentCfg = { agentId: "reels", boardName: "pr-reels", boardScope: "agent" as const };
+		assert.equal(isRemoteBoardWorkerAuthorized(localCfg, { role: "collaborator", boardAccess: "collaborator", agentExists: true }), true);
+		assert.equal(isRemoteBoardWorkerAuthorized(localCfg, { revoked: true, role: "collaborator", boardAccess: "collaborator", agentExists: true }), false);
+		assert.equal(isRemoteBoardWorkerAuthorized(localCfg, { role: "chat", boardAccess: "none", agentExists: true }), false);
+		assert.equal(isRemoteBoardWorkerAuthorized(localCfg, { role: "collaborator", boardAccess: "collaborator", agentExists: false }), false);
+		assert.equal(isRemoteBoardWorkerAuthorized(agentCfg, { role: "collaborator", boardAccess: "collaborator", exposedBoards: ["pr-reels"], agentExists: true }), true);
+		assert.equal(isRemoteBoardWorkerAuthorized(agentCfg, { role: "collaborator", boardAccess: "collaborator", exposedBoards: ["other"], agentExists: true }), false);
+	});
+
+	it("confines autonomous collaborator board workers strictly to one consented board and disarms on unexpose/demote/revoke", async (t) => {
+		const host = await harness({
+			agents: {
+				social: { persona: "# Social Host\n", agent: { mode: "auto" } },
+			},
+		});
+		t.after(() => host.close());
+		const collab = await harness({
+			pine: { http: { host: "127.0.0.1", port: 0, token: "collab-worker-sec-token" } },
+			agents: {
+				reels: { persona: "# Reels Worker\n", agent: { mode: "auto" } },
+			},
+		});
+		t.after(() => collab.close());
+
+		// Seed two boards on host: exposed agent board "pr-reels" and room-local default board ""
+		const exposedBoard = host.pine.agents.boards.ensure("agent", "social", "", "pr-reels");
+		const unexposedLocal = host.pine.agents.boards.ensure("local", "social", "main", "");
+		const localOnlyTask = host.pine.agents.boards.post(unexposedLocal, { kind: "task", text: "Host-only local task", by: "owner", trust: "owner" });
+		const reelTask = host.pine.agents.boards.post(exposedBoard, { kind: "task", text: "Render PR reel for @reels", by: "owner", trust: "owner" });
+
+		// Seed a private local board on collaborator's own Pine that the worker must NEVER touch
+		const collabPrivateBoard = collab.pine.agents.boards.ensure("agent", "reels", "", "private-local");
+		collab.pine.agents.boards.post(collabPrivateBoard, { kind: "task", text: "Secret local task", by: "owner", trust: "owner" });
+
+		host.pine.shares.setRoomExposedBoards("social", "main", ["pr-reels"]);
+		const inv = host.pine.shares.createInvite("social", "main", {
+			service: "https://pine.example",
+			peerId: host.pine.peers.identity.peerId,
+			role: "collaborator",
+			create: true,
+		});
+
+		collab.pine.remoteShares.setDialer(async () => {
+			const [c, s] = duplexPair();
+			void (async () => {
+				const auth = await authenticateChannel(s, host.pine.peers.identity, (ri) => host.pine.shares.prepareGuestAuth(ri));
+				const grant = host.pine.shares.commitGuestAuth(auth.meta);
+				host.pine.shares.attachGuestChannel(grant, s, auth.reader);
+			})().catch(() => {});
+			return c;
+		});
+
+		const redeemed = await collab.pine.remoteShares.redeem(inv.link, { displayName: "Paul" });
+		assert.equal(redeemed.boardAccess, "collaborator");
+
+		// 1. Run a scoped remote board worker turn directly: verify cross-board access & private tools are blocked,
+		//    while the single consented board ("pr-reels", scope "agent") works cleanly.
+		const ac = new AbortController();
+		const turn = await collab.pine.agents.runRemoteBoardWorkerTurn({
+			shareId: redeemed.id,
+			hostName: redeemed.hostName,
+			boardName: "pr-reels",
+			boardScope: "agent",
+			boardLabel: "pr-reels",
+			agent: "reels",
+			prompt: mockMsg(
+				[
+					// Attempt to read a different board -> must fail
+					{ tools: [{ name: "board_read", args: { board: "private-local" } }] },
+					// Attempt to claim host's local-scope task by id -> must fail (wrong scope/board)
+					{ tools: [{ name: "board_claim", args: { id: localOnlyTask.id } }] },
+					// Legitimate claim & settle on the consented board (empty board arg binds to pr-reels)
+					{ tools: [{ name: "board_claim", args: { id: reelTask.id } }] },
+					{ tools: [{ name: "board_progress", args: { id: reelTask.id, current: 1, total: 1, label: "Rendered" } }] },
+					{ tools: [{ name: "board_done", args: { id: reelTask.id, outcome: "done", result: "Reel rendered cleanly" } }] },
+					{ text: "All done." },
+				],
+				"done",
+			),
+			signal: ac.signal,
+		});
+		assert.equal(turn.status, "done");
+		const transcript = collab.pine.agents.transcript(turn.taskId);
+		const toolErrors = (transcript?.entries ?? []).filter((e) => e.kind === "tool" && e.ok === false);
+		assert.ok(toolErrors.length >= 2, `expected cross-board tool calls to be rejected, got ${toolErrors.length} errors`);
+
+		// Verify host board state: reelTask is done (attributed to reels:Paul, untrusted), localOnlyTask is untouched
+		const afterReel = host.pine.agents.boards.item(reelTask.id)!;
+		assert.equal(afterReel.state, "done");
+		assert.equal(afterReel.holder, "reels:Paul");
+		assert.equal(afterReel.result, "Reel rendered cleanly");
+		assert.equal(host.pine.agents.boards.item(localOnlyTask.id)!.state, "open");
+		// Collaborator's private local board was never modified
+		assert.equal(collab.pine.agents.boards.items(collabPrivateBoard.id)[0].state, "open");
+
+		// 2. Enable local board worker consent -> auto-joins agent, notifies host presence, never mutates hostBoardWorkers
+		const st = await collab.pine.remoteShares.setBoardWorker(redeemed.id, {
+			agentId: "reels",
+			boardName: "pr-reels",
+			boardScope: "agent",
+			enabled: true,
+		});
+		assert.equal(st.enabled, true);
+		assert.equal(st.state, "watching");
+		assert.equal(host.pine.shares.hostBoardWorkersOf("social", "main").length, 0, "guest consent must never mutate host workers");
+
+		const waitDisarmed = () =>
+			collab.pine.bus.waitFor(
+				"pine/remote-share-event",
+				(e) => {
+					const p = e.payload as { id?: string; kind?: string; boardWorkers?: unknown[] } | undefined;
+					return p?.id === redeemed.id && p?.kind === "board_workers" && Array.isArray(p.boardWorkers) && p.boardWorkers.length === 0;
+				},
+			);
+
+		// 3. Unexposing pr-reels immediately disarms the collaborator's worker for pr-reels
+		const unexposedDisarm = waitDisarmed();
+		host.pine.shares.setRoomExposedBoards("social", "main", []);
+		await unexposedDisarm;
+		assert.equal(collab.pine.remoteShares.boardWorkers(redeemed.id).length, 0, "unexposing board must disarm worker immediately");
+
+		// Re-enable on local board, then demote role -> must disarm immediately
+		const localWorker = await collab.pine.remoteShares.setBoardWorker(redeemed.id, {
+			agentId: "reels",
+			boardName: "",
+			boardScope: "local",
+			enabled: true,
+		});
+		assert.equal(localWorker.enabled, true);
+		const grantId = host.pine.shares.list({ agent: "social", session: "main" })[0]!.grants[0]!.id;
+		const demotedDisarm = waitDisarmed();
+		host.pine.shares.updateGrantRole(grantId, "chat");
+		await demotedDisarm;
+		assert.equal(collab.pine.remoteShares.boardWorkers(redeemed.id).length, 0, "demoting from collaborator must disarm worker immediately");
+
+		// 4. Attempting to enable when demoted is refused
+		await assert.rejects(
+			() =>
+				collab.pine.remoteShares.setBoardWorker(redeemed.id, {
+					agentId: "reels",
+					boardName: "",
+					boardScope: "local",
+					enabled: true,
+				}),
+			(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+		);
 	});
 });

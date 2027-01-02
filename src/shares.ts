@@ -34,6 +34,25 @@ import {
 	sanitizeArtifactMetaList,
 } from "./artifacts.ts";
 import {
+	type BoardWorkerRuntime,
+	type BoardWorkerState,
+	boardWorkerKey,
+	canStartBoardWorkerTurn,
+	computeBoardWorkerState,
+	emptyBoardWorkerRuntime,
+	formatBoardWorkerPrompt,
+	type HostBoardWorkerConfig,
+	markBoardWorkerFailed,
+	markBoardWorkerFinished,
+	markBoardWorkerStarted,
+	normalizeBoardWorkerScope,
+	readyTasksForAgent,
+	readyTasksSignature,
+	type RemoteBoardWorkerStatus,
+	resetBoardWorkerRuntime,
+	type RoomBoardWorkerInfo,
+} from "./remote-board-worker.ts";
+import {
 	type A2AAgentCard,
 	type A2ACardResponse,
 	type A2ASendResponse,
@@ -289,6 +308,8 @@ export interface ShareRoomSettings {
 	session: string;
 	/** Agent-scoped boards owned by `agent` that collaborators and owner-peers may access in this room. */
 	exposedBoards?: string[];
+	/** Host-owner-consented autonomous workers for `agent` on shared boards in this room. */
+	hostBoardWorkers?: HostBoardWorkerConfig[];
 }
 
 export interface ShareStoreFile {
@@ -344,6 +365,10 @@ export interface ConversationShareSummary {
 	exposedBoards?: string[];
 	/** Agent-scoped boards owned by `agent` that can be exposed to this room. */
 	availableAgentBoards?: RoomBoardBrief[];
+	/** Live board-worker presence entries (both host and collaborator agents) for this room. */
+	boardWorkers?: RoomBoardWorkerInfo[];
+	/** Host-side autonomous board worker statuses for this room. */
+	hostBoardWorkers?: RemoteBoardWorkerStatus[];
 }
 
 export interface GuestEntry {
@@ -460,6 +485,8 @@ export interface GuestSnapshot {
 	/** Host's room boards and exposed agent boards (populated for collaborator and owner-peer grants). */
 	boards?: RoomBoardBrief[];
 	exposedBoards?: string[];
+	/** Live board-worker presence entries (both host and collaborator agents) for this room. */
+	boardWorkers?: RoomBoardWorkerInfo[];
 	cursors?: SurfaceCursor[];
 }
 
@@ -596,6 +623,15 @@ export interface ShareDataProvider {
 	boardAct?(itemId: number, action: "reopen" | "answer" | "done" | "remove", text?: string): void;
 	/** Optional host-side board removal hook (also cancels any host sub-agents working on the board). */
 	boardRemove?(boardId: number): boolean;
+	/** Run a host-owner-consented autonomous worker turn on a shared board in a shared room. */
+	runHostBoardWorkerTurn?(opts: {
+		agent: string;
+		session: string;
+		boardLabel: string;
+		prompt: string;
+		tainted?: string;
+		signal: AbortSignal;
+	}): Promise<{ taskId: number; answer: string; status: string; error?: string }>;
 }
 
 export const DEFAULT_ROOM_BOARD_RATE = 120;
@@ -1262,6 +1298,10 @@ export class ShareManager {
 	private typingByRoom = new Map<string, Map<string, ShareTypingState>>();
 	private seenByRoom = new Map<string, Map<string, ShareSeenState>>();
 	private workingByRoom = new Map<string, Map<string, ShareAgentWorkingState>>();
+	private guestBoardWorkers = new Map<string, Map<string, RoomBoardWorkerInfo>>();
+	private hostBoardWorkerRuntime = new Map<string, BoardWorkerRuntime>();
+	private hostBoardWorkerAbort = new Map<string, AbortController>();
+	private hostBoardWorkerTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private guestA2ACards = new Map<string, { cards: A2AAgentCard[]; unsupported?: boolean; refreshedAt: number }>();
 	private pendingGuestA2ATasks = new Map<string, PendingGuestA2ATask>();
 	private nextRemoteBoardRunId = -1;
@@ -1375,11 +1415,33 @@ export class ShareManager {
 							}
 						} catch {}
 					}
-					if (exposed.length) {
+					const hostBoardWorkers: HostBoardWorkerConfig[] = [];
+					for (const w of Array.isArray(r.hostBoardWorkers) ? r.hostBoardWorkers : []) {
+						if (
+							w &&
+							typeof w.agentId === "string" &&
+							w.agentId === r.agent &&
+							typeof w.boardName === "string" &&
+							(w.boardScope === "local" || w.boardScope === "agent") &&
+							typeof w.enabled === "boolean"
+						) {
+							const norm = normalizeBoardWorkerScope(w.boardName, w.boardScope);
+							hostBoardWorkers.push({
+								agentId: r.agent,
+								session: r.session,
+								boardName: norm.boardName,
+								boardScope: norm.boardScope,
+								enabled: w.enabled,
+								enabledAt: typeof w.enabledAt === "number" ? w.enabledAt : t,
+							});
+						}
+					}
+					if (exposed.length || hostBoardWorkers.length) {
 						this.roomSettings.set(this.roomKey(r.agent, r.session), {
 							agent: r.agent,
 							session: r.session,
-							exposedBoards: exposed.sort(),
+							...(exposed.length ? { exposedBoards: exposed.sort() } : {}),
+							...(hostBoardWorkers.length ? { hostBoardWorkers } : {}),
 						});
 					}
 				}
@@ -1390,7 +1452,9 @@ export class ShareManager {
 	}
 
 	private save(): void {
-		const rooms = [...this.roomSettings.values()].filter((r) => r.exposedBoards && r.exposedBoards.length > 0);
+		const rooms = [...this.roomSettings.values()].filter(
+			(r) => (r.exposedBoards && r.exposedBoards.length > 0) || (r.hostBoardWorkers && r.hostBoardWorkers.length > 0),
+		);
 		const data: ShareStoreFile = {
 			version: 1,
 			invites: [...this.invites.values()],
@@ -1502,6 +1566,7 @@ export class ShareManager {
 			g.broughtAgents = next.length ? next : undefined;
 			this.save();
 			this.setRoomAgentWorking(agent, session, { agentId: target, ownerName: g.device, grantId: g.id, active: false });
+			this.clearGuestBoardWorkers(agent, session, g.id, target);
 			this.notifyAgentsChanged(agent, session);
 			return true;
 		}
@@ -1655,16 +1720,43 @@ export class ShareManager {
 		}
 		next.sort();
 		const rk = this.roomKey(agent, session);
-		const prev = this.roomSettings.get(rk)?.exposedBoards ?? [];
-		if (next.length) {
-			this.roomSettings.set(rk, { agent, session, exposedBoards: next });
+		const existingRoom = this.roomSettings.get(rk);
+		const prev = existingRoom?.exposedBoards ?? [];
+		const nextSet = new Set(next);
+		const keptHostWorkers = (existingRoom?.hostBoardWorkers ?? []).filter((w) => {
+			if (w.boardScope === "agent" && !nextSet.has(w.boardName)) {
+				const wKey = boardWorkerKey(rk, w.boardScope, w.boardName, w.agentId);
+				this.cancelHostBoardWorkerTimer(wKey);
+				this.hostBoardWorkerAbort.get(wKey)?.abort();
+				this.hostBoardWorkerAbort.delete(wKey);
+				this.hostBoardWorkerRuntime.delete(wKey);
+				return false;
+			}
+			return true;
+		});
+		if (next.length || keptHostWorkers.length) {
+			this.roomSettings.set(rk, {
+				agent,
+				session,
+				...(next.length ? { exposedBoards: next } : {}),
+				...(keptHostWorkers.length ? { hostBoardWorkers: keptHostWorkers } : {}),
+			});
 		} else {
 			this.roomSettings.delete(rk);
 		}
-		// Release remote board leases on any agent board that was just unexposed.
-		const nextSet = new Set(next);
+		// Release remote board leases and guest worker presence on any agent board that was just unexposed.
+		let clearedGuestWorkers = false;
+		const guestMap = this.guestBoardWorkers.get(rk);
 		for (const removedName of prev) {
 			if (nextSet.has(removedName)) continue;
+			if (guestMap) {
+				for (const [k, info] of [...guestMap]) {
+					if (info.boardScope === "agent" && info.boardName === removedName) {
+						guestMap.delete(k);
+						clearedGuestWorkers = true;
+					}
+				}
+			}
 			const removedBoard = boards.find("agent", agent, "", removedName);
 			if (!removedBoard) continue;
 			for (const [runNum, meta] of [...this.remoteBoardRunMeta]) {
@@ -1679,6 +1771,9 @@ export class ShareManager {
 			}
 		}
 		this.save();
+		if (clearedGuestWorkers || existingRoom?.hostBoardWorkers?.length !== keptHostWorkers.length) {
+			this.broadcastBoardWorkers(agent, session);
+		}
 		this.notifyAgentsChanged(agent, session);
 		return next;
 	}
@@ -1717,6 +1812,9 @@ export class ShareManager {
 		},
 	): void {
 		if (!this.provider?.boards) return;
+		if (ev.what === "posted" || ev.what === "released" || ev.what === "settled") {
+			this.wakeHostBoardWorkers(agent, session, ev.boardName, ev.boardScope ?? "local");
+		}
 		const targets: PeerChannel[] = [];
 		for (const g of this.grants.values()) {
 			if (g.agent !== agent || g.session !== session || this.boardAccessOf(g.id) === "none") continue;
@@ -1741,6 +1839,403 @@ export class ShareManager {
 			try {
 				ch.notify("share.board", payload);
 			} catch {}
+		}
+	}
+
+	// ── Room board worker presence & host autonomous workers ───────────────────
+
+	/** Combined read-only presence of host + collaborator autonomous board workers for `(agent, session)`. */
+	roomBoardWorkers(agent: string, session: string): RoomBoardWorkerInfo[] {
+		const rk = this.roomKey(agent, session);
+		const out: RoomBoardWorkerInfo[] = [];
+		const hostMeta = this.provider?.agentMeta?.(agent);
+		const hostOwnerName = this.hostNameOf();
+		for (const st of this.hostBoardWorkersOf(agent, session)) {
+			if (!st.enabled || st.state === "off") continue;
+			out.push({
+				agentId: st.agentId,
+				handle: st.agentId,
+				owner: "host",
+				ownerName: hostOwnerName,
+				...(hostMeta?.color ? { color: hostMeta.color } : {}),
+				...(hostMeta?.initials ? { initials: hostMeta.initials } : {}),
+				boardName: st.boardName,
+				boardScope: st.boardScope,
+				state: st.state,
+				...(st.activeTaskId !== undefined ? { activeTaskId: st.activeTaskId } : {}),
+			});
+		}
+		const guestMap = this.guestBoardWorkers.get(rk);
+		if (guestMap) {
+			for (const info of guestMap.values()) out.push(info);
+		}
+		return out;
+	}
+
+	/** Host-side autonomous board worker statuses for `(agent, session)`. */
+	hostBoardWorkersOf(agent: string, session: string): RemoteBoardWorkerStatus[] {
+		const rk = this.roomKey(agent, session);
+		const list = this.roomSettings.get(rk)?.hostBoardWorkers;
+		if (!list?.length) return [];
+		const now = this.now();
+		return list.map((cfg) => {
+			const wKey = boardWorkerKey(rk, cfg.boardScope, cfg.boardName, cfg.agentId);
+			const rt = this.hostBoardWorkerRuntime.get(wKey) ?? emptyBoardWorkerRuntime();
+			const state = computeBoardWorkerState(cfg, rt, now, true);
+			return {
+				shareId: `host:${agent}:${session}`,
+				agentId: cfg.agentId,
+				boardName: cfg.boardName,
+				boardScope: cfg.boardScope,
+				enabled: cfg.enabled,
+				state,
+				...(rt.activeTaskId !== undefined ? { activeTaskId: rt.activeTaskId } : {}),
+				...(rt.activeTaskLabel ? { activeTaskLabel: rt.activeTaskLabel } : {}),
+				...(state === "cooldown" && rt.cooldownUntil ? { cooldownUntil: rt.cooldownUntil } : {}),
+				...(rt.consecutiveFailures > 0 ? { consecutiveFailures: rt.consecutiveFailures } : {}),
+				...(rt.lastError ? { lastError: rt.lastError } : {}),
+				...(rt.pauseReason ? { pauseReason: rt.pauseReason } : {}),
+				...(rt.lastCompletedAt ? { lastCompletedAt: rt.lastCompletedAt } : {}),
+			};
+		});
+	}
+
+	/** Owner-only: enable, pause, or retry the host agent's autonomous worker on one shared board in `(agent, session)`. */
+	setHostBoardWorker(
+		agent: string,
+		session: string,
+		opts: { boardName?: string; boardScope?: "local" | "agent"; enabled: boolean; retryNow?: boolean },
+	): RemoteBoardWorkerStatus {
+		if (!this.provider) throw new PeerError("internal", "share provider is not configured");
+		if (!this.provider.hasAgent(agent)) throw new PeerError("bad_request", `unknown agent "${agent}"`);
+		const norm = normalizeBoardWorkerScope(opts.boardName, opts.boardScope);
+		if (opts.enabled && norm.boardScope === "agent") {
+			const exposed = this.exposedBoardsOf(agent, session);
+			if (!exposed.includes(norm.boardName)) {
+				throw new PeerError("bad_request", `board "${norm.boardName}" is not shared in this room`);
+			}
+		}
+		const rk = this.roomKey(agent, session);
+		const room = this.roomSettings.get(rk) ?? { agent, session };
+		const list = room.hostBoardWorkers ? [...room.hostBoardWorkers] : [];
+		const idx = list.findIndex((w) => w.boardScope === norm.boardScope && w.boardName === norm.boardName);
+		const prev = idx >= 0 ? list[idx] : undefined;
+		const cfg: HostBoardWorkerConfig = {
+			agentId: agent,
+			session,
+			boardName: norm.boardName,
+			boardScope: norm.boardScope,
+			enabled: Boolean(opts.enabled),
+			enabledAt: opts.enabled ? (prev?.enabled ? prev.enabledAt : this.now()) : (prev?.enabledAt ?? this.now()),
+		};
+		if (idx >= 0) list[idx] = cfg;
+		else list.push(cfg);
+		this.roomSettings.set(rk, { ...room, hostBoardWorkers: list });
+
+		const wKey = boardWorkerKey(rk, norm.boardScope, norm.boardName, agent);
+		if (!opts.enabled) {
+			this.cancelHostBoardWorkerTimer(wKey);
+			this.hostBoardWorkerAbort.get(wKey)?.abort();
+			const rt = this.hostBoardWorkerRuntime.get(wKey);
+			if (rt) {
+				this.hostBoardWorkerRuntime.set(wKey, {
+					...rt,
+					active: false,
+					activeTaskId: undefined,
+					activeTaskLabel: undefined,
+					cooldownUntil: undefined,
+					autoPaused: false,
+					pauseReason: undefined,
+				});
+			}
+		} else {
+			const prevRt = this.hostBoardWorkerRuntime.get(wKey) ?? emptyBoardWorkerRuntime();
+			if (!prev?.enabled || opts.retryNow || prevRt.autoPaused || prevRt.cooldownUntil !== undefined) {
+				this.cancelHostBoardWorkerTimer(wKey);
+				this.hostBoardWorkerRuntime.set(wKey, resetBoardWorkerRuntime(prevRt));
+			}
+		}
+		this.save();
+		this.broadcastBoardWorkers(agent, session);
+		if (opts.enabled) {
+			this.scheduleHostBoardWorkerCheck(agent, session, cfg, 0);
+		}
+		const status = this.hostBoardWorkersOf(agent, session).find(
+			(s) => s.boardScope === norm.boardScope && s.boardName === norm.boardName,
+		);
+		return status ?? {
+			shareId: `host:${agent}:${session}`,
+			agentId: agent,
+			boardName: norm.boardName,
+			boardScope: norm.boardScope,
+			enabled: Boolean(opts.enabled),
+			state: opts.enabled ? "watching" : "paused",
+		};
+	}
+
+	private cancelHostBoardWorkerTimer(wKey: string): void {
+		const timer = this.hostBoardWorkerTimers.get(wKey);
+		if (timer) {
+			clearTimeout(timer);
+			this.hostBoardWorkerTimers.delete(wKey);
+		}
+	}
+
+	private disarmHostBoardWorkers(agent: string, session: string): void {
+		const rk = this.roomKey(agent, session);
+		const list = this.roomSettings.get(rk)?.hostBoardWorkers;
+		if (list?.length) {
+			for (const cfg of list) {
+				const wKey = boardWorkerKey(rk, cfg.boardScope, cfg.boardName, cfg.agentId);
+				this.cancelHostBoardWorkerTimer(wKey);
+				this.hostBoardWorkerAbort.get(wKey)?.abort();
+				this.hostBoardWorkerAbort.delete(wKey);
+				this.hostBoardWorkerRuntime.delete(wKey);
+			}
+		}
+		this.guestBoardWorkers.delete(rk);
+	}
+
+	private updateGuestBoardWorker(grant: ShareGrantRecord, raw: unknown): void {
+		if (this.boardAccessOf(grant.id) === "none") return;
+		if (!raw || typeof raw !== "object") return;
+		const p = raw as Record<string, unknown>;
+		const agentId = typeof p.agent === "string" ? p.agent.trim() : "";
+		if (!agentId || !GUEST_AGENT_ID_RE.test(agentId)) return;
+		const norm = normalizeBoardWorkerScope(
+			typeof p.boardName === "string" ? p.boardName : "",
+			p.boardScope === "agent" ? "agent" : "local",
+		);
+		if (norm.boardScope === "agent" && !this.exposedBoardsOf(grant.agent, grant.session).includes(norm.boardName)) {
+			return;
+		}
+		const stateRaw = p.state;
+		const rk = this.roomKey(grant.agent, grant.session);
+		const entryKey = `${grant.id}\0${norm.boardScope}:${norm.boardName}\0${agentId}`;
+		if (stateRaw === "off") {
+			const map = this.guestBoardWorkers.get(rk);
+			if (map?.delete(entryKey)) {
+				if (map.size === 0) this.guestBoardWorkers.delete(rk);
+				this.broadcastBoardWorkers(grant.agent, grant.session);
+			}
+			return;
+		}
+		if (stateRaw !== "watching" && stateRaw !== "working" && stateRaw !== "cooldown" && stateRaw !== "paused") {
+			return;
+		}
+		const activeTaskId =
+			typeof p.activeTaskId === "number" && Number.isInteger(p.activeTaskId) && p.activeTaskId > 0
+				? p.activeTaskId
+				: undefined;
+		const brought = grant.broughtAgents?.find((a) => a.id === agentId);
+		const color = brought?.color ?? (typeof p.color === "string" ? p.color.trim().slice(0, 32) : undefined);
+		const initials = brought?.initials ?? (typeof p.initials === "string" ? p.initials.trim().slice(0, 4) : undefined);
+		let map = this.guestBoardWorkers.get(rk);
+		if (!map) {
+			map = new Map();
+			this.guestBoardWorkers.set(rk, map);
+		}
+		map.set(entryKey, {
+			agentId,
+			handle: `${agentId}:${grant.device}`,
+			owner: "guest",
+			ownerName: grant.device,
+			grantId: grant.id,
+			...(color ? { color } : {}),
+			...(initials ? { initials } : {}),
+			boardName: norm.boardName,
+			boardScope: norm.boardScope,
+			state: stateRaw,
+			...(activeTaskId !== undefined ? { activeTaskId } : {}),
+		});
+		this.broadcastBoardWorkers(grant.agent, grant.session);
+	}
+
+	private clearGuestBoardWorkers(agent: string, session: string, grantId: string, agentId?: string): void {
+		const rk = this.roomKey(agent, session);
+		const map = this.guestBoardWorkers.get(rk);
+		if (!map) return;
+		let changed = false;
+		for (const [k, info] of [...map]) {
+			if (info.grantId !== grantId) continue;
+			if (agentId && info.agentId !== agentId) continue;
+			map.delete(k);
+			changed = true;
+		}
+		if (map.size === 0) this.guestBoardWorkers.delete(rk);
+		if (changed) this.broadcastBoardWorkers(agent, session);
+	}
+
+	private broadcastBoardWorkers(agent: string, session: string): void {
+		const boardWorkers = this.roomBoardWorkers(agent, session);
+		const hostBoardWorkers = this.hostBoardWorkersOf(agent, session);
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session || this.boardAccessOf(g.id) === "none") continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) {
+				if (conn.channel.isClosed) continue;
+				try {
+					conn.channel.notify("share.board_workers", { boardWorkers });
+				} catch {}
+			}
+		}
+		this.bus?.publish(
+			"pine/share-event",
+			{ agent, session, kind: "board_workers", boardWorkers, hostBoardWorkers },
+			{ source: "shares", persist: false },
+		);
+		this.emitChanged(agent, session);
+	}
+
+	private wakeHostBoardWorkers(agent: string, session: string, boardName: string, boardScope: "local" | "agent"): void {
+		const rk = this.roomKey(agent, session);
+		const list = this.roomSettings.get(rk)?.hostBoardWorkers;
+		if (!list?.length) return;
+		const norm = normalizeBoardWorkerScope(boardName, boardScope);
+		for (const cfg of list) {
+			if (!cfg.enabled) continue;
+			if (cfg.boardScope !== norm.boardScope || cfg.boardName !== norm.boardName) continue;
+			const wKey = boardWorkerKey(rk, cfg.boardScope, cfg.boardName, cfg.agentId);
+			const rt = this.hostBoardWorkerRuntime.get(wKey);
+			if (rt?.declinedSig) rt.declinedSig = undefined;
+			this.scheduleHostBoardWorkerCheck(agent, session, cfg, 150);
+		}
+	}
+
+	private scheduleHostBoardWorkerCheck(agent: string, session: string, cfg: HostBoardWorkerConfig, delayMs = 0): void {
+		const rk = this.roomKey(agent, session);
+		const wKey = boardWorkerKey(rk, cfg.boardScope, cfg.boardName, cfg.agentId);
+		if (this.hostBoardWorkerTimers.has(wKey)) {
+			if (delayMs > 0) return;
+			this.cancelHostBoardWorkerTimer(wKey);
+		}
+		const timer = setTimeout(() => {
+			this.hostBoardWorkerTimers.delete(wKey);
+			void this.runHostBoardWorkerCheck(agent, session, cfg);
+		}, Math.max(0, delayMs));
+		timer.unref();
+		this.hostBoardWorkerTimers.set(wKey, timer);
+	}
+
+	private async runHostBoardWorkerCheck(agent: string, session: string, cfg: HostBoardWorkerConfig): Promise<void> {
+		const boards = this.provider?.boards;
+		if (!boards || !this.provider?.runHostBoardWorkerTurn) return;
+		const rk = this.roomKey(agent, session);
+		const liveCfg = this.roomSettings.get(rk)?.hostBoardWorkers?.find(
+			(w) => w.boardScope === cfg.boardScope && w.boardName === cfg.boardName,
+		);
+		if (!liveCfg?.enabled) return;
+		const board =
+			liveCfg.boardScope === "agent"
+				? boards.find("agent", agent, "", liveCfg.boardName)
+				: boards.find("local", agent, session, liveCfg.boardName);
+		if (!board) return;
+
+		const items = boards.items(board.id);
+		const otherHandles = this.roomAgents(agent, session)
+			.filter((a) => !(a.owner === "host" && a.id === agent))
+			.map((a) => a.handle || a.id);
+		const ready = readyTasksForAgent(items, agent, otherHandles);
+		if (!ready.length) return;
+
+		const readySig = readyTasksSignature(ready);
+		const wKey = boardWorkerKey(rk, liveCfg.boardScope, liveCfg.boardName, agent);
+		const rt = this.hostBoardWorkerRuntime.get(wKey) ?? emptyBoardWorkerRuntime();
+		const now = this.now();
+		const decision = canStartBoardWorkerTurn(rt, now, readySig);
+		if (!decision.ok) {
+			if ((decision.reason === "cooldown" || decision.reason === "min_gap" || decision.reason === "budget") && decision.waitMs) {
+				this.scheduleHostBoardWorkerCheck(agent, session, liveCfg, decision.waitMs + 50);
+			}
+			return;
+		}
+
+		const readyIds = new Set(ready.map((t) => t.id));
+		const hasUntrustedReady = ready.some((t) => t.trust !== "owner" || Boolean(t.tainted));
+		const startedRt = markBoardWorkerStarted(rt, now, ready[0]?.id, ready[0]?.text.slice(0, 80));
+		this.hostBoardWorkerRuntime.set(wKey, startedRt);
+		const ac = new AbortController();
+		this.hostBoardWorkerAbort.set(wKey, ac);
+		this.broadcastBoardWorkers(agent, session);
+
+		const info = this.provider.conversationInfo(agent, session);
+		const boardLabel = liveCfg.boardName || info?.name || session || "Shared board";
+		const prompt = formatBoardWorkerPrompt({
+			agentId: agent,
+			boardName: liveCfg.boardName,
+			boardLabel,
+			hostName: this.hostNameOf(),
+			readyTasks: ready,
+			isRemote: false,
+		});
+
+		let taskId: number | undefined;
+		let runError: string | undefined;
+		try {
+			const res = await this.provider.runHostBoardWorkerTurn({
+				agent,
+				session,
+				boardLabel,
+				prompt,
+				...(hasUntrustedReady ? { tainted: `collaborator task on shared board "${boardLabel}"` } : {}),
+				signal: ac.signal,
+			});
+			taskId = res.taskId;
+			if (res.status === "failed") runError = res.error || "host board worker turn failed";
+		} catch (err) {
+			if (!ac.signal.aborted) runError = err instanceof Error ? err.message : String(err);
+		} finally {
+			this.hostBoardWorkerAbort.delete(wKey);
+		}
+
+		const curCfg = this.roomSettings.get(rk)?.hostBoardWorkers?.find(
+			(w) => w.boardScope === liveCfg.boardScope && w.boardName === liveCfg.boardName,
+		);
+		if (!curCfg?.enabled) {
+			this.hostBoardWorkerRuntime.delete(wKey);
+			this.broadcastBoardWorkers(agent, session);
+			return;
+		}
+
+		const curRt = this.hostBoardWorkerRuntime.get(wKey) ?? startedRt;
+		const endNow = this.now();
+		let nextRt: BoardWorkerRuntime;
+		let settledOutcome: "done" | "failed" | "blocked" | "open" | undefined;
+		if (ac.signal.aborted && !runError) {
+			nextRt = { ...curRt, active: false, activeTaskId: undefined, activeTaskLabel: undefined, lastEndedAt: endNow };
+		} else if (runError) {
+			nextRt = markBoardWorkerFailed(curRt, endNow, runError);
+		} else {
+			const afterItems = boards.items(board.id);
+			let claimedAny = false;
+			for (const item of afterItems) {
+				if (taskId !== undefined && item.run === taskId) {
+					claimedAny = true;
+					break;
+				}
+				if (readyIds.has(item.id) && item.state !== "open") {
+					claimedAny = true;
+					if (item.state === "done" || item.state === "failed" || item.state === "blocked") {
+						settledOutcome = item.state;
+					}
+				}
+			}
+			nextRt = markBoardWorkerFinished(curRt, endNow, {
+				claimedAny,
+				settledOutcome,
+				readySig,
+			});
+		}
+		this.hostBoardWorkerRuntime.set(wKey, nextRt);
+		this.broadcastBoardWorkers(agent, session);
+		const st = this.hostBoardWorkersOf(agent, session).find(
+			(s) => s.boardScope === curCfg.boardScope && s.boardName === curCfg.boardName,
+		);
+		if (st?.state === "cooldown" && nextRt.cooldownUntil) {
+			this.scheduleHostBoardWorkerCheck(agent, session, curCfg, Math.max(500, nextRt.cooldownUntil - endNow + 50));
+		} else if (st?.state === "watching" && settledOutcome === "done") {
+			this.scheduleHostBoardWorkerCheck(agent, session, curCfg, 1_600);
 		}
 	}
 
@@ -2563,6 +3058,10 @@ export class ShareManager {
 			if (exposedBoards.length) c.exposedBoards = exposedBoards;
 			const available = this.availableAgentBoards(c.agent);
 			if (available.length) c.availableAgentBoards = available;
+			const bw = this.roomBoardWorkers(c.agent, c.session);
+			if (bw.length) c.boardWorkers = bw;
+			const hbw = this.hostBoardWorkersOf(c.agent, c.session);
+			if (hbw.length) c.hostBoardWorkers = hbw;
 		}
 		return [...byConv.values()];
 	}
@@ -2681,9 +3180,10 @@ export class ShareManager {
 			g.broughtAgents = undefined;
 		}
 		this.save();
-		// Immediately release board leases and in-flight uploads when demoting out of collaborator access.
+		// Immediately release board leases, guest worker presence, and in-flight uploads when demoting out of collaborator access.
 		if (this.boardAccessOf(g.id) === "none") {
 			this.releaseRemoteBoardGrant(g.id);
+			this.clearGuestBoardWorkers(g.agent, g.session, g.id);
 			this.artifactUploads.abortGrant(g.id);
 		}
 		// Demoting to viewer stops active chat/A2A work while keeping the WebRTC channel open in read-only mode.
@@ -2731,6 +3231,7 @@ export class ShareManager {
 		this.save();
 		this.rejectPendingGuestA2ATasks(id, new PeerError("forbidden", "share grant revoked"));
 		this.releaseRemoteBoardGrant(id);
+		this.clearGuestBoardWorkers(g.agent, g.session, id);
 		this.artifactUploads.abortGrant(id);
 		this.artifacts.revokeGrant(id);
 		try {
@@ -2763,6 +3264,7 @@ export class ShareManager {
 				revokedGrants++;
 			}
 		}
+		this.disarmHostBoardWorkers(agent, session);
 		const removedRoom = this.roomSettings.delete(this.roomKey(agent, session));
 		if (revokedInvites || revokedGrants || removedRoom) {
 			this.save();
@@ -3231,6 +3733,8 @@ export class ShareManager {
 				if (exposedBoards.length) snapshot.exposedBoards = exposedBoards;
 				if (this.boardAccessOf(current.id) !== "none") {
 					snapshot.boards = this.listRoomBoardBriefs(current.agent, current.session);
+					const bw = this.roomBoardWorkers(current.agent, current.session);
+					if (bw.length) snapshot.boardWorkers = bw;
 				}
 				conn.allowedMedia = allowedMedia;
 				conn.wsMedia = wsMedia;
@@ -4353,7 +4857,12 @@ export class ShareManager {
 					}
 					return undefined;
 				};
-				const requireRoomBoardItem = (rawId: unknown, expectedBoardId?: number, expectedBoardName?: string) => {
+				const requireRoomBoardItem = (
+					rawId: unknown,
+					expectedBoardId?: number,
+					expectedBoardName?: string,
+					expectedBoardScope?: "local" | "agent",
+				) => {
 					const id = Number(rawId);
 					if (!Number.isInteger(id) || id <= 0) throw new PeerError("bad_request", "valid item id required");
 					const item = boards.item(id);
@@ -4366,6 +4875,9 @@ export class ShareManager {
 					}
 					if (expectedBoardName !== undefined && roomBoard.name !== expectedBoardName) {
 						throw new PeerError("forbidden", `item #${id} is not on board "${expectedBoardName}"`);
+					}
+					if (expectedBoardScope !== undefined && roomBoard.scope !== expectedBoardScope) {
+						throw new PeerError("forbidden", `item #${id} is not on the requested ${expectedBoardScope} board`);
 					}
 					return { roomBoard, item };
 				};
@@ -4467,7 +4979,7 @@ export class ShareManager {
 					let roomBoard: Board | undefined;
 					let taskId: number | undefined;
 					if (p.id !== undefined) {
-						const resolved = requireRoomBoardItem(p.id, undefined, hasBoardParam ? wantedName : undefined);
+						const resolved = requireRoomBoardItem(p.id, undefined, hasBoardParam ? wantedName : undefined, scopeHint);
 						roomBoard = resolved.roomBoard;
 						taskId = resolved.item.id;
 					} else {
@@ -4630,6 +5142,10 @@ export class ShareManager {
 				this.releaseRemoteBoardRun(current.id, p?.runKey);
 				return;
 			}
+			if (method === "share.board_worker") {
+				this.updateGuestBoardWorker(current, params);
+				return;
+			}
 			handlePresence(current, method, params);
 		});
 
@@ -4712,6 +5228,9 @@ export class ShareManager {
 				for (const ba of g.broughtAgents ?? []) {
 					this.setRoomAgentWorking(g.agent, g.session, { agentId: ba.id, ownerName: g.device, grantId: g.id, active: false });
 				}
+				if (!this.liveByGrant.has(grant.id)) {
+					this.clearGuestBoardWorkers(g.agent, g.session, g.id);
+				}
 				if (g.broughtAgents?.length) this.notifyAgentsChanged(g.agent, g.session);
 				else this.emitChanged(g.agent, g.session);
 			}
@@ -4776,6 +5295,12 @@ export class ShareManager {
 		}
 		for (const cancel of this.remoteBoardDisconnectTimers.values()) cancel();
 		this.remoteBoardDisconnectTimers.clear();
+		for (const ac of this.hostBoardWorkerAbort.values()) ac.abort();
+		this.hostBoardWorkerAbort.clear();
+		for (const t of this.hostBoardWorkerTimers.values()) clearTimeout(t);
+		this.hostBoardWorkerTimers.clear();
+		this.hostBoardWorkerRuntime.clear();
+		this.guestBoardWorkers.clear();
 		for (const [grantId, set] of [...this.liveByGrant]) {
 			try {
 				this.provider?.a2a?.cancelGrant(grantId);

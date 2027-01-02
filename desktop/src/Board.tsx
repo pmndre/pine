@@ -24,6 +24,7 @@ import { type BoardOverallTask, boardOverallProgress, sortBoardTasks } from "../
 import { boardMentionToken } from "../../src/board-mentions.ts";
 import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView, media } from "./api.ts";
 import { BoardItemArtifacts } from "./ArtifactsView.tsx";
+import { BoardWorkersBar } from "@/components/board-workers-bar";
 import { store, type Tab, useModel } from "./model.ts";
 import { ago, plural } from "./text.ts";
 import { useLoad } from "./use-load.ts";
@@ -38,12 +39,25 @@ export const boardLabel = (b: BoardBrief) =>
 		: b.scope === "agent"
 			? b.agent
 				? `${b.name} · all of ${b.agent}'s conversations`
-				: `${b.name} · exposed`
+				: `${b.name} · shared`
 			: b.name || "This conversation";
+
+/** Format an actor identifier like `pine-reels:Paul` cleanly as `pine-reels (Paul)`. */
+function formatBoardActor(actor: string | undefined): string {
+	if (!actor) return "An agent";
+	const idx = actor.indexOf(":");
+	if (idx > 0 && idx < actor.length - 1) {
+		return `${actor.slice(0, idx)} (${actor.slice(idx + 1)})`;
+	}
+	return actor;
+}
 
 /** Where a task stands, in a few words. */
 export function taskLine(t: BoardItem): string {
-	if (t.state === "taken") return t.sub ? `A sub-agent of ${t.holder ?? "the agent"} is working on it` : `${t.holder ?? "An agent"} is working on it`;
+	if (t.state === "taken") {
+		const who = formatBoardActor(t.holder);
+		return t.sub ? `A sub-agent of ${who} is working on it` : `${who} is working on it`;
+	}
 	if (t.state === "open") return t.waits.length ? `Waiting for ${t.waits.map((w) => `#${w}`).join(", ")}` : "Open";
 	return t.state === "done" ? "Done" : t.state === "failed" ? "Failed" : "Waiting for an answer";
 }
@@ -321,7 +335,19 @@ export function BoardList({
 						))}
 					</div>
 				) : null}
-				{!view.tasks.length && !loose.length ? <Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Nothing on this board yet</EmptyTitle><EmptyDescription>Add a task below, or ask the agent to split a job among sub-agents.</EmptyDescription></EmptyHeader></Empty> : null}
+				{!view.tasks.length && !loose.length ? (
+					<Empty>
+						<EmptyHeader>
+							<EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia>
+							<EmptyTitle>Nothing on this board yet</EmptyTitle>
+							<EmptyDescription>
+								{readOnlyAdmin
+									? "Add a task below for anyone in this room to pick up."
+									: "Add a task below, or ask an agent to start breaking down the job."}
+							</EmptyDescription>
+						</EmptyHeader>
+					</Empty>
+				) : null}
 			</ScrollContent>
 		</ScrollArea>
 	);
@@ -569,6 +595,13 @@ export function BoardTab({ tab }: { tab: Tab }) {
 				</div>
 				{current ? <BoardProgressBar tasks={current.tasks} /> : null}
 			</div>
+			<BoardWorkersBar
+				tab={tab}
+				board={board}
+				isLiveShare={isLiveShare}
+				liveShare={liveShare}
+				boardLabel={boardLabel(board)}
+			/>
 			{isOfflineCached ? (
 				<div
 					data-slot="board-offline-banner"
