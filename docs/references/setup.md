@@ -184,7 +184,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `mcp_servers` | Any | Lists active MCP servers, scope, connection/tool status, and other-conversation servers |
 | `add_mcp_server` | Any (main: `global`) | `name`, `url` or `command`, [`secrets`], [`description`], [`scope`]. Remote https URL or local sandboxed command (`secrets` = env var names prompted via dialog). Re-adding a `local` server with `scope: "agent"` promotes it ([mcp.md](mcp.md)) |
 | `remove_mcp_server` | Any (main: `global`) | `name`. Removes a server and its tools from the next message |
-| `sign_in_mcp_server` | Main | `name`, [`agent`]. Opens remote MCP OAuth sign-in on pine's host browser; same as `pine mcp login <name>` |
+| `sign_in_mcp_server` | Any (main: `agent`) | `name`, [`agent`]. Opens remote MCP OAuth sign-in on pine's host browser; same as `pine mcp login <name>` |
 | `skills` | Any | Lists active skills, scope, kind, skill folders, and other-conversation skills |
 | `add_skill` | Any (main: `global`) | `name`, `description`, `instructions`, [`files`], [`scope`] — writes/replaces a pine-managed read-only skill (copies workspace `files` folder). Or `folder` alone — registers an editable workspace skill folder (agent-scoped only) ([agents.md](agents.md)) |
 | `remove_skill` | Any (main: `global`) | `name` (deletes managed skill) or `folder` (unregisters skill folder; files stay) |

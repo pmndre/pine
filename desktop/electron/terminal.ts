@@ -14,7 +14,7 @@ import path from "node:path";
 import type { IPty } from "node-pty";
 import { withoutFds } from "./fds.ts";
 import { named, onPath } from "./service.ts";
-import { type Mark, MarkReader, type ShellKind, withHooks } from "./shell-hooks.ts";
+import { ensurePineBin, type Mark, MarkReader, type ShellKind, withHooks } from "./shell-hooks.ts";
 import { runnable } from "../src/runnable.ts";
 
 /** How much of what a shell printed is kept for a page that opens it again. */
@@ -195,6 +195,8 @@ export interface TerminalOptions {
 	hooks: string;
 	/** The shell to run; the owner's own (`ownShell`) when not given. A shell named here (tests) reads none of the owner's startup files. */
 	shell?: string[];
+	/** The argv of this app's own pine CLI, placed first on PATH inside the embedded terminal. */
+	pine?: () => Promise<string[] | undefined>;
 	/** After how long a block that runs on is said to be running (tests make it short). */
 	stillRunningMs?: number;
 }
@@ -254,7 +256,16 @@ export class Terminals {
 		if (raced) return { kept: raced.kept, cwd: raced.cwd, fresh: false };
 		const pty = ptyModule();
 		const [file, ...args] = this.opts.shell ?? ownShell(env);
-		const launch = withHooks(file, args, env, this.opts.hooks, Boolean(this.opts.shell));
+		let pineBin: string | undefined;
+		if (!this.opts.shell && this.opts.pine) {
+			try {
+				const pineArgv = await this.opts.pine();
+				if (pineArgv?.length) pineBin = ensurePineBin(this.opts.hooks, pineArgv);
+			} catch {
+				// fall back to the host PATH if the app's pine CLI cannot be shimmed
+			}
+		}
+		const launch = withHooks(file, args, env, this.opts.hooks, Boolean(this.opts.shell), pineBin);
 		const dir = startIn(cwd);
 		// Without the app's open files (fds.ts): node-pty's fork on Linux keeps them, and so would whatever the owner starts in it.
 		const [program, ...argv] = withoutFds([launch.file, ...launch.args]);

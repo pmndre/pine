@@ -96,7 +96,7 @@ const WORKTREE_SUBAGENT_PARAM = 'Separate checkouts and branches of your folder\
 
 type WorktreeSpec = { mode: "auto" } | { mode: "names"; names: string[] };
 
-export const FOR_ANY_AGENT = ["cleanup", "sources", "subscribe", "unsubscribe", "add_source", "remove_source", "mcp_servers", "add_mcp_server", "remove_mcp_server", "schedules", "add_schedule", "remove_schedule", "skills", "add_skill", "remove_skill"];
+export const FOR_ANY_AGENT = ["cleanup", "sources", "subscribe", "unsubscribe", "add_source", "remove_source", "mcp_servers", "add_mcp_server", "remove_mcp_server", "sign_in_mcp_server", "schedules", "add_schedule", "remove_schedule", "skills", "add_skill", "remove_skill"];
 
 /** A file of an agent's, read without following a link: what lies there is the agent's to put. */
 function readOwn(file: string, max: number): string | undefined {
@@ -2821,12 +2821,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const tool = serverTool(mcpNamespace(name));
 						const count = names.filter((n) => n.startsWith(prefix)).length;
 						const whom = Object.hasOwn(agent.mcp, name) ? (sv.session ? "only this conversation has it" : "yours as an agent, in all your conversations") : "for all agents";
-						const state = !names.length ? `the server's tools are the actions of your tool "${tool}"` : count ? `connected: your tool "${tool}" has the server's ${count} ${count === 1 ? "tool" : "tools"} as actions` : `NOT connected: there is no tool "${tool}" in your tool list. It did not start, or it needs a sign-in`;
+						const state = !names.length ? `the server's tools are the actions of your tool "${tool}"` : count ? `connected: your tool "${tool}" has the server's ${count} ${count === 1 ? "tool" : "tools"} as actions` : `NOT connected: there is no tool "${tool}" in your tool list. It did not start, or it needs a sign-in${sv.url ? " (call sign_in_mcp_server)" : ""}`;
 						return `- ${name} (${targetOf(sv)})${sv.description ? `: ${sv.description}` : ""}\n    ${whom}; ${state}${sv.pine === "web" ? `\n    ${searchLine(cfg, sv, isMain)}` : ""}${sv.pine === "browser" && !profile.leaf ? `\n    ${browserLine()}` : ""}`;
 					});
 					const elsewhere = Object.entries(agent.mcp).filter(([, sv]) => sv.session && sv.session !== session && sv.enabled !== false);
 					const other = elsewhere.map(([name, sv]) => `- ${name} (${targetOf(sv)}): only your conversation "${sv.session}" has it. To have it here too, call add_mcp_server with the same name and scope "agent"; your owner is asked, and then all your conversations have it.`);
-					return ok(`${lines.length ? `Your MCP servers in this conversation:\n${lines.join("\n")}` : "This conversation has no MCP servers."}${other.length ? `\n\nNOT in this conversation:\n${other.join("\n")}` : ""}\n\nadd_mcp_server connects another one, remove_mcp_server takes one out.`);
+					return ok(`${lines.length ? `Your MCP servers in this conversation:\n${lines.join("\n")}` : "This conversation has no MCP servers."}${other.length ? `\n\nNOT in this conversation:\n${other.join("\n")}` : ""}\n\nadd_mcp_server connects another one, sign_in_mcp_server signs in to a remote one, remove_mcp_server takes one out.`);
 				},
 			}),
 			defineTool({
@@ -2931,7 +2931,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 								reply: r.task.reply,
 								label: `MCP server ${p.name} connected`,
 								shown: "",
-								prompt: `[pine: the MCP server "${p.name}" that you added is connected now. Your tool list has changed since your last answer: it has the tool "${serverTool(mcpNamespace(p.name))}" now, whose actions are the server's tools. What you said before about the server's tools not being there is out of date. Go on with what your owner asked for. If the server needs a sign-in and has an action for it (login, sign_in), use that action; do not ask your owner to run a command for it. If there is no tool "${serverTool(mcpNamespace(p.name))}" in your list, the server did not start or still needs a sign-in: say that plainly${p.command ? ", and run the server's command in your shell to see what it prints" : ""}.]`,
+								prompt: `[pine: the MCP server "${p.name}" that you added is connected now. Your tool list has changed since your last answer: it has the tool "${serverTool(mcpNamespace(p.name))}" now, whose actions are the server's tools. What you said before about the server's tools not being there is out of date. Go on with what your owner asked for. If the server needs a sign-in and has an action for it (login, sign_in), use that action; do not ask your owner to run a command for it. If there is no tool "${serverTool(mcpNamespace(p.name))}" in your list, the server did not start or still needs a sign-in: ${p.command ? "say that plainly, and run the server's command in your shell to see what it prints" : "call sign_in_mcp_server so your owner can sign in in the browser, or say that plainly"}.]`,
 							});
 							goesOn = true;
 						} catch {
@@ -2942,9 +2942,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					// has the tools. Asked to sign in before that, it gives the owner a command to run, and then signs in anyway.
 					const signIn = p.command
 						? `Do not sign in yet, and do not give your owner a command for it: many servers have a sign-in action of their own, which you will see then. Only if the server needs a sign-in and has no such action, run the command its documentation names for it (often the same command with "login" at the end) in your shell, and give your owner the link it prints.`
-						: isMain
-							? `If the server requires sign-in, they stay missing until your owner signs in: with sign_in_mcp_server, which you start and they finish in the browser, or with Sign in under Settings > MCP servers.`
-							: `If the server requires sign-in, they stay missing until your owner signs in: Sign in under Settings > MCP servers, /mcp login ${p.name} in the terminal UI, or "pine mcp login ${p.name}" in a shell. Tell them that.`;
+						: `If the server requires sign-in, they stay missing until your owner signs in: with sign_in_mcp_server, which you start and they finish in the browser, or with Sign in under Settings > MCP servers.`;
 					const when = goesOn
 						? `You do not have the server's tools in this turn yet. Finish what else there is to do now and end your turn with one short line: pine calls you again at once, in this same conversation, and then the tools are in your tool list. Do not tell your owner to start a new chat or to send another message`
 						: `The server's tools are available from your next message on, in this same conversation`;
@@ -2972,6 +2970,34 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					removeServer(cfg, name, own ? agent.id : undefined);
 					await manager.refreshSessions(own ? [agent.id] : undefined);
 					return ok(`Removed the MCP server "${name}". The server's tools are gone from your next message on.`);
+				},
+			}),
+			defineTool({
+				name: "sign_in_mcp_server",
+				label: "Sign in to an MCP server",
+				description: "Sign in to a remote MCP server that needs one (its tools stay missing until then), when your owner asks or after add_mcp_server said it needs a sign-in. pine runs the server's sign-in: your owner confirms it, and a page opens in the browser of the computer pine runs on, where they sign in. The token is kept by pine; you never see it. Only for a remote server (an https address); a local one signs in by its own command.",
+				parameters: Type.Object({
+					name: Type.String({ description: "The server's name, as mcp_servers lists it" }),
+				}),
+				execute: async (_id, p, signal) => {
+					run();
+					// Non-main agents (and main acting on behalf of a specific agent via FOR_ANY_AGENT)
+					// can only sign in to servers visible in that agent's conversation; main without
+					// "agent" can also sign in to any configured server by name.
+					const visible = effectiveMcp(cfg, agent, here());
+					const visibleName = Object.keys(visible).find((n) => n === p.name) ?? Object.keys(visible).find((n) => mcpNamespace(n) === mcpNamespace(p.name));
+					const name = visibleName ?? (isMain && !behalf ? p.name : undefined);
+					const server = visibleName ? visible[visibleName] : isMain && !behalf ? findServer(cfg, p.name) : undefined;
+					if (!name || !server) throw new Error(`there is no MCP server "${p.name}". Yours: ${Object.keys(visible).join(", ") || "none"}`);
+					if (!server.url) throw new Error(`"${name}" is a local server: it has no sign-in of pine's. If it needs one, the server's documentation names the command for it`);
+					const decision = await confirm("sign_in_mcp_server", `sign in to the MCP server "${name}" at ${server.url}\nA page opens in the browser of the computer pine runs on: sign in there. pine keeps the token; the agent never sees it.`, "this gives pine access to a service in your name", signal);
+					if (!decision.allow) throw new Error(`not signed in (${decision.by}). Do not retry; tell your owner they can press Sign in on the server's row under Settings > MCP servers, or run: pine mcp login ${name}`);
+					const done = await piMcp(cfg, { [name]: server }, ["login", name], { capture: true });
+					// Conversations that began before the sign-in get the server's tools with their next message.
+					if (done.code === 0) await manager.refreshSessions();
+					const said = truncate(done.out.trim(), 1500);
+					if (done.code !== 0) throw new Error(`the sign-in did not finish (exit ${done.code})${said ? `:\n${said}` : ""}`);
+					return ok(`Signed in to "${name}".${said ? `\n${said}` : ""} The server's tools are there from the next message on.`);
 				},
 			}),
 		);
@@ -3732,30 +3758,6 @@ ${found.description}`,
 						await logout(cfg, p.provider, () => {});
 						await manager.reloadModels();
 						return ok(`Signed out of ${p.provider}.${users.length ? ` ${users.join(", ")} used it: give ${users.length === 1 ? "it" : "them"} another model (set_setting defaults.model, update_agent "model") if your owner wants.` : ""}`);
-					},
-				}),
-				defineTool({
-					name: "sign_in_mcp_server",
-					label: "Sign in to an MCP server",
-					description: "Sign in to a remote MCP server that needs one (its tools stay missing until then), when your owner asks or after add_mcp_server said it needs a sign-in. pine runs the server's sign-in: your owner confirms it, and a page opens in the browser of the computer pine runs on, where they sign in. The token is kept by pine; you never see it. Only for a remote server (an https address); a local one signs in by its own command.",
-					parameters: Type.Object({
-						name: Type.String({ description: "The server's name, as mcp_servers lists it" }),
-						agent: Type.Optional(Type.String({ description: "The agent the server belongs to, when it is one agent's own and not for all agents" })),
-					}),
-					execute: async (_id, p, signal) => {
-						run();
-						if (p.agent && !cfg.agents[p.agent]) throw new Error(`there is no agent "${p.agent}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
-						const server = findServer(cfg, p.name, p.agent);
-						if (!server) throw new Error(`there is no MCP server "${p.name}"${p.agent ? ` of ${p.agent}` : ""}. mcp_servers lists them`);
-						if (!server.url) throw new Error(`"${p.name}" is a local server: it has no sign-in of pine's. If it needs one, the server's documentation names the command for it`);
-						const decision = await confirm("sign_in_mcp_server", `sign in to the MCP server "${p.name}" at ${server.url}\nA page opens in the browser of the computer pine runs on: sign in there. pine keeps the token; the agent never sees it.`, "this gives pine access to a service in your name", signal);
-						if (!decision.allow) throw new Error(`not signed in (${decision.by}). Do not retry; tell your owner they can press Sign in on the server's row under Settings > MCP servers, or run: pine mcp login ${p.name}`);
-						const done = await piMcp(cfg, { [p.name]: server }, ["login", p.name], { capture: true });
-						// Conversations that began before the sign-in get the server's tools with their next message.
-						if (done.code === 0) await manager.refreshSessions();
-						const said = truncate(done.out.trim(), 1500);
-						if (done.code !== 0) throw new Error(`the sign-in did not finish (exit ${done.code})${said ? `:\n${said}` : ""}`);
-						return ok(`Signed in to "${p.name}".${said ? `\n${said}` : ""} The server's tools are there from the next message on.`);
 					},
 				}),
 			);
