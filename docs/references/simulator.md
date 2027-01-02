@@ -13,8 +13,8 @@ Everything stays lazy until you use it: Pine never probes Xcode or the Android S
 
 ## apksim, an emulator, or a phone
 
-- **apksim** (`sim_run_apk`): the default for your own app's screens across many devices and variations (sizes, dark theme, font scale, locale, TV, Wear). A device starts in about a second, needs about 0.5 GB instead of an emulator's 4 GB, and many run at once. It is Android 17 (API 37) only, so the app must target Android 17 (API 37) at minimum; it says nothing about older Android versions.
-- **An emulator** (`sim_boot`, adb): anything beyond one app's own screens. Google Play services (fused location, Maps, Firebase that needs them), other apps and deep links between apps, permission dialogs (apksim starts with permissions granted), going offline, background and lifecycle, the home screen and notifications, other Android versions, and minified release builds.
+- **apksim** (`sim_run_apk`): the default for your own native app's screens across many devices and variations (sizes, dark theme, font scale, locale, TV, Wear). A device starts in about a second, needs about 0.5 GB instead of an emulator's 4 GB, and many run at once. It runs on an Android 17 (API 37) runtime — APKs targeting older SDKs work too, though it doesn't test older Android versions.
+- **An emulator** (`sim_boot`, adb): anything beyond one native app's screens. WebView/Capacitor apps (apksim's bundled Chromium WebView is unstable), Google Play services (fused location, Maps, Firebase that needs them), other apps and deep links between apps, permission dialogs (apksim starts with permissions granted), going offline, background and lifecycle, the home screen and notifications, older Android versions, and minified release builds.
 - **A connected phone** (`sim_boot`, USB or Wi-Fi adb): real hardware (Bluetooth, NFC, camera, GPS), true performance (apksim's timings do not predict a device's), and a last check before a release.
 
 ## Tools

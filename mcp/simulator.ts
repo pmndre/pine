@@ -1487,12 +1487,15 @@ function buildTools(runtime: SimulatorRuntime, images: boolean): McpTool[] {
 				if (missing?.ios) lines.push(`iOS note: ${missing.ios}`);
 				if (missing?.android) lines.push(`Android note: ${missing.android}`);
 				if (missing?.apksim) lines.push(`apksim note: ${missing.apksim}`);
+				else if ((p === "all" || p === "android") && apksimHostSupported()) {
+					lines.push("apksim: ready — use sim_run_apk with an .apk path to run native Android apps on one or more devices without booting an emulator (use sim_boot for WebView/Capacitor apps, Play services, or older Android versions).");
+				}
 				return lines.join("\n");
 			},
 		},
 		{
 			name: "sim_boot",
-			description: "Boot or attach to an iOS Simulator, Android Emulator (headless), or connected Android phone and show it in the Simulator pane. For one app's screens on many Android devices use sim_run_apk (apksim); use an emulator or phone for Play services, other apps, permission dialogs, notifications, other Android versions, or real hardware.",
+			description: "Boot or attach to an iOS Simulator, Android Emulator (headless), or connected Android phone and show it in the Simulator pane. For one native app's screens on many Android devices use sim_run_apk (apksim); use an emulator or phone for WebView/Capacitor apps, Play services, other apps, permission dialogs, notifications, older Android versions, or real hardware.",
 			inputSchema: {
 				type: "object",
 				properties: {
@@ -1513,7 +1516,7 @@ function buildTools(runtime: SimulatorRuntime, images: boolean): McpTool[] {
 		{
 			name: "sim_run_apk",
 			description:
-				"Run an .apk natively with apksim (no emulator; Macs with Apple silicon; Android 17 / API 37 only, so the app must target it) on a group of devices shown side by side in the Simulator pane. The first device is the app's primary: it keeps the app's data (sign in there once). Every other device is a follower: a throwaway copy of the primary's data on another device, removed when it stops. Running a new build (same .apk path after a rebuild) restarts every device in place with it, each keeping its data: call sim_run_apk again, not sim_boot. Groups: mobile (phone, foldable, tablet), wear (large watch, small watch), tv (720p, 1080p, 4K), or any single profile. overlay adds variations to every device, each combination one device, e.g. {\"night\": [false, true], \"fontScale\": [1, 1.3]}.",
+				"Run an .apk natively with apksim (no emulator; Macs with Apple silicon; runs on an Android 17 / API 37 runtime and works with APKs targeting older SDKs too, though WebView/Capacitor apps should use sim_boot) on a group of devices shown side by side in the Simulator pane. The first device is the app's primary: it keeps the app's data (sign in there once). Every other device is a follower: a throwaway copy of the primary's data on another device, removed when it stops. Running a new build (same .apk path after a rebuild) restarts every device in place with it, each keeping its data: call sim_run_apk again, not sim_boot. Groups: mobile (phone, foldable, tablet), wear (large watch, small watch), tv (720p, 1080p, 4K), or any single profile. overlay adds variations to every device, each combination one device, e.g. {\"night\": [false, true], \"fontScale\": [1, 1.3]}.",
 			inputSchema: {
 				type: "object",
 				required: ["path"],
