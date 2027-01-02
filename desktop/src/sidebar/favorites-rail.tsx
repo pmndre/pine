@@ -22,7 +22,7 @@ import {
 	StarIcon,
 	ZapIcon,
 } from "lucide-react";
-import { type CSSProperties, useId, useState } from "react";
+import { type CSSProperties, memo, useId, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -238,7 +238,7 @@ function ViewTile({
  * One draggable 52 px vertical icon strip for one-click access to pinned agents, folders,
  * and configurable sidebar views, ending with a `+` popover to pin items or save the active view.
  */
-export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boolean; standalone?: boolean; onActivate?: () => void }) {
+export const FavoritesRail = memo(function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boolean; standalone?: boolean; onActivate?: () => void }) {
 	const s = useModel(store);
 	const items = s.resolvedFavorites();
 	const activeId = s.activeFavoriteId();
@@ -515,7 +515,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			{editing ? <EditFavoriteDialog favorite={editing} onClose={() => setEditing(undefined)} /> : null}
 		</aside>
 	);
-}
+});
 
 /** Bottom `+` button and popover for pinning an agent, folder, quick preset, or snapshotting the active sidebar view. */
 function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {

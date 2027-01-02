@@ -8,7 +8,7 @@ import {
 	MinusIcon,
 	XIcon,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -681,7 +681,7 @@ function DrawerRow({
  * questionnaire across all agents in one universal format (agent, group, folder/branch, session),
  * with type filter tabs and Select All / Deselect All bulk triage for yes/no permissions.
  */
-export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = {}) {
+export const AttentionDrawer = memo(function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = {}) {
 	const s = useModel(store);
 	const presence = useAnimatedPresence(s.attentionOpen, 220);
 	const strip = useTabStrip(s.attentionFilter, true);
@@ -942,4 +942,4 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 			</div>
 		</div>
 	);
-}
+});

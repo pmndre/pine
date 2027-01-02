@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
@@ -33,6 +33,7 @@ import { SimulatorView } from "./Simulator.tsx";
 import { bridge, type BrowserRoomAudio, type ShareAnchor } from "./bridge.ts";
 import { codeTabOf, resolveCodeDock } from "./code-dock.ts";
 import * as dock from "./dock.ts";
+import { rootFontSize } from "./lib/rem.ts";
 import { isCodeTab, type CodeTabName } from "../electron/window-layout.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
 import { BROWSER_AUDIO, changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
@@ -1112,7 +1113,14 @@ const CODE_TAB_LABELS: Record<CodeTabName, string> = {
 };
 
 /** Header bar height for each Code pane split group (h-10 = 2.5rem, matching SideSheet's 40px bar at 16px root). */
-const codeBarHeight = () => 2.5 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+const codeBarHeight = () => 2.5 * rootFontSize();
+/** Full-bleed affine root rect for `dock.cssLayout` inside `[data-slot=code-dock]`. */
+const CODE_ROOT_CSS: dock.CssRect = {
+	x: { scale: 0, offset: 0 },
+	y: { scale: 0, offset: 0 },
+	width: { scale: 1, offset: 0 },
+	height: { scale: 1, offset: 0 },
+};
 /** Hit strip width between split panes inside CodePanel (1px hairline centered inside a 5px seam outside HostedPage bounds). */
 const CODE_GAP = 5;
 /** Minimum dimensions per split group inside the Code pane. */
@@ -1457,9 +1465,28 @@ function CodeGroupBar({
 }
 
 /** Resize divider between two Code pane split groups: 1px hairline at rest inside a 5px hit strip, 2px on hover/drag. */
-function CodeEdge({ h, childIds }: { h: dock.Handle; childIds: string[] }) {
-	const row = h.dir === "row";
-	const by = (px: number) => store.resizeCodeSplit(h.split, childIds, dock.dragEdge(h.sizes, h.index, px, h.length, h.least), true);
+function CodeEdge({
+	split,
+	index,
+	dir,
+	sizes,
+	style,
+	resolve,
+	childIds,
+}: {
+	split: string;
+	index: number;
+	dir: dock.Split["dir"];
+	sizes: number[];
+	style: CSSProperties;
+	resolve: () => dock.Handle | undefined;
+	childIds: string[];
+}) {
+	const row = dir === "row";
+	const by = (px: number) => {
+		const h = resolve();
+		if (h) store.resizeCodeSplit(h.split, childIds, dock.dragEdge(h.sizes, h.index, px, h.length, h.least), true);
+	};
 	const drag = useRef<{ pointer: number; start: number; edge: dock.Handle; sizes: number[] }>(undefined);
 	const resize = (e: React.PointerEvent<HTMLDivElement>) => {
 		const held = drag.current;
@@ -1476,12 +1503,12 @@ function CodeEdge({ h, childIds }: { h: dock.Handle; childIds: string[] }) {
 	return (
 		<div
 			data-slot="code-dock-edge"
-			data-split={h.split}
+			data-split={split}
 			role="separator"
 			tabIndex={0}
 			aria-label="Resize code pane split"
 			aria-orientation={row ? "vertical" : "horizontal"}
-			aria-valuenow={Math.round(100 * h.sizes.slice(0, h.index + 1).reduce((sum, s) => sum + s, 0))}
+			aria-valuenow={Math.round(100 * sizes.slice(0, index + 1).reduce((sum, s) => sum + s, 0))}
 			onKeyDown={(e) => {
 				const step = e.shiftKey ? 80 : 16;
 				const keys: Record<string, number> = row ? { ArrowLeft: -step, ArrowRight: step } : { ArrowUp: -step, ArrowDown: step };
@@ -1496,9 +1523,11 @@ function CodeEdge({ h, childIds }: { h: dock.Handle; childIds: string[] }) {
 					? "cursor-col-resize after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 hover:after:w-0.5 active:after:w-0.5"
 					: "cursor-row-resize after:inset-x-0 after:top-1/2 after:h-px after:-translate-y-1/2 hover:after:h-0.5 active:after:h-0.5",
 			)}
-			style={{ left: h.rect.x, top: h.rect.y, width: h.rect.width, height: h.rect.height }}
+			style={style}
 			onPointerDown={(e) => {
 				if (e.button !== 0 || drag.current) return;
+				const h = resolve();
+				if (!h) return;
 				e.preventDefault();
 				e.currentTarget.setPointerCapture(e.pointerId);
 				drag.current = { pointer: e.pointerId, start: row ? e.clientX : e.clientY, edge: h, sizes: h.sizes };
@@ -1507,7 +1536,7 @@ function CodeEdge({ h, childIds }: { h: dock.Handle; childIds: string[] }) {
 			onPointerUp={resize}
 			onPointerCancel={resize}
 			onLostPointerCapture={resize}
-			onDoubleClick={() => store.resizeCodeSplit(h.split, childIds, childIds.map(() => 1), true)}
+			onDoubleClick={() => store.resizeCodeSplit(split, childIds, childIds.map(() => 1), true)}
 		/>
 	);
 }
@@ -1695,26 +1724,36 @@ function CodeToolBody({
 	return <Running tab={tab} />;
 }
 
-export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }) {
+type CodeMetrics =
+	| { mode: "css"; valid: dock.CssRange }
+	| { mode: "px"; width: number; height: number };
+
+const sameCodeBound = (a: number, b: number) => a === b || (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 1e-4);
+
+const sameCodeMetrics = (a: CodeMetrics | undefined, b: CodeMetrics | undefined): boolean => {
+	if (a === b) return true;
+	if (!a || !b || a.mode !== b.mode) return false;
+	if (a.mode === "css" && b.mode === "css") {
+		return (
+			sameCodeBound(a.valid.minWidth, b.valid.minWidth) &&
+			sameCodeBound(a.valid.maxWidth, b.valid.maxWidth) &&
+			sameCodeBound(a.valid.minHeight, b.valid.minHeight) &&
+			sameCodeBound(a.valid.maxHeight, b.valid.maxHeight)
+		);
+	}
+	return a.mode === "px" && b.mode === "px" && a.width === b.width && a.height === b.height;
+};
+
+export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }) {
 	useModel(tab);
 	useModel(store);
 	useModel(BROWSER_AUDIO);
 	const [, redraw] = useState(0);
 	const [dragging, setDragging] = useState<CodeTabName>();
-	const [room, setRoom] = useState<{ width: number; height: number }>();
+	const [metrics, setMetrics] = useState<CodeMetrics>();
+	const dockRef = useRef<HTMLDivElement>(null);
+	const roomRef = useRef<{ width: number; height: number } | undefined>(undefined);
 	const mountedToolsRef = useRef<Set<CodeTabName>>(new Set());
-	const measure = useCallback((el: HTMLDivElement | null) => {
-		if (!el) return;
-		const update = (width: number, height: number) => {
-			if (width <= 0 || height <= 0) return;
-			setRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
-		};
-		const rect = el.getBoundingClientRect();
-		if (rect.width > 0 && rect.height > 0) update(rect.width, rect.height);
-		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
-		observer.observe(el);
-		return () => observer.disconnect();
-	}, []);
 
 	const isPeer = tab.kind === "peer-chat";
 	const isLiveShare = tab.kind === "live-share";
@@ -1809,6 +1848,48 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 		[available],
 	);
 
+	const resolved = resolveCodeDock(store.codeDock, available, activeTab);
+	const groups = dock.groupsOf(resolved);
+	const isSplit = groups.length > 1;
+	const loneGroup = groups.length === 1;
+	const barH = codeBarHeight();
+	const needObserve = !sheet && active && (isSplit || Boolean(dragging));
+	const dragActive = Boolean(dragging);
+
+	const syncCodeMetricsRef = useRef<(width: number, height: number) => void>(() => {});
+	syncCodeMetricsRef.current = (width: number, height: number) => {
+		if (dragActive || !isSplit) {
+			const next: CodeMetrics = { mode: "px", width, height };
+			setMetrics((was) => (sameCodeMetrics(was, next) ? was : next));
+			return;
+		}
+		const solved = dock.cssLayoutFor(resolved, CODE_ROOT_CSS, CODE_GAP, CODE_MIN, width, height);
+		const next: CodeMetrics =
+			solved.valid.minWidth < solved.valid.maxWidth && solved.valid.minHeight < solved.valid.maxHeight
+				? { mode: "css", valid: solved.valid }
+				: { mode: "px", width, height };
+		setMetrics((was) => (sameCodeMetrics(was, next) ? was : next));
+	};
+
+	useLayoutEffect(() => {
+		if (!needObserve) {
+			setMetrics((was) => (was === undefined ? was : undefined));
+			return;
+		}
+		const el = dockRef.current;
+		if (!el) return;
+		const update = (width: number, height: number) => {
+			if (width <= 0 || height <= 0) return;
+			roomRef.current = { width, height };
+			syncCodeMetricsRef.current(width, height);
+		};
+		const rect = el.getBoundingClientRect();
+		if (rect.width > 0 && rect.height > 0) update(rect.width, rect.height);
+		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [needObserve, dragActive]);
+
 	if (sheet) {
 		const availableSet = new Set(available);
 		if (availableSet.has(activeTab)) mountedToolsRef.current.add(activeTab);
@@ -1882,24 +1963,37 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 		);
 	}
 
-	const resolved = resolveCodeDock(store.codeDock, available, activeTab);
-	const groups = dock.groupsOf(resolved);
-	const isSplit = groups.length > 1;
-	const loneGroup = groups.length === 1;
-	const barH = codeBarHeight();
-	const area: dock.Rect | undefined = room ? { x: 0, y: 0, width: room.width, height: room.height } : undefined;
+	const liveRoom = metrics?.mode === "px" ? { width: metrics.width, height: metrics.height } : roomRef.current;
+	const css = isSplit && !dragActive && liveRoom ? dock.cssLayoutFor(resolved, CODE_ROOT_CSS, CODE_GAP, CODE_MIN, liveRoom.width, liveRoom.height) : undefined;
+	const useCss = Boolean(css && css.valid.minWidth < css.valid.maxWidth && css.valid.minHeight < css.valid.maxHeight);
+	const area: dock.Rect | undefined = !useCss && (isSplit || dragActive) && liveRoom ? { x: 0, y: 0, width: liveRoom.width, height: liveRoom.height } : undefined;
 	const at = area ? dock.layout(resolved, area, CODE_GAP, CODE_MIN) : undefined;
 	const focusedGroupId = (store.codeFocus && groups.some((g) => g.id === store.codeFocus) ? store.codeFocus : undefined) ?? dock.groupHolding(resolved, activeTab)?.id ?? groups[0]?.id;
 	const byId = [...groups].sort((a, b) => a.id.localeCompare(b.id));
 	// Keep every visited tool mounted (hidden when not front of any split group) and sorted/keyed by tool name
 	// so switching Code tabs or splitting/moving never remounts Browser, Design, Canvas, Terminal, or Editor.
-	const visibleByItem = new Map<CodeTabName, { g: dock.Group; rect: dock.Rect | undefined }>();
+	const visibleByItem = new Map<CodeTabName, { g: dock.Group; style: CSSProperties | undefined }>();
 	for (const g of groups) {
 		const item = g.front as CodeTabName | undefined;
 		if (!item) continue;
-		const r = at?.groups.get(g.id);
-		const rect = r ? { x: r.x, y: r.y + barH, width: r.width, height: Math.max(0, r.height - barH) } : undefined;
-		visibleByItem.set(item, { g, rect });
+		let style: CSSProperties | undefined;
+		if (loneGroup) {
+			style = { left: 0, right: 0, top: barH, bottom: 0 };
+		} else if (useCss && css) {
+			const cr = css.groups.get(g.id);
+			if (cr) {
+				style = {
+					left: dock.cssLinear(cr.x),
+					top: dock.cssLinear({ scale: cr.y.scale, offset: cr.y.offset + barH }),
+					width: dock.cssLinear(cr.width),
+					height: dock.cssLinear({ scale: cr.height.scale, offset: cr.height.offset - barH }),
+				};
+			}
+		} else {
+			const r = at?.groups.get(g.id);
+			if (r) style = { left: r.x, top: r.y + barH, width: r.width, height: Math.max(0, r.height - barH) };
+		}
+		visibleByItem.set(item, { g, style });
 		mountedToolsRef.current.add(item);
 	}
 	const availableSet = new Set(available);
@@ -1907,6 +2001,13 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 		if (!availableSet.has(item)) mountedToolsRef.current.delete(item);
 	}
 	const renderedItems = [...mountedToolsRef.current].sort((a, b) => a.localeCompare(b));
+	const resolveCodeHandle = (splitId: string, index: number): dock.Handle | undefined => {
+		const el = dockRef.current;
+		const w = el?.clientWidth || roomRef.current?.width || 0;
+		const h = el?.clientHeight || roomRef.current?.height || 0;
+		if (w <= 0 || h <= 0) return undefined;
+		return dock.layout(resolved, { x: 0, y: 0, width: w, height: h }, CODE_GAP, CODE_MIN).handles.find((x) => x.split === splitId && x.index === index);
+	};
 
 	return (
 		<div
@@ -1914,16 +2015,25 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 			className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm"
 		>
 			<div
-				ref={measure}
+				ref={dockRef}
 				data-slot="code-dock"
 				data-split={isSplit || undefined}
 				data-dropping={Boolean(dragging) || undefined}
 				className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
 			>
 				{byId.map((g) => {
-					const r = at?.groups.get(g.id);
-					if (!loneGroup && !r) return null;
-					const barStyle = loneGroup ? { left: 0, right: 0, top: 0, height: barH } : { left: r!.x, top: r!.y, width: r!.width, height: barH };
+					let barStyle: CSSProperties | undefined;
+					if (loneGroup) {
+						barStyle = { left: 0, right: 0, top: 0, height: barH };
+					} else if (useCss && css) {
+						const cr = css.groups.get(g.id);
+						if (!cr) return null;
+						barStyle = { left: dock.cssLinear(cr.x), top: dock.cssLinear(cr.y), width: dock.cssLinear(cr.width), height: barH };
+					} else {
+						const r = at?.groups.get(g.id);
+						if (!r) return null;
+						barStyle = { left: r.x, top: r.y, width: r.width, height: barH };
+					}
 					const items = g.items as CodeTabName[];
 					const front = (g.front as CodeTabName) ?? items[0];
 					if (!front) return null;
@@ -1946,14 +2056,7 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 				})}
 				{renderedItems.map((item) => {
 					const vis = visibleByItem.get(item);
-					const isVisible = Boolean(vis && (loneGroup || vis.rect));
-					const bodyStyle = vis
-						? loneGroup
-							? { left: 0, right: 0, top: barH, bottom: 0 }
-							: vis.rect
-								? { left: vis.rect.x, top: vis.rect.y, width: vis.rect.width, height: vis.rect.height }
-								: undefined
-						: undefined;
+					const isVisible = Boolean(vis?.style);
 					return (
 						<div
 							key={item}
@@ -1964,7 +2067,7 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 							aria-hidden={!isVisible || undefined}
 							inert={!isVisible ? true : undefined}
 							className={cn("absolute flex flex-col overflow-hidden bg-background", !isVisible && "hidden")}
-							style={isVisible ? bodyStyle : undefined}
+							style={isVisible ? vis!.style : undefined}
 							onPointerDownCapture={vis ? () => {
 								if (store.codeFocus !== vis.g.id || codeTabOf(store.codeView) !== item) {
 									store.focusCodeGroup(vis.g.id, item);
@@ -1988,13 +2091,46 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 						</div>
 					);
 				})}
-				{at && isSplit
-					? at.handles.map((h) => {
+				{isSplit && useCss && css
+					? css.handles.map((h) => {
 						const splitNode = dock.findNode(resolved, h.split);
 						const childIds = splitNode?.kind === "split" ? splitNode.children.map((c) => c.id) : [];
-						return <CodeEdge key={`${h.split}:${h.index}`} h={h} childIds={childIds} />;
+						return (
+							<CodeEdge
+								key={`${h.split}:${h.index}`}
+								split={h.split}
+								index={h.index}
+								dir={h.dir}
+								sizes={h.sizes}
+								style={{
+									left: dock.cssLinear(h.rect.x),
+									top: dock.cssLinear(h.rect.y),
+									width: dock.cssLinear(h.rect.width),
+									height: dock.cssLinear(h.rect.height),
+								}}
+								resolve={() => resolveCodeHandle(h.split, h.index)}
+								childIds={childIds}
+							/>
+						);
 					})
-					: null}
+					: at && isSplit
+						? at.handles.map((h) => {
+							const splitNode = dock.findNode(resolved, h.split);
+							const childIds = splitNode?.kind === "split" ? splitNode.children.map((c) => c.id) : [];
+							return (
+								<CodeEdge
+									key={`${h.split}:${h.index}`}
+									split={h.split}
+									index={h.index}
+									dir={h.dir}
+									sizes={h.sizes}
+									style={{ left: h.rect.x, top: h.rect.y, width: h.rect.width, height: h.rect.height }}
+									resolve={() => h}
+									childIds={childIds}
+								/>
+							);
+						})
+						: null}
 				{dragging && at && area
 					? byId.map((g) => {
 						const r = at.groups.get(g.id);
@@ -2019,4 +2155,4 @@ export function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }
 			</div>
 		</div>
 	);
-}
+});

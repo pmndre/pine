@@ -7,7 +7,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
-import { Component, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Component, type CSSProperties, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "cn";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -27,6 +27,7 @@ import { LiveShareTab } from "./LiveShareTab.tsx";
 import { Events } from "./Events.tsx";
 import { type Beside, BROWSER_AUDIO, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
 import * as dock from "./dock.ts";
+import { rootFontSize } from "./lib/rem.ts";
 import { ViewAside } from "./View.tsx";
 import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Settings.tsx";
 import { HomeFiles } from "./HomeFiles.tsx";
@@ -277,7 +278,7 @@ export function Gate() {
 export { AgentConversations, ConversationRow } from "./sidebar/index.tsx";
 
 /** Scrollable sidebar list column shared by the wide animated desktop shell, the mobile sheet, and Storybook. */
-function SidebarColumnContent() {
+const SidebarColumnContent = memo(function SidebarColumnContent() {
 	const s = useModel(store);
 	const update = s.updatePhase;
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
@@ -364,16 +365,81 @@ function SidebarColumnContent() {
 			</SidebarFooter>
 		</div>
 	);
-}
+});
+
+/** Isolates `useOffscreenCalling` (IntersectionObserver coverage store) from outer layout shells. */
+const SidebarHeaderActivity = memo(function SidebarHeaderActivity({ hintRight, noDrag }: { hintRight?: boolean; noDrag?: boolean }) {
+	const s = useModel(store);
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
+	return (
+		<SidebarActivity
+			calling={calling}
+			onOpenCalling={(id) => void s.openCalling(id)}
+			onClearUnread={() => s.clearUnread()}
+			hintRight={hintRight && calling.length > 0}
+			noDrag={noDrag}
+		/>
+	);
+});
+
+/** Isolates `useOffscreenCalling` + lead-cluster animation from `GroupBar` and `TitleBar`. */
+const BarLeadActivity = memo(function BarLeadActivity({
+	pinned,
+	lead,
+	resizing,
+	availableWidth,
+	hideBelowSm,
+	freeze = false,
+}: {
+	pinned: boolean;
+	lead: boolean;
+	resizing?: boolean;
+	availableWidth: number;
+	hideBelowSm: boolean;
+	freeze?: boolean;
+}) {
+	const s = useModel(store);
+	const liveCalling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
+	const frozenCalling = useRef(liveCalling);
+	if (!freeze) frozenCalling.current = liveCalling;
+	const calling = freeze ? frozenCalling.current : liveCalling;
+	const leadPresence = useAnimatedPresence(lead, 220, "grid-template-columns");
+	if (pinned) {
+		const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
+		if (!hasLeadItems) return null;
+		return (
+			<div
+				data-slot="lead-cluster"
+				data-state={leadPresence.shown ? "open" : "closed"}
+				data-resizing={resizing || undefined}
+				inert={!lead ? true : undefined}
+				className="-mr-1 shrink-0"
+				onTransitionEnd={leadPresence.onTransitionEnd}
+			>
+				<div className="flex items-center gap-1 pr-1">
+					<ConnectionStatusButton />
+					<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={availableWidth} align="start" className={hideBelowSm ? "@max-sm/title:hidden" : undefined} noDrag />
+					{s.connecting ? <ConnectingPill /> : null}
+				</div>
+			</div>
+		);
+	}
+	if (!lead) return null;
+	return (
+		<>
+			<ConnectionStatusButton />
+			<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={availableWidth} align="start" className={hideBelowSm ? "@max-sm/title:hidden" : undefined} noDrag />
+			{s.connecting ? <ConnectingPill /> : null}
+		</>
+	);
+});
 
 export function Sidebar() {
 	const s = useModel(store);
 	const { isMobile, openMobile } = useSidebar();
-	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const header = useRef<HTMLDivElement>(null);
 	// On a Mac the sheet has a free edge on the right. In a column, activity sits beside the header controls.
-	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
-	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
+	const activity = <SidebarHeaderActivity hintRight={isMobile && s.platform === "darwin"} noDrag={!isMobile} />;
 	const railOpen = s.favoritesRail;
 	const railPresence = useAnimatedPresence(railOpen, 220, isMobile ? "opacity" : "width");
 	const sheetActive = !isMobile || openMobile;
@@ -1570,21 +1636,46 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 		let keyboard: Element | undefined;
 		let lastScroll = view.scrollLeft;
 		let scrolledAway = false;
-		const measure = () => {
-			const bounds = view.getBoundingClientRect();
+		let lastFadeSize = "";
+		let lastTabLimit = "";
+		let resizeFrame: number | undefined;
+		let pendingViewResized = false;
+		const applyLimits = (width: number) => {
 			// Leave room for the edge fade, down to the list's own padding in the tightest strips.
-			const inset = Math.max(3, Math.min(8, (bounds.width - 96) / 2));
-			view.style.setProperty("--scroll-fade-size", `${inset}px`);
-			view.style.setProperty("--tab-limit", `${Math.max(96, bounds.width - 2 * inset)}px`);
-			return { bounds, inset };
+			const inset = Math.max(3, Math.min(8, (width - 96) / 2));
+			const fadeStr = `${Math.round(inset * 100) / 100}px`;
+			// Tabs cap at 13.75rem (`max-w-[min(13.75rem,var(--tab-limit))]`), so clamping `--tab-limit`
+			// there avoids writing a new custom property (and invalidating tab-strip styles) on every
+			// resize pixel once the strip is wider than a single tab.
+			const maxTabLimit = Math.ceil(13.75 * rem());
+			const limitPx = Math.min(maxTabLimit, Math.max(96, Math.round(width - 2 * inset)));
+			const limitStr = `${limitPx}px`;
+			if (fadeStr !== lastFadeSize) {
+				lastFadeSize = fadeStr;
+				view.style.setProperty("--scroll-fade-size", fadeStr);
+			}
+			if (limitStr !== lastTabLimit) {
+				lastTabLimit = limitStr;
+				view.style.setProperty("--tab-limit", limitStr);
+			}
 		};
 		const reveal = () => {
-			const { bounds, inset } = measure();
-			const target = keyboard?.matches(":focus-visible") ? keyboard : list.querySelector('[role=tab][aria-selected="true"]');
-			if (!target) return;
-			const r = target.getBoundingClientRect();
-			if (r.right > bounds.right - inset) view.scrollLeft += Math.ceil(r.right - bounds.right + inset);
-			else if (r.left < bounds.left + inset) view.scrollLeft -= Math.ceil(bounds.left + inset - r.left);
+			// Do layout reads before style writes so `--scroll-fade-size`/`--tab-limit` updates never
+			// force a synchronous reflow on `target.getBoundingClientRect()`.
+			const width = view.clientWidth;
+			let scrollDelta = 0;
+			if (view.scrollWidth > width + 1) {
+				const target = keyboard?.matches(":focus-visible") ? keyboard : list.querySelector('[role=tab][aria-selected="true"]');
+				if (target) {
+					const bounds = view.getBoundingClientRect();
+					const inset = Math.max(3, Math.min(8, (bounds.width - 96) / 2));
+					const r = target.getBoundingClientRect();
+					if (r.right > bounds.right - inset) scrollDelta = Math.ceil(r.right - bounds.right + inset);
+					else if (r.left < bounds.left + inset) scrollDelta = -Math.ceil(bounds.left + inset - r.left);
+				}
+			}
+			applyLimits(width);
+			if (scrollDelta) view.scrollLeft += scrollDelta;
 			lastScroll = view.scrollLeft;
 		};
 		const syncScroll = () => {
@@ -1600,14 +1691,20 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 		reveal();
 		view.addEventListener("scroll", syncScroll, { passive: true });
 		const observer = new ResizeObserver((entries) => {
-			const viewResized = entries.some((entry) => entry.target === view);
-			if (viewResized) keyboard = undefined;
-			syncScroll();
-			if (scrolledAway) {
-				if (viewResized) measure();
-				return;
-			}
-			reveal();
+			if (entries.some((entry) => entry.target === view)) pendingViewResized = true;
+			if (resizeFrame !== undefined) return;
+			resizeFrame = requestAnimationFrame(() => {
+				resizeFrame = undefined;
+				const viewResized = pendingViewResized;
+				pendingViewResized = false;
+				if (viewResized) keyboard = undefined;
+				syncScroll();
+				if (scrolledAway) {
+					if (viewResized) applyLimits(view.clientWidth);
+					return;
+				}
+				reveal();
+			});
 		});
 		observer.observe(view);
 		observer.observe(list);
@@ -1620,6 +1717,7 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 		};
 		list.addEventListener("focusin", onFocus);
 		return () => {
+			if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
 			observer.disconnect();
 			view.removeEventListener("scroll", syncScroll);
 			list.removeEventListener("focusin", onFocus);
@@ -1658,15 +1756,26 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
  * window's title bar there too: it moves the window, the one at the left carries the side bar's button (or makes room
  * for a Mac's window buttons), the one at the right the window's controls.
  */
-function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g: dock.Group; sides: dock.Sides; column: boolean; leadPadding?: string; resizing?: boolean; drawer: boolean; ref?: React.Ref<HTMLElement> }) {
+type GroupBarProps = { g: dock.Group; sides: dock.Sides; column: boolean; leadPadding?: string; resizing?: boolean; drawer: boolean; ref?: React.Ref<HTMLElement> };
+
+const sameGroupBarProps = (a: GroupBarProps, b: GroupBarProps) =>
+	a.g === b.g &&
+	a.sides.top === b.sides.top &&
+	a.sides.left === b.sides.left &&
+	a.sides.right === b.sides.right &&
+	a.sides.bottom === b.sides.bottom &&
+	a.column === b.column &&
+	a.leadPadding === b.leadPadding &&
+	a.resizing === b.resizing &&
+	a.drawer === b.drawer &&
+	a.ref === b.ref;
+
+const GroupBar = memo(function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: GroupBarProps) {
 	const s = useModel(store);
 	const items = g.items.filter((i) => !paneOf(i) || (paneOf(i) === "view" ? s.hasView : true));
 	const topLeft = sides.top && sides.left;
 	const lead = topLeft && !column;
 	const tail = sides.top && sides.right;
-	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
-	const leadPresence = useAnimatedPresence(lead, 220, "grid-template-columns");
-	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// The tab list's button and the new conversation's go together, side by side without the bar's gap, on a row that
 	// holds a conversation: a row of the panes alone (two tabs at most) has neither, an empty row only the new conversation's.
 	const talks = items.some((i) => paneOf(i) !== "code");
@@ -1686,30 +1795,15 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 		>
 			{lead && leadPadding === undefined ? <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" /> : null}
 			{lead && leadPadding === undefined ? <HistoryNav noDrag /> : null}
-			{topLeft && leadPadding !== undefined ? (
-				hasLeadItems ? (
-					<div
-						data-slot="lead-cluster"
-						data-state={leadPresence.shown ? "open" : "closed"}
-						data-resizing={resizing || undefined}
-						inert={!lead ? true : undefined}
-						className="-mr-1 shrink-0"
-						onTransitionEnd={leadPresence.onTransitionEnd}
-					>
-						<div className="flex items-center gap-1 pr-1">
-							<ConnectionStatusButton />
-							<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag />
-							{s.connecting ? <ConnectingPill /> : null}
-						</div>
-					</div>
-				) : null
-			) : (
-				<>
-					{lead ? <ConnectionStatusButton /> : null}
-					{lead ? <ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
-					{lead && s.connecting ? <ConnectingPill /> : null}
-				</>
-			)}
+			{topLeft ? (
+				<BarLeadActivity
+					pinned={leadPadding !== undefined}
+					lead={lead}
+					resizing={resizing}
+					availableWidth={96}
+					hideBelowSm={items.length > 0}
+				/>
+			) : null}
 			<TabRow items={items} group={g.id} front={g.front} noDrag={sides.top} />
 			{talks || !items.length ? (
 				<div className="flex shrink-0 items-center">
@@ -1730,7 +1824,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 			) : null}
 		</header>
 	);
-}
+}, sameGroupBarProps);
 
 /** A narrow window's one row: the side bar's button, every tab of the window, and the window's controls. */
 export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing }: { ref?: React.Ref<HTMLElement>; pinnedChrome?: boolean; columnShown?: boolean; leadPadding?: string; resizing?: boolean }) {
@@ -1739,15 +1833,6 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 	useMediaQuery(ROOM);
 	const { isMobile, openMobile } = useSidebar();
 	const column = columnShown !== undefined ? columnShown : (s.sidebar && !isMobile);
-	const liveCalling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
-	// While the mobile Sheet is open, freeze TitleBar's off-screen activity icons so registering the
-	// Sheet's sidebar rows doesn't make ActivityRow vanish and jump the tab strip behind the Sheet.
-	const frozenCalling = useRef(liveCalling);
-	const freezeCalling = isMobile && openMobile;
-	if (!freezeCalling) frozenCalling.current = liveCalling;
-	const calling = freezeCalling ? frozenCalling.current : liveCalling;
-	const leadPresence = useAnimatedPresence(!column, 220, "grid-template-columns");
-	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
 	// frame's edge, and the first tab starts the tab list's own 3px inside its other, as in a group's bar.
 	return (
@@ -1761,31 +1846,14 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 		>
 			{pinnedChrome || column ? null : <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />}
 			{pinnedChrome || column ? null : <HistoryNav noDrag />}
-			{pinnedChrome ? (
-				hasLeadItems ? (
-					<div
-						data-slot="lead-cluster"
-						data-state={leadPresence.shown ? "open" : "closed"}
-						data-resizing={resizing || undefined}
-						inert={column ? true : undefined}
-						className="-mr-1 shrink-0"
-						onTransitionEnd={leadPresence.onTransitionEnd}
-					>
-						<div className="flex items-center gap-1 pr-1">
-							<ConnectionStatusButton />
-							<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />
-							{s.connecting ? <ConnectingPill /> : null}
-						</div>
-					</div>
-				) : null
-			) : (
-				<>
-					{column ? null : <ConnectionStatusButton />}
-					{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
-					{column ? null : <ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />}
-					{!column && s.connecting ? <ConnectingPill /> : null}
-				</>
-			)}
+			<BarLeadActivity
+				pinned={Boolean(pinnedChrome)}
+				lead={!column}
+				resizing={resizing}
+				availableWidth={76}
+				hideBelowSm={s.tabs.length > 0}
+				freeze={isMobile && openMobile}
+			/>
 			<TabRow items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag />
 			<div className="flex shrink-0 items-center">
 				{s.ordered.length > 1 ? <TabListButton items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag /> : null}
@@ -1840,7 +1908,7 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 /** Keeps recently active open conversations' CodePanels mounted (hidden) in dock mode so switching tabs never remounts Browser, Design, Canvas, Terminal, or Editor. */
 const MAX_WARM_CODE_PANELS = 8;
 
-function CodePanelHost() {
+const CodePanelHost = memo(function CodePanelHost() {
 	const s = useModel(store);
 	const sheet = !useMediaQuery(ROOM);
 	const envKey = `${s.service.host ?? ""}\0${s.home ?? ""}`;
@@ -1906,10 +1974,10 @@ function CodePanelHost() {
 			})}
 		</>
 	);
-}
+});
 
 /** What a tab or a pane shows, in its group's body or alone in a narrow window. */
-function Body({ item }: { item: string }) {
+const Body = memo(function Body({ item }: { item: string }) {
 	const s = useModel(store);
 	const pane = paneOf(item);
 	if (pane === "code") return <CodePanelHost />;
@@ -1921,7 +1989,7 @@ function Body({ item }: { item: string }) {
 			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : tab.kind === "view" ? <ViewAside /> : tab.kind === "live-share" ? <LiveShareTab tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
 		</TabBoundary>
 	);
-}
+});
 
 /** The frame of a pane in a group: the card every tab's content is drawn on. */
 function PaneFrame({ children }: { children: React.ReactNode }) {
@@ -1981,8 +2049,8 @@ const NONE: dock.Group = { kind: "group", id: "g-none", items: [] };
 
 /** The room between two groups: the edge that is dragged. */
 const GAP = 6;
-/** The page's root font size in pixels, which rem are of. */
-const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+/** The page's root font size in pixels, which rem are of (cached via `rootFontSize()`). */
+const rem = rootFontSize;
 /**
  * Preferred group width: room for the composer toolbar at full icon size (420px - 32px padding - 2px border = 386px >= @sm).
  * Groups shrink together down to the compact width. Below that, DockArea shows one strip without changing the saved layout.
@@ -1996,10 +2064,29 @@ const barHeight = (top: boolean) => (top ? 3 : 2.25) * rem();
  * equally; focused (with the stock handle's focus ring), the arrow keys move it. `next` names the panes of the group after it (the side panel, the view),
  * for whoever looks for the edge before one.
  */
-function Edge({ h, next }: { h: dock.Handle; next?: string }) {
-	const row = h.dir === "row";
+function Edge({
+	split,
+	index,
+	dir,
+	sizes,
+	style,
+	resolve,
+	next,
+}: {
+	split: string;
+	index: number;
+	dir: dock.Split["dir"];
+	sizes: number[];
+	style: CSSProperties;
+	resolve: () => dock.Handle | undefined;
+	next?: string;
+}) {
+	const row = dir === "row";
 	// From the shares as drawn, which keep each group at its least whatever the tree says: the edge moves from where it is seen.
-	const by = (px: number) => store.resizeSplit(h.split, dock.dragEdge(h.sizes, h.index, px, h.length, h.least), true);
+	const by = (px: number) => {
+		const h = resolve();
+		if (h) store.resizeSplit(h.split, dock.dragEdge(h.sizes, h.index, px, h.length, h.least), true);
+	};
 	const drag = useRef<{ pointer: number; start: number; edge: dock.Handle; sizes: number[] }>(undefined);
 	const resize = (e: React.PointerEvent<HTMLDivElement>) => {
 		const held = drag.current;
@@ -2017,12 +2104,12 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 	return (
 		<div
 			data-slot="dock-edge"
-			data-split={h.split}
+			data-split={split}
 			data-next={next}
 			role="separator"
 			tabIndex={0}
 			aria-orientation={row ? "vertical" : "horizontal"}
-			aria-valuenow={Math.round(100 * h.sizes.slice(0, h.index + 1).reduce((sum, size) => sum + size, 0))}
+			aria-valuenow={Math.round(100 * sizes.slice(0, index + 1).reduce((sum, size) => sum + size, 0))}
 			onKeyDown={(e) => {
 				const step = e.shiftKey ? 100 : 20;
 				const keys: Record<string, number> = row ? { ArrowLeft: -step, ArrowRight: step } : { ArrowUp: -step, ArrowDown: step };
@@ -2032,9 +2119,11 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 			}}
 			title="Drag to resize the groups"
 			className={cn("absolute z-10 touch-none rounded-full after:absolute after:rounded-full after:bg-ring/0 after:transition-colors hover:after:bg-ring/50 active:after:bg-ring focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden", row ? "cursor-col-resize after:inset-y-2 after:left-1/2 after:w-0.5 after:-translate-x-1/2" : "cursor-row-resize after:inset-x-2 after:top-1/2 after:h-0.5 after:-translate-y-1/2")}
-			style={{ left: h.rect.x, top: h.rect.y, width: h.rect.width, height: h.rect.height }}
+			style={style}
 			onPointerDown={(e) => {
 				if (e.button !== 0 || drag.current) return;
+				const h = resolve();
+				if (!h) return;
 				e.preventDefault();
 				e.currentTarget.setPointerCapture(e.pointerId);
 				drag.current = { pointer: e.pointerId, start: row ? e.clientX : e.clientY, edge: h, sizes: h.sizes };
@@ -2044,12 +2133,54 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 			onPointerCancel={resize}
 			onLostPointerCapture={resize}
 			onDoubleClick={() => {
-				const split = dock.findNode(store.dock, h.split);
-				if (split?.kind === "split") store.resizeSplit(h.split, split.sizes.map(() => 1), true);
+				const sp = dock.findNode(store.dock, split);
+				if (sp?.kind === "split") store.resizeSplit(split, sp.sizes.map(() => 1), true);
 			}}
 		/>
 	);
 }
+
+type DockMetrics =
+	| { mode: "css"; single: boolean; overlay: boolean; sheets: boolean; hasDrawer: boolean; valid?: dock.CssRange }
+	| { mode: "px"; room: { width: number; height: number }; contentRoom?: { width: number; height: number } };
+
+const sameBound = (a: number, b: number) => a === b || (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 1e-4);
+
+const sameCssRange = (a: dock.CssRange | undefined, b: dock.CssRange | undefined): boolean => {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		sameBound(a.minWidth, b.minWidth) &&
+		sameBound(a.maxWidth, b.maxWidth) &&
+		sameBound(a.minHeight, b.minHeight) &&
+		sameBound(a.maxHeight, b.maxHeight)
+	);
+};
+
+const sameDockMetrics = (a: DockMetrics | undefined, b: DockMetrics | undefined): boolean => {
+	if (a === b) return true;
+	if (!a || !b || a.mode !== b.mode) return false;
+	if (a.mode === "css" && b.mode === "css") {
+		return (
+			a.single === b.single &&
+			a.overlay === b.overlay &&
+			a.sheets === b.sheets &&
+			a.hasDrawer === b.hasDrawer &&
+			sameCssRange(a.valid, b.valid)
+		);
+	}
+	if (a.mode === "px" && b.mode === "px") {
+		return (
+			a.room.width === b.room.width &&
+			a.room.height === b.room.height &&
+			a.contentRoom?.width === b.contentRoom?.width &&
+			a.contentRoom?.height === b.contentRoom?.height
+		);
+	}
+	return false;
+};
+
+const LONE_SIDES: dock.Sides = { top: true, left: true, right: true, bottom: true };
 
 /**
  * The window's tabs arranged in groups (dock.ts) in a wide window, or one row of all tabs over the active one with
@@ -2058,7 +2189,7 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
  * position: moving a tab to another group, splitting a group, or crossing the 1024px breakpoint keeps the active
  * conversation mounted in place — no remount, no scroll flash, and no lost local state.
  */
-function DockArea({
+const DockArea = memo(function DockArea({
 	column,
 	railOnly,
 	narrow = false,
@@ -2090,39 +2221,32 @@ function DockArea({
 	const mountMobileRail = mobileRail.mounted && !(railCovered && !showRail);
 	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
 	useMediaQuery(ROOM);
-	const [room, setRoom] = useState<{ width: number; height: number }>();
-	const [contentRoom, setContentRoom] = useState<{ width: number; height: number }>();
-	// A ref of a callback that stays the same, so that the room is observed once, from when it is there.
-	// Seeding from `getBoundingClientRect` keeps `room` ready even if the window starts narrow and widens before ResizeObserver fires.
-	const measure = useCallback((el: HTMLDivElement | null) => {
-		if (!el) return;
-		const update = (width: number, height: number) => setRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
-		const rect = el.getBoundingClientRect();
-		if (rect.width || rect.height) update(rect.width, rect.height);
-		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
-		observer.observe(el);
-		return () => observer.disconnect();
-	}, []);
-	// Live width of the dock content beside the animated Attention drawer so dock groups resize in lockstep with the drawer edge.
-	const measureContent = useCallback((el: HTMLDivElement | null) => {
-		if (!el) return;
-		const update = (width: number, height: number) => setContentRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
-		const rect = el.getBoundingClientRect();
-		if (rect.width || rect.height) update(rect.width, rect.height);
-		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
-		observer.observe(el);
-		return () => observer.disconnect();
-	}, []);
-	// The right inset changes with native caption buttons and fullscreen. Read it from the bar
-	// in either layout so switching to one strip doesn't lose the measurement that put us there.
+	const [metrics, setMetrics] = useState<DockMetrics>();
+	const roomRef = useRef<{ width: number; height: number } | undefined>(undefined);
+	const contentRef = useRef<{ width: number; height: number } | undefined>(undefined);
+	const contentElRef = useRef<HTMLDivElement | null>(null);
+	// The right inset changes with native caption buttons and fullscreen (off-Mac titleBarOverlay only).
 	const [caption, setCaption] = useState(0);
 	const measureBar = useCallback((bar: HTMLElement | null) => {
-		if (!bar) return;
-		const update = () => setCaption(parseFloat(getComputedStyle(bar).paddingRight));
+		if (!bar || store.platform === "darwin") return;
+		let raf: number | undefined;
+		const update = () => {
+			const next = parseFloat(getComputedStyle(bar).paddingRight) || 0;
+			setCaption((was) => (was === next ? was : next));
+		};
 		update();
-		const observer = new ResizeObserver(update);
+		const observer = new ResizeObserver(() => {
+			if (raf !== undefined) return;
+			raf = requestAnimationFrame(() => {
+				raf = undefined;
+				update();
+			});
+		});
 		observer.observe(bar);
-		return () => observer.disconnect();
+		return () => {
+			if (raf !== undefined) cancelAnimationFrame(raf);
+			observer.disconnect();
+		};
 	}, []);
 	// Measure before Attention takes its share. Measuring the smaller dock instead would make the
 	// drawer alternate between sheet and column. Never rewrite the saved tree for a smaller window.
@@ -2134,47 +2258,146 @@ function DockArea({
 	const unit = rem();
 	const compact = { row: 22 * unit, column: 18 * unit + barHeight(true) };
 	const needed = dock.leastOf(tree, "row", compact, GAP) + gutter;
-	const drawerWidth = Math.min(28 * unit, window.innerWidth * 0.44);
-	const single = s.sheets || Boolean(room && tree.kind === "split" && (room.width < needed || room.height - GAP < dock.leastOf(tree, "column", compact, GAP)));
-	const overlay = single || !room || room.width - drawerWidth < needed;
-	const drawer = s.attentionOpen && !overlay ? drawerWidth : 0;
-	const settledArea = !single && room ? { x: leftInset, y: 0, width: Math.max(0, room.width - gutter - drawer), height: room.height - GAP } : undefined;
-	const settledAt = settledArea ? dock.layout(tree, settledArea, GAP, { row: (PANE_MIN / 16) * unit, column: compact.column }) : undefined;
-	const liveWidth = contentRoom ? contentRoom.width : room ? room.width - drawer : 0;
-	const area = !single && room ? { x: leftInset, y: 0, width: Math.max(0, liveWidth - gutter), height: room.height - GAP } : undefined;
-	const at = area ? dock.layout(tree, area, GAP, { row: (PANE_MIN / 16) * unit, column: compact.column }) : undefined;
-	// The last bar also needs the window commands, drag space and (for chats) the picker and Plus.
-	// Evaluate against the settled width so animating Attention never flickers between dock and sheets.
-	const sheets = single || Boolean(settledAt && !drawer && tree.kind === "split" && groups.some((g) => {
-		const sides = settledAt.sides.get(g.id)!;
-		if (!sides.top || !sides.right) return false;
-		const talks = g.items.some((item) => !paneOf(item));
-		return settledAt.groups.get(g.id)!.width - caption < (talks ? 18 : 15) * unit;
-	}));
-	const dragging = !sheets && (s.dragging !== undefined || s.tabDragIn);
+	const neededH = dock.leastOf(tree, "column", compact, GAP);
+	const least = { row: (PANE_MIN / 16) * unit, column: compact.column };
+	const cssRoot: dock.CssRect = {
+		x: { scale: 0, offset: leftInset },
+		y: { scale: 0, offset: 0 },
+		width: { scale: 1, offset: -gutter },
+		height: { scale: 1, offset: -GAP },
+	};
+	const tabDragging = s.dragging !== undefined || s.tabDragIn;
+
+	const evaluate = (r: { width: number; height: number } | undefined, cr: { width: number; height: number } | undefined) => {
+		const drawerWidth = Math.min(28 * unit, window.innerWidth * 0.44);
+		const single = s.sheets || Boolean(r && tree.kind === "split" && (r.width < needed || r.height - GAP < neededH));
+		const overlay = single || !r || r.width - drawerWidth < needed;
+		const drawer = s.attentionOpen && !overlay ? drawerWidth : 0;
+		let sheets = single;
+		if (!single && r && !drawer && tree.kind === "split") {
+			const settledCss = dock.cssLayoutFor(tree, cssRoot, GAP, least, r.width, r.height);
+			sheets = groups.some((g) => {
+				const sides = settledCss.sides.get(g.id)!;
+				if (!sides.top || !sides.right) return false;
+				const talks = g.items.some((item) => !paneOf(item));
+				return dock.evalLinear(settledCss.groups.get(g.id)!.width, r.width) - caption < (talks ? 18 : 15) * unit;
+			});
+		}
+		const dragging = !sheets && tabDragging;
+		const liveWidth = cr ? cr.width : r ? r.width - drawer : 0;
+		const css = !sheets && !dragging && r && tree.kind === "split" ? dock.cssLayoutFor(tree, cssRoot, GAP, least, liveWidth, r.height) : undefined;
+		const cssValid = css && css.valid.minWidth < css.valid.maxWidth && css.valid.minHeight < css.valid.maxHeight ? css.valid : undefined;
+		const canUseCss = Boolean(r) && !dragging && (sheets || tree.kind !== "split" || Boolean(cssValid));
+		return { single, overlay, drawer, sheets, dragging, liveWidth, css, cssValid, canUseCss };
+	};
+
+	const syncMetricsRef = useRef<() => void>(() => {});
+	syncMetricsRef.current = () => {
+		const r = roomRef.current;
+		if (!r) return;
+		const cr = contentRef.current;
+		const ev = evaluate(r, cr);
+		const next: DockMetrics = ev.canUseCss
+			? { mode: "css", single: ev.single, overlay: ev.overlay, sheets: ev.sheets, hasDrawer: ev.drawer > 0, valid: ev.cssValid }
+			: { mode: "px", room: { width: r.width, height: r.height }, contentRoom: cr ? { width: cr.width, height: cr.height } : undefined };
+		setMetrics((prev) => (sameDockMetrics(prev, next) ? prev : next));
+	};
+
+	// A ref of a callback that stays the same, so that the room is observed once, from when it is there.
+	// Seeding from `getBoundingClientRect` keeps `room` ready even if the window starts narrow and widens before ResizeObserver fires.
+	const measure = useCallback((el: HTMLDivElement | null) => {
+		if (!el) return;
+		const update = (width: number, height: number) => {
+			if (roomRef.current && roomRef.current.width === width && roomRef.current.height === height) return;
+			roomRef.current = { width, height };
+			syncMetricsRef.current();
+		};
+		const rect = el.getBoundingClientRect();
+		if (rect.width || rect.height) update(rect.width, rect.height);
+		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, []);
+	// Live width of the dock content beside the animated Attention drawer so clamped splits track the drawer edge.
+	const measureContent = useCallback((el: HTMLDivElement | null) => {
+		contentElRef.current = el;
+		if (!el) return;
+		const update = (width: number, height: number) => {
+			if (contentRef.current && contentRef.current.width === width && contentRef.current.height === height) return;
+			contentRef.current = { width, height };
+			syncMetricsRef.current();
+		};
+		const rect = el.getBoundingClientRect();
+		if (rect.width || rect.height) update(rect.width, rect.height);
+		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
+		observer.observe(el);
+		return () => {
+			if (contentElRef.current === el) contentElRef.current = null;
+			observer.disconnect();
+		};
+	}, []);
+
+	const room = metrics?.mode === "px" ? metrics.room : roomRef.current;
+	const contentRoom = metrics?.mode === "px" ? metrics.contentRoom : contentRef.current;
+	const { single, overlay, drawer, sheets, dragging, liveWidth, css, canUseCss } = evaluate(room, contentRoom);
+	const loneGroup = !sheets && groups.length === 1;
+	const useCss = !sheets && !loneGroup && canUseCss && Boolean(css);
+	const area = !single && !useCss && !loneGroup && room ? { x: leftInset, y: 0, width: Math.max(0, liveWidth - gutter), height: room.height - GAP } : undefined;
+	const at = area ? dock.layout(tree, area, GAP, least) : undefined;
+	const hasLayout = Boolean(room && (loneGroup || useCss || at));
 	const leadPadding = !narrow
 		? (columnShown ? "0px" : railShown ? "calc(var(--spacing-window-buttons) + 5.25rem - 52px)" : "calc(var(--spacing-window-buttons) + 5.25rem - 6px)")
 		: undefined;
-	/** Where a group's body lies: under its bar. */
+	const sidesOf = (id: string): dock.Sides | undefined => (loneGroup ? LONE_SIDES : useCss ? css!.sides.get(id) : at?.sides.get(id));
+	/** Where a group's body lies: under its bar (pixel fallback / drop zones). */
 	const bodyOf = (id: string): dock.Rect | undefined => {
 		const r = at?.groups.get(id);
 		if (!r) return undefined;
 		const bar = barHeight(at!.sides.get(id)?.top === true);
 		return { x: r.x, y: r.y + bar, width: r.width, height: Math.max(0, r.height - bar) };
 	};
+	const resolveDockHandle = (splitId: string, index: number): dock.Handle | undefined => {
+		const el = contentElRef.current;
+		const curRoom = roomRef.current;
+		const w = el?.clientWidth || contentRef.current?.width || (curRoom ? curRoom.width - drawer : 0);
+		const h = el?.clientHeight || curRoom?.height || 0;
+		if (w <= 0 || h <= 0) return undefined;
+		const a = { x: leftInset, y: 0, width: Math.max(0, w - gutter), height: Math.max(0, h - GAP) };
+		return dock.layout(tree, a, GAP, least).handles.find((x) => x.split === splitId && x.index === index);
+	};
 	// Each group's tab in front, drawn in its body; sorted by what it is, so that the order of the layer never changes.
 	const shown = groups.map((g) => ({ g, item: g.front && (paneOf(g.front) !== "view" || s.hasView) ? g.front : undefined })).sort((a, b) => (a.item ?? a.g.id).localeCompare(b.item ?? b.g.id));
 	const byId = [...groups].sort((a, b) => a.id.localeCompare(b.id));
 	const tab = s.active;
 	// Always one array at the same child position so React reconciles the active body's wrapper div and `<Body>` by key across `sheets` toggles.
-	const bodies: Array<{ key: string; item?: string; g?: dock.Group; rect?: dock.Rect }> = sheets
-		? [{ key: tab?.item ?? NONE.id, item: tab?.item }]
-		: at
-			? shown.map(({ g, item }) => ({ key: item ?? g.id, item, g, rect: bodyOf(g.id)! }))
+	const bodies: Array<{ key: string; item?: string; g?: dock.Group; style?: CSSProperties }> = sheets
+		? [{ key: tab?.item ?? NONE.id, item: tab?.item, style: narrow ? { paddingLeft: showRail ? FAVORITES_RAIL_WIDTH : GAP } : undefined }]
+		: hasLayout
+			? shown.map(({ g, item }) => {
+				let style: CSSProperties | undefined;
+				if (loneGroup) {
+					style = { left: leftInset, right: GAP, top: barHeight(true), bottom: GAP };
+				} else if (useCss && css) {
+					const cr = css.groups.get(g.id);
+					const sides = css.sides.get(g.id);
+					if (cr && sides) {
+						const bar = barHeight(sides.top);
+						style = {
+							left: dock.cssLinear(cr.x),
+							top: dock.cssLinear({ scale: cr.y.scale, offset: cr.y.offset + bar }),
+							width: dock.cssLinear(cr.width),
+							height: dock.cssLinear({ scale: cr.height.scale, offset: cr.height.offset - bar }),
+						};
+					}
+				} else {
+					const rect = bodyOf(g.id);
+					if (rect) style = { left: rect.x, top: rect.y, width: rect.width, height: rect.height };
+				}
+				return { key: item ?? g.id, item, g, style };
+			})
 			: [];
 	const panes = sheets ? (Object.keys(PANE) as Beside[]).filter((which) => s.shown(which)) : [];
 	const pane = panes.find((which) => dock.groupHolding(tree, PANE[which])?.id === s.focus) ?? panes[0];
-	const loneGroup = !sheets && groups.length === 1;
 	const content = (
 		<div
 			ref={measureContent}
@@ -2183,16 +2406,27 @@ function DockArea({
 			className={sheets ? "relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative min-h-0 min-w-0 flex-1 overflow-hidden"}
 		>
 			{sheets ? (
-				<TitleBar ref={measureBar} pinnedChrome={!narrow} columnShown={columnShown} leadPadding={leadPadding} resizing={resizing} />
-			) : at ? (
+				<TitleBar ref={s.platform !== "darwin" ? measureBar : undefined} pinnedChrome={!narrow} columnShown={columnShown} leadPadding={leadPadding} resizing={resizing} />
+			) : hasLayout ? (
 				byId.map((g) => {
-					const r = at.groups.get(g.id)!;
-					const sides = at.sides.get(g.id)!;
-					// For a single group, anchor left & right in CSS so the bar tracks sidebar and Attention animations on the exact same frame.
-					const barStyle = loneGroup ? { left: leftInset, right: GAP, top: 0 } : { left: r.x, top: r.y, width: r.width };
+					const sides = sidesOf(g.id);
+					if (!sides) return null;
+					let barStyle: CSSProperties;
+					if (loneGroup) {
+						// For a single group, anchor left & right in CSS so the bar tracks sidebar and Attention animations on the exact same frame.
+						barStyle = { left: leftInset, right: GAP, top: 0 };
+					} else if (useCss && css) {
+						const cr = css.groups.get(g.id);
+						if (!cr) return null;
+						barStyle = { left: dock.cssLinear(cr.x), top: dock.cssLinear(cr.y), width: dock.cssLinear(cr.width) };
+					} else {
+						const r = at?.groups.get(g.id);
+						if (!r) return null;
+						barStyle = { left: r.x, top: r.y, width: r.width };
+					}
 					return (
 						<div key={g.id} className="absolute flex flex-col" style={barStyle}>
-							<GroupBar g={g} sides={sides} column={columnShown} leadPadding={leadPadding} resizing={resizing} drawer={drawer > 0} ref={sides.top && sides.right && !drawer ? measureBar : undefined} />
+							<GroupBar g={g} sides={sides} column={columnShown} leadPadding={leadPadding} resizing={resizing} drawer={drawer > 0} ref={s.platform !== "darwin" && sides.top && sides.right && !drawer ? measureBar : undefined} />
 						</div>
 					);
 				})
@@ -2219,33 +2453,28 @@ function DockArea({
 					) : null}
 				</div>
 			) : null}
-			{bodies.map((b) => (
-				<div
-					key={b.key}
-					id={!sheets ? (b.item === PANE.code ? "code-panel" : b.item === PANE.view ? "view-panel" : undefined) : undefined}
-					data-slot={sheets ? "room" : "group-body"}
-					data-group={b.g?.id}
-					data-index={b.g ? groups.indexOf(b.g) : undefined}
-					data-edges={b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
-					data-focus={(b.g && s.focus === b.g.id) || undefined}
-					// Clipped in dock mode: in a window too small for every group's least, a group's content is cut at its edge and never drawn over its neighbour.
-					className={sheets ? "flex min-h-0 flex-1 pr-1.5 pb-1.5" : "absolute flex overflow-hidden"}
-					style={
-						loneGroup
-							? { left: leftInset, right: GAP, top: barHeight(true), bottom: GAP }
-							: b.rect
-								? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height }
-								: narrow
-									? { paddingLeft: showRail ? FAVORITES_RAIL_WIDTH : GAP }
-									: undefined
-					}
-					// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
-					// into view focuses its input by itself, which would take the window from the tab just moved.
-					onPointerDownCapture={b.g ? () => s.focus !== b.g!.id && s.focusGroup(b.g!.id) : undefined}
-				>
-					{b.item ? <Body item={b.item} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
-				</div>
-			))}
+			{bodies.map((b) => {
+				const edges = b.g ? sidesOf(b.g.id) : undefined;
+				return (
+					<div
+						key={b.key}
+						id={!sheets ? (b.item === PANE.code ? "code-panel" : b.item === PANE.view ? "view-panel" : undefined) : undefined}
+						data-slot={sheets ? "room" : "group-body"}
+						data-group={b.g?.id}
+						data-index={b.g ? groups.indexOf(b.g) : undefined}
+						data-edges={edges ? (["top", "left", "right", "bottom"] as const).filter((e) => edges[e]).join(" ") : undefined}
+						data-focus={(b.g && s.focus === b.g.id) || undefined}
+						// Clipped in dock mode: in a window too small for every group's least, a group's content is cut at its edge and never drawn over its neighbour.
+						className={sheets ? "flex min-h-0 flex-1 pr-1.5 pb-1.5" : "absolute flex overflow-hidden"}
+						style={b.style}
+						// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
+						// into view focuses its input by itself, which would take the window from the tab just moved.
+						onPointerDownCapture={b.g ? () => s.focus !== b.g!.id && s.focusGroup(b.g!.id) : undefined}
+					>
+						{b.item ? <Body item={b.item} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
+					</div>
+				);
+			})}
 			{sheets ? (
 				// Below ROOM each panel supplies its own sheet. A squeezed wide window still has
 				// docked panels, so keep their tabs and Close controls together in one sheet.
@@ -2254,12 +2483,45 @@ function DockArea({
 						<Body item={PANE[pane]} />
 					</SideSheet>
 				)
+			) : useCss && css ? (
+				css.handles.map((h) => {
+					const after = dock.findNode(tree, h.split);
+					const panes = after?.kind === "split" ? dock.itemsOf(after.children[h.index + 1]).map(paneOf).filter(Boolean).join(" ") : "";
+					return (
+						<Edge
+							key={`${h.split}:${h.index}`}
+							split={h.split}
+							index={h.index}
+							dir={h.dir}
+							sizes={h.sizes}
+							style={{
+								left: dock.cssLinear(h.rect.x),
+								top: dock.cssLinear(h.rect.y),
+								width: dock.cssLinear(h.rect.width),
+								height: dock.cssLinear(h.rect.height),
+							}}
+							resolve={() => resolveDockHandle(h.split, h.index)}
+							next={panes || undefined}
+						/>
+					);
+				})
 			) : at ? (
 				<>
 					{at.handles.map((h) => {
 						const after = dock.findNode(tree, h.split);
 						const panes = after?.kind === "split" ? dock.itemsOf(after.children[h.index + 1]).map(paneOf).filter(Boolean).join(" ") : "";
-						return <Edge key={`${h.split}:${h.index}`} h={h} next={panes || undefined} />;
+						return (
+							<Edge
+								key={`${h.split}:${h.index}`}
+								split={h.split}
+								index={h.index}
+								dir={h.dir}
+								sizes={h.sizes}
+								style={{ left: h.rect.x, top: h.rect.y, width: h.rect.width, height: h.rect.height }}
+								resolve={() => h}
+								next={panes || undefined}
+							/>
+						);
 					})}
 					{dragging ? byId.map((g) => <DropZones key={g.id} group={g.id} rect={bodyOf(g.id)!} sides={at.sides.get(g.id)!} area={area!} />) : null}
 				</>
@@ -2272,7 +2534,7 @@ function DockArea({
 			<AttentionDrawer sheet={overlay} />
 		</div>
 	);
-}
+});
 
 /** What the side bar's stock parts are told, whichever way the window is laid out. */
 function SidebarSignals() {
@@ -2538,23 +2800,31 @@ function saveSideWidth(px: number) {
  */
 function DesktopWorkspaceLayout() {
 	const s = useModel(store);
-	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const shellRef = useRef<HTMLDivElement>(null);
-	const [shellWidth, setShellWidth] = useState(0);
-	useLayoutEffect(() => {
-		const el = shellRef.current;
-		if (!el) return;
-		const update = (w: number) => setShellWidth((prev) => (prev === w ? prev : w));
-		update(el.getBoundingClientRect().width);
-		const ro = new ResizeObserver(([entry]) => update(entry.contentRect.width));
-		ro.observe(el);
-		return () => ro.disconnect();
-	}, []);
 
 	const column = s.sidebar;
 	const rail = s.favoritesRail;
 	const columnPresence = useAnimatedPresence(column, 220);
 	const railPresence = useAnimatedPresence(rail, 220, "transform");
+	const railExtra = rail ? FAVORITES_RAIL_WIDTH : 0;
+
+	// Store only the clamped `maxAllowed` ceiling in React state (constant `SIDE_MAX` for all
+	// windows wider than `SIDE_MAX + railExtra + MAIN_MIN`) so resizing the window never triggers a
+	// full-shell re-render across the sidebar and dock.
+	const [maxAllowed, setMaxAllowed] = useState(SIDE_MAX);
+	useLayoutEffect(() => {
+		if (!columnPresence.mounted) return;
+		const el = shellRef.current;
+		if (!el) return;
+		const update = (w: number) => {
+			const next = w > 0 ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.floor(w - railExtra - MAIN_MIN))) : SIDE_MAX;
+			setMaxAllowed((prev) => (prev === next ? prev : next));
+		};
+		update(el.getBoundingClientRect().width);
+		const ro = new ResizeObserver(([entry]) => update(entry.contentRect.width));
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [columnPresence.mounted, railExtra]);
 
 	const savedSideWidth = Math.min(SIDE_MAX, Math.max(SIDE_MIN, s.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)));
 	const [preferredWidth, setPreferredWidth] = useState(savedSideWidth);
@@ -2564,8 +2834,6 @@ function DesktopWorkspaceLayout() {
 		setPreferredWidth(savedSideWidth);
 	}
 	const [resizing, setResizing] = useState(false);
-	const railExtra = rail ? FAVORITES_RAIL_WIDTH : 0;
-	const maxAllowed = shellWidth > 0 ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.floor(shellWidth - railExtra - MAIN_MIN))) : SIDE_MAX;
 	const sideWidth = Math.min(maxAllowed, Math.max(SIDE_MIN, preferredWidth));
 
 	const commitSideWidth = (px: number) => {
@@ -2620,7 +2888,7 @@ function DesktopWorkspaceLayout() {
 							inert={!column ? true : undefined}
 							className="ml-[calc(var(--spacing-window-buttons)+5.25rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
 						>
-							<SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag />
+							<SidebarHeaderActivity noDrag />
 						</div>
 					) : null}
 				</div>

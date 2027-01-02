@@ -383,7 +383,10 @@ function scheduleSaveWindows(): void {
 	clearBoundsSaveTimer();
 	boundsSaveTimer = setTimeout(() => {
 		boundsSaveTimer = undefined;
-		if (!quitting) savePrefs();
+		if (quitting) return;
+		for (const w of windows.values()) captureBounds(w);
+		prefs.windows = snapshotOpenWindows();
+		savePrefs();
 	}, 400);
 }
 
@@ -1633,8 +1636,14 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 			scheduleSaveWindows();
 		}
 	};
-	win.on("resize", keep);
-	win.on("move", keep);
+	// Live resize/move events fire on every frame: defer native Cocoa bounds queries and snapshot
+	// serialization to the debounce timer instead of running them synchronously on each drag tick.
+	const keepDebounced = () => {
+		if (quitting || win.isDestroyed() || win.isMinimized() || w.computerFloat) return;
+		scheduleSaveWindows();
+	};
+	win.on("resize", keepDebounced);
+	win.on("move", keepDebounced);
 	win.on("maximize", keep);
 	win.on("unmaximize", keep);
 	win.on("enter-full-screen", () => {

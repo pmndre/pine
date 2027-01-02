@@ -490,6 +490,18 @@ html[data-translucent="true"] [data-slot="canvas"][data-fullscreen] {
 	inherits: false;
 	initial-value: 0;
 }
+/* Keep computed scroll-fade gradient intermediates non-inheriting (matching `--scroll-fade-mask`
+   and `--scroll-fade-t/b/s/e`), otherwise every scroll/resize frame propagates `--scroll-fade-block`
+   and `--scroll-fade-inline` through every descendant of the transcript and sidebar, forcing
+   full-subtree style recalculations on every frame. */
+@property --scroll-fade-block {
+	syntax: "*";
+	inherits: false;
+}
+@property --scroll-fade-inline {
+	syntax: "*";
+	inherits: false;
+}
 @keyframes scroll-fade-active-y {
 	from,
 	to {

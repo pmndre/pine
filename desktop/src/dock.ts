@@ -368,6 +368,189 @@ export function layout(node: Node, rect: Rect, gap: number, least: Least = { row
 	return { groups, handles, sides };
 }
 
+/** Affine expression of a container dimension `D`: `scale * D + offset`. */
+export interface Linear {
+	scale: number;
+	offset: number;
+}
+
+/** Group or handle geometry expressed in container-relative CSS `calc()` terms. */
+export interface CssRect {
+	x: Linear;
+	y: Linear;
+	width: Linear;
+	height: Linear;
+}
+
+/** Resize handle expressed in container-relative CSS `calc()` terms. */
+export interface CssHandle {
+	split: string;
+	index: number;
+	dir: Split["dir"];
+	rect: CssRect;
+	sizes: number[];
+	least: number[];
+}
+
+export function evalLinear(l: Linear, container: number): number {
+	return l.scale * container + l.offset;
+}
+
+export function cssLinear(l: Linear): string {
+	const pct = Math.round(l.scale * 1e6) / 1e4 || 0;
+	const px = Math.round(l.offset * 100) / 100 || 0;
+	if (pct === 0) return `${px}px`;
+	if (px === 0) return `${pct}%`;
+	return px > 0 ? `calc(${pct}% + ${px}px)` : `calc(${pct}% - ${Math.abs(px)}px)`;
+}
+
+/** Validity interval for a piecewise-linear `cssLayoutFor()` solution. */
+export interface CssRange {
+	minWidth: number;
+	maxWidth: number;
+	minHeight: number;
+	maxHeight: number;
+}
+
+export interface CssLayoutResult {
+	groups: Map<string, CssRect>;
+	handles: CssHandle[];
+	sides: Map<string, Sides>;
+	/** Exact container dimension interval on which these CSS `calc()` expressions match `layout()`. */
+	valid: CssRange;
+}
+
+export function inCssRange(width: number, height: number, r: CssRange): boolean {
+	return width >= r.minWidth && width <= r.maxWidth && height >= r.minHeight && height <= r.maxHeight;
+}
+
+/**
+ * Piecewise-linear CSS twin of `layout()`: solves the active clamping regime at `(width, height)`
+ * and expresses every group and handle as exact container-relative CSS `calc()` terms, together
+ * with the exact `[minWidth, maxWidth] × [minHeight, maxHeight]` interval where that regime stays
+ * identical to `layout()`. Resizing anywhere inside `valid` requires zero React re-renders.
+ */
+export function cssLayoutFor(
+	node: Node,
+	root: CssRect,
+	gap: number,
+	least: Least,
+	width: number,
+	height: number,
+): CssLayoutResult {
+	const groups = new Map<string, CssRect>();
+	const sides = new Map<string, Sides>();
+	const handles: CssHandle[] = [];
+	let minWidth = 0;
+	let maxWidth = Infinity;
+	let minHeight = 0;
+	let maxHeight = Infinity;
+
+	const tighten = (row: boolean, lo: number, hi: number) => {
+		if (row) {
+			if (lo > minWidth) minWidth = lo;
+			if (hi < maxWidth) maxWidth = hi;
+		} else {
+			if (lo > minHeight) minHeight = lo;
+			if (hi < maxHeight) maxHeight = hi;
+		}
+	};
+
+	const walk = (n: Node, r: CssRect, s: Sides) => {
+		if (n.kind === "group") return void (groups.set(n.id, r), sides.set(n.id, s));
+		const row = n.dir === "row";
+		const D = row ? width : height;
+		const axis = row ? r.width : r.height;
+		const totalGap = gap * (n.children.length - 1);
+		const L: Linear = { scale: axis.scale, offset: axis.offset - totalGap };
+		const len = Math.max(0, evalLinear(L, D));
+		const floors = n.children.map((c) => leastOf(c, n.dir, least, gap));
+		const need = floors.reduce((a, b) => a + b, 0);
+		const each = spans(n.sizes, len, floors);
+		const drawn = each.map((p) => (len > 0 ? p / len : 1 / each.length));
+
+		let childSpans: Linear[];
+		if (L.scale === 0) {
+			childSpans = each.map((px) => ({ scale: 0, offset: px }));
+		} else if (len <= 0) {
+			tighten(row, Infinity, -Infinity);
+			childSpans = each.map((px) => ({ scale: 0, offset: px }));
+		} else if (need >= len) {
+			tighten(row, -L.offset / L.scale, (need - L.offset) / L.scale);
+			childSpans = floors.map((f) => {
+				const ratio = need > 0 ? f / need : 1 / n.children.length;
+				return { scale: L.scale * ratio, offset: L.offset * ratio };
+			});
+		} else {
+			const fixed = new Set<number>();
+			for (;;) {
+				const free = len - [...fixed].reduce((a, i) => a + floors[i], 0);
+				const shares = n.sizes.reduce((a, sz, i) => (fixed.has(i) ? a : a + sz), 0);
+				const out = n.sizes.map((sz, i) => (fixed.has(i) ? floors[i] : shares > 0 ? (free * sz) / shares : free / (n.sizes.length - fixed.size)));
+				const under = out.flatMap((o, i) => (!fixed.has(i) && o < floors[i] ? [i] : []));
+				if (!under.length) break;
+				for (const i of under) fixed.add(i);
+			}
+			const fixedSum = [...fixed].reduce((a, i) => a + floors[i], 0);
+			const freeShares = n.sizes.reduce((a, sz, i) => (fixed.has(i) ? a : a + sz), 0);
+			const freeCount = n.children.length - fixed.size;
+			if (freeShares <= 0 && fixed.size > 0) {
+				tighten(row, Infinity, -Infinity);
+				childSpans = each.map((px) => ({ scale: 0, offset: px }));
+			} else {
+				const freeLen: Linear = { scale: L.scale, offset: L.offset - fixedSum };
+				tighten(row, (need - L.offset) / L.scale, Infinity);
+				childSpans = n.children.map((_, i) => {
+					if (fixed.has(i)) {
+						if (n.sizes[i] > 0 && freeLen.scale > 0) {
+							const maxFree = (floors[i] * freeShares) / n.sizes[i];
+							tighten(row, -Infinity, (maxFree - freeLen.offset) / freeLen.scale);
+						}
+						return { scale: 0, offset: floors[i] };
+					}
+					const w = freeShares > 0 ? n.sizes[i] / freeShares : 1 / freeCount;
+					const sp: Linear = { scale: freeLen.scale * w, offset: freeLen.offset * w };
+					if (sp.scale > 0) tighten(row, (floors[i] - sp.offset) / sp.scale, Infinity);
+					return sp;
+				});
+			}
+		}
+
+		let at: Linear = row ? r.x : r.y;
+		n.children.forEach((c, i) => {
+			const span = childSpans[i];
+			const part: CssRect = row
+				? { x: at, y: r.y, width: span, height: r.height }
+				: { x: r.x, y: at, width: r.width, height: span };
+			const last = i === n.children.length - 1;
+			walk(
+				c,
+				part,
+				row
+					? { ...s, left: s.left && i === 0, right: s.right && last }
+					: { ...s, top: s.top && i === 0, bottom: s.bottom && last },
+			);
+			at = { scale: at.scale + span.scale, offset: at.offset + span.offset };
+			if (!last) {
+				const gapSpan: Linear = { scale: 0, offset: gap };
+				handles.push({
+					split: n.id,
+					index: i,
+					dir: n.dir,
+					rect: row
+						? { x: at, y: r.y, width: gapSpan, height: r.height }
+						: { x: r.x, y: at, width: r.width, height: gapSpan },
+					sizes: drawn,
+					least: floors,
+				});
+				at = { scale: at.scale, offset: at.offset + gap };
+			}
+		});
+	};
+	walk(node, root, { top: true, left: true, right: true, bottom: true });
+	return { groups, handles, sides, valid: { minWidth, maxWidth, minHeight, maxHeight } };
+}
+
 /**
  * The shares of a split after the edge `index` was dragged by `delta` pixels, with no child under its least: `least`
  * pixels for each, or each child's own (`Handle.least`), as far as the room of the two beside the edge allows. Only

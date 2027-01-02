@@ -867,16 +867,18 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	);
 });
 
+const pickSidebarRow = onPick((key) => {
+	if (key.startsWith("#task:")) return void store.openTask(Number(key.slice(6)), true);
+	const at = key.indexOf(":");
+	void store.openFromSidebar(key.slice(0, at), key.slice(at + 1));
+});
+
 /** What a list of rows has picked (the conversation or running sub-task in front) and does with a pick (opens it): the same for every list. */
 export function rowsPick() {
 	const s = store;
 	return {
 		value: s.active?.kind === "chat" || s.active?.kind === "peer-chat" ? conversationKey(s.active.agent, s.active.session) : s.active?.kind === "task" && s.active.task !== undefined ? subtaskKey(s.active.task) : null,
-		onValueChange: onPick((key) => {
-			if (key.startsWith("#task:")) return void s.openTask(Number(key.slice(6)), true);
-			const at = key.indexOf(":");
-			void s.openFromSidebar(key.slice(0, at), key.slice(at + 1));
-		}),
+		onValueChange: pickSidebarRow,
 	};
 }
 
