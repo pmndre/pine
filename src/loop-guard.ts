@@ -12,6 +12,10 @@ const NORM_P1_NUDGE = 8;
 const NORM_P1_BLOCK = 14;
 const NORM_CYCLE_NUDGE = 6;
 const NORM_CYCLE_BLOCK = 10;
+const EXACT_WINDOW_NUDGE = 24;
+const EXACT_WINDOW_BLOCK = 32;
+const EXACT_WINDOW_MAX_UNIQUE = 6;
+const EXACT_WINDOW_MIN_REPEATS = 3;
 const MAX_CONSECUTIVE_BLOCKS = 3;
 const MAX_TOTAL_BLOCKS = 6;
 
@@ -100,8 +104,9 @@ function fingerprintResult(isError: boolean, content: unknown): { resultKey: str
 
 /**
  * Detects degenerate repeating tool-call loops within a single agent turn (identical single calls,
- * short exact cycles of length 2-4, and near-identical long commands/cycles that only increment
- * numbers) where both the calls and their results repeat without progress.
+ * short exact cycles of length 2-4, non-periodic repeats shuffling a small set of identical
+ * call+result pairs, and near-identical long commands/cycles that only increment numbers) where
+ * both the calls and their results repeat without progress.
  */
 export class ToolLoopGuard {
 	private history: StepRecord[] = [];
@@ -202,6 +207,39 @@ export class ToolLoopGuard {
 	}
 
 	/**
+	 * Sliding-window check for non-periodic loops that shuffle among a small set of identical
+	 * (call, volatile-normalized result) pairs without matching a fixed period `p`.
+	 */
+	private trailingExactWindow(size: number):
+		| {
+				unique: number;
+				repeats: number;
+				pairCount: (callKey: string, resultKey: string) => number;
+				maxPairCountForCall: (callKey: string) => number;
+		  }
+		| undefined {
+		const n = this.history.length;
+		if (n < size) return undefined;
+		const pairCounts = new Map<string, number>();
+		const callMax = new Map<string, number>();
+		for (let i = n - size; i < n; i++) {
+			const s = this.history[i];
+			const pk = `${s.callKey}\0${s.volatileResultKey}`;
+			const next = (pairCounts.get(pk) ?? 0) + 1;
+			pairCounts.set(pk, next);
+			const prevMax = callMax.get(s.callKey) ?? 0;
+			if (next > prevMax) callMax.set(s.callKey, next);
+		}
+		const unique = pairCounts.size;
+		return {
+			unique,
+			repeats: size - unique,
+			pairCount: (callKey, resultKey) => pairCounts.get(`${callKey}\0${resultKey}`) ?? 0,
+			maxPairCountForCall: (callKey) => callMax.get(callKey) ?? 0,
+		};
+	}
+
+	/**
 	 * Check whether an incoming tool call continues an already-stuck loop past the block threshold.
 	 * Returns a block/abort decision, or undefined to let the call run.
 	 */
@@ -232,6 +270,12 @@ export class ToolLoopGuard {
 				const normCycle = this.trailingNormCycle();
 				if (normCycle && normCycle.cycles >= NORM_CYCLE_BLOCK && this.history.slice(n - normCycle.period).some((s) => s.tool === tool && s.normCallKey === normCallKey)) {
 					loopReason = `Loop detected: you repeated nearly the same ${normCycle.period}-step tool sequence ${normCycle.cycles} times with the same results. Break the cycle, try a different approach, or give your final answer.`;
+				}
+			}
+			if (!loopReason) {
+				const win = this.trailingExactWindow(EXACT_WINDOW_BLOCK);
+				if (win && win.unique <= EXACT_WINDOW_MAX_UNIQUE && win.maxPairCountForCall(callKey) >= EXACT_WINDOW_MIN_REPEATS) {
+					loopReason = `Loop detected: ${win.repeats} of your last ${EXACT_WINDOW_BLOCK} tool calls repeated the same ${win.unique} call+result pair${win.unique === 1 ? "" : "s"} without progress. Break out of these repeated calls, try a different approach, or give your final answer.`;
 				}
 			}
 		}
@@ -279,6 +323,10 @@ export class ToolLoopGuard {
 		const normCycle = this.trailingNormCycle();
 		if (normCycle && normCycle.cycles >= NORM_CYCLE_NUDGE) {
 			return `[pine: you repeated nearly the same ${normCycle.period}-step tool sequence ${normCycle.cycles} times in a row with the same results. Break the cycle, try a different approach, or wrap up.]`;
+		}
+		const win = this.trailingExactWindow(EXACT_WINDOW_NUDGE);
+		if (win && win.unique <= EXACT_WINDOW_MAX_UNIQUE && win.pairCount(callKey, volatileResultKey) >= EXACT_WINDOW_MIN_REPEATS) {
+			return `[pine: ${win.repeats} of your last ${EXACT_WINDOW_NUDGE} tool calls repeated the same ${win.unique} call+result pair${win.unique === 1 ? "" : "s"} without progress. Stop re-running them, try a different approach, or wrap up.]`;
 		}
 		return undefined;
 	}
