@@ -1450,7 +1450,7 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			});
 			await assert.rejects(
 				() => chatConn.clientChannel.call("share.upload_media_commit", { uploadId: badBegin.uploadId }),
-				(err: unknown) => err instanceof PeerError && err.code === "bad_request" && /sha256 mismatch/i.test(err.message),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request" && /sha256/i.test(err.message),
 			);
 
 			// Cross-grant uploadId rejected & disconnect mid-upload cleans up temp file

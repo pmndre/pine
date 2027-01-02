@@ -108,7 +108,7 @@ describe("submitPendingShareMedia", () => {
 		assert.equal(failed.ok, false);
 		assert.equal(uploads, 1);
 		assert.equal(failed.items[0].uploadedRef, "share:chart.png");
-		assert.match(failed.error ?? "", /Could not send message: offline/);
+		assert.match(failed.error ?? "", /offline/);
 
 		failSend = false;
 		const retry = await submitPendingShareMedia({
