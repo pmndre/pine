@@ -34,6 +34,7 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { attachPanZoomGestures, type Camera, panCamera, resolveWheelGesture, stepZoomInBounds } from "@/lib/pan-zoom";
 import { clampGrid, FIT, fitGrid, focusGrid, frameEdge, GRID_ZOOM, GRID_ZOOM_STEPS, restMs, sameCamera, screenRadius, TILE_MIN_W, tileGap, zoomGridAt } from "@/lib/simulator-grid";
@@ -65,6 +66,9 @@ function Tile({
 	zoom,
 	focused,
 	steering,
+	restarting,
+	engaged,
+	onEngage,
 	maxSide,
 	root,
 	onZoomTo,
@@ -88,6 +92,11 @@ function Tile({
 	focused: boolean;
 	/** An agent is driving this device right now: it glows, as the browser does. */
 	steering: boolean;
+	/** The device is restarting in place (a new build): its last frame stays, blurred, until it is back. */
+	restarting: boolean;
+	/** Clicked last: the wheel over it scrolls its app. Over any other tile the wheel pans the grid. */
+	engaged: boolean;
+	onEngage: () => void;
 	/** Largest display side a resize may ask for (the server's cap). */
 	maxSide?: number;
 	/** The grid's viewport, to tell whether this tile is on screen at all. */
@@ -98,8 +107,12 @@ function Tile({
 	const tileRef = useRef<HTMLDivElement>(null);
 	const [inView, setInView] = useState(true);
 	const [drawn, setDrawn] = useState(false);
+	const drawnRef = useRef(false);
 	const [size, setSize] = useState<{ w: number; h: number }>();
 	const wake = useRef<(force?: boolean) => void>(() => {});
+	// Read by the frame loop: a restarting device keeps its last frame (blurred) instead of its black launch frames.
+	const frozen = useRef(restarting);
+	frozen.current = restarting;
 	// Everything on this screen goes to this instance, without making it the active device.
 	const { dragging, lastAct, handlers } = useSimulatorInput({
 		enabled: true,
@@ -140,6 +153,11 @@ function Tile({
 		return () => window.clearTimeout(t);
 	}, [edgeNow]);
 
+	// Back from a restart: its new screen now, not after the tile's resting pause.
+	useEffect(() => {
+		if (!restarting) wake.current(true);
+	}, [restarting]);
+
 	// A device of an app's group is shown by what it is ("tablet · dark"), its app's primary by a star.
 	const title = device?.label ?? name;
 	const primary = device?.role === "primary";
@@ -177,12 +195,13 @@ function Tile({
 			loading = false;
 			if (stopped) return;
 			const c = canvasRef.current;
-			if (c && picture.naturalWidth > 0) {
+			if (c && picture.naturalWidth > 0 && !(frozen.current && drawnRef.current)) {
 				if (c.width !== picture.naturalWidth || c.height !== picture.naturalHeight) {
 					c.width = picture.naturalWidth;
 					c.height = picture.naturalHeight;
 				}
 				c.getContext("2d")?.drawImage(picture, 0, 0);
+				drawnRef.current = true;
 				setDrawn(true);
 				const w = picture.naturalWidth;
 				const h = picture.naturalHeight;
@@ -360,9 +379,12 @@ function Tile({
 						ref={canvasRef}
 						tabIndex={0}
 						aria-label={`${name} screen`}
+						data-device={id}
 						className={cn(
 							"block size-full cursor-pointer touch-none border-solid bg-black shadow-md outline-none select-none focus-visible:ring-2 focus-visible:ring-ring",
 							active ? "border-selection-mark" : "border-line-soft",
+							engaged && "ring-2 ring-ring/50",
+							restarting && "pointer-events-none",
 						)}
 						style={{
 							// Corners follow the device, not the tile size, so they look the same at any zoom; the
@@ -371,8 +393,34 @@ function Tile({
 							borderWidth: `${1 / zoom}px`,
 						}}
 						{...handlers}
+						onPointerDown={(e) => {
+							onEngage();
+							handlers.onPointerDown(e);
+						}}
+						onWheel={(e) => {
+							if (engaged) handlers.onWheel(e);
+						}}
 					/>
 					<div data-slot="simulator-steer" data-on={steering} aria-hidden style={{ borderRadius: `${radius}px`, ["--steer-k" as string]: 1 / zoom }} />
+					{restarting ? (
+						<>
+							{/* The blur is a backdrop clipped to the screen's corners: it never spills past the screen. */}
+							<div data-slot="simulator-restarting" aria-hidden className="pointer-events-none absolute inset-0 bg-black/20 backdrop-blur-sm" style={{ borderRadius: `${radius}px` }} />
+							{/* The label keeps its size at any zoom. */}
+							<div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+								{/* A screen narrower than the words on screen gets the spinner alone. */}
+								<div
+									role="status"
+									aria-label="Restarting"
+									className={cn("flex items-center gap-1.5 rounded-full bg-background/85 py-1 text-xs whitespace-nowrap text-foreground shadow-sm", height * aspect * zoom < 120 ? "px-1" : "px-2.5")}
+									style={{ transform: `scale(${1 / zoom})` }}
+								>
+									<Spinner className="size-3" aria-hidden />
+									{height * aspect * zoom < 120 ? null : "Restarting…"}
+								</div>
+							</div>
+						</>
+					) : null}
 					{screen ? (
 						<SimulatorResize
 							screen={screen}
@@ -399,6 +447,7 @@ export function SimulatorGrid({
 	devices,
 	activeId,
 	steering,
+	restarting,
 	maxSide,
 	visible,
 	send,
@@ -411,6 +460,8 @@ export function SimulatorGrid({
 	activeId?: string;
 	/** Devices an agent drove in the last few seconds (they glow). */
 	steering: string[];
+	/** Devices restarting in place (their tiles blur the last frame). */
+	restarting: string[];
 	/** Largest display side a resize may ask for (the server's cap). */
 	maxSide?: number;
 	visible: boolean;
@@ -426,6 +477,11 @@ export function SimulatorGrid({
 	const [animate, setAnimate] = useState(false);
 	const [panning, setPanning] = useState(false);
 	const [focusId, setFocusId] = useState<string>();
+	// The device clicked last: the wheel scrolls its app. Until one is clicked (or after a click off the
+	// screens) the wheel pans the grid, as on a design canvas.
+	const [engaged, setEngaged] = useState<string>();
+	const engagedRef = useRef(engaged);
+	engagedRef.current = engaged;
 	const cameraRef = useRef(camera);
 	cameraRef.current = camera;
 	const pane = () => ({ width: boxRef.current?.clientWidth ?? 0, height: boxRef.current?.clientHeight ?? 0 });
@@ -454,7 +510,7 @@ export function SimulatorGrid({
 		const el = boxRef.current;
 		if (!el) return;
 		return attachPanZoomGestures(el, {
-			shouldHandleWheel: (e) => e.ctrlKey || e.metaKey || (!(e.target as Element | null)?.closest("canvas") && cameraRef.current.zoom > 1),
+			shouldHandleWheel: (e) => e.ctrlKey || e.metaKey || (e.target as Element | null)?.closest("canvas")?.getAttribute("data-device") !== engagedRef.current || !engagedRef.current,
 			onWheel: (w) => {
 				const g = resolveWheelGesture(w);
 				if (g.kind === "zoom") apply(zoomGridAt(cameraRef.current, g.factor, g.focal, pane()));
@@ -508,6 +564,7 @@ export function SimulatorGrid({
 	// Dragging the space between devices pans (screens and buttons keep their own pointer handling).
 	const pan = useRef<{ id: number; x: number; y: number; from: Camera } | undefined>(undefined);
 	const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+		if (!(e.target as Element).closest("canvas, button, [role=menu]")) setEngaged(undefined);
 		if (e.button !== 0 || cameraRef.current.zoom <= 1 || (e.target as Element).closest("canvas, button")) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
 		pan.current = { id: e.pointerId, x: e.clientX, y: e.clientY, from: cameraRef.current };
@@ -573,6 +630,9 @@ export function SimulatorGrid({
 										zoom={camera.zoom}
 										focused={id === focusId}
 										steering={steering.includes(id)}
+										restarting={restarting.includes(id)}
+										engaged={id === engaged}
+										onEngage={() => setEngaged(id)}
 										maxSide={maxSide}
 										root={boxRef}
 										onZoomTo={(el) => zoomTo(id, el)}

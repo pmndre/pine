@@ -757,6 +757,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 						devices={devices}
 						activeId={activeDevice?.id}
 						steering={steering}
+						restarting={state?.restarting ?? []}
 						maxSide={state?.apksimMaxSide}
 						visible={active}
 						send={sendOp}

@@ -102,6 +102,8 @@ export interface SimulatorState {
 	apksimGroups?: Array<{ name: string; about: string; devices: string[] }>;
 	/** Devices an agent drove in the last few seconds: the tab draws the steering glow on them. */
 	steering?: string[];
+	/** apksim devices stopped only to start again (a new build, system bars): their tiles blur the last frame. */
+	restarting?: string[];
 	/** Why the simulator is unavailable ("not-configured" in pine.json or "sandbox-mode" in safe/manual mode). */
 	unavailableReason?: "not-configured" | "sandbox-mode";
 }
@@ -213,6 +215,7 @@ function stateOf(raw: any): SimulatorState {
 		? raw.grid.slice(0, 128).filter((g: unknown): g is string => typeof g === "string" && /^apksim:[A-Za-z0-9._-]{1,80}$/.test(g))
 		: [];
 	const steering = Array.isArray(raw.steering) ? raw.steering.slice(0, 64).map((v: unknown) => line(v, 160)).filter(Boolean) : [];
+	const restarting = Array.isArray(raw.restarting) ? raw.restarting.slice(0, 128).filter((g: unknown): g is string => typeof g === "string" && /^apksim:[A-Za-z0-9._-]{1,80}$/.test(g)) : [];
 	const groups = Array.isArray(raw.apksimGroups)
 		? raw.apksimGroups
 				.slice(0, 16)
@@ -241,6 +244,7 @@ function stateOf(raw: any): SimulatorState {
 		...(Number.isInteger(raw.apksimMaxSide) && raw.apksimMaxSide >= 160 && raw.apksimMaxSide <= 8192 ? { apksimMaxSide: raw.apksimMaxSide } : {}),
 		...(groups.length ? { apksimGroups: groups } : {}),
 		...(steering.length ? { steering } : {}),
+		...(restarting.length ? { restarting } : {}),
 	};
 }
 

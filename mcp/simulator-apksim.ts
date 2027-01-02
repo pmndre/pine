@@ -36,6 +36,29 @@ import {
 } from "./simulator-devices.ts";
 import { type DeviceSpec, deviceTypeOf, profileArg, profileDirs } from "./simulator-groups.ts";
 
+/** Devices started at once: each launch is CPU-bound until its first frame, so about half the cores. */
+function startSlots(): number {
+	return Math.max(2, Math.min(8, Math.floor(os.availableParallelism() / 2)));
+}
+
+/** Runs fn over items, at most limit at a time, starting the next as soon as one finishes; results in order. */
+async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<PromiseSettledResult<R>[]> {
+	const out: PromiseSettledResult<R>[] = new Array(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			try {
+				out[i] = { status: "fulfilled", value: await fn(items[i]) };
+			} catch (reason) {
+				out[i] = { status: "rejected", reason };
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	return out;
+}
+
 export const APKSIM_SDL_SOURCE = path.join(import.meta.dirname, "simulator-apksim-sdl.swift");
 
 type Run = (file: string, args: string[], ms: number) => Promise<{ code: number; stdout: string; stderr: string }>;
@@ -749,6 +772,7 @@ export class ApksimController {
 		const build = await buildOf(apk);
 		let set = readSet(this.root, app);
 		let upgraded = false;
+		const failed: string[] = [];
 		const now = Date.now();
 		// The same device: the same label, or the same plain profile (a request for "phone" is met by a
 		// "phone · light" primary: light is the phone's own look).
@@ -762,11 +786,21 @@ export class ApksimController {
 		// The primary: made from the first device when there is none (or fresh), else kept, upgraded in place
 		// when this is another build (apksim installs over it and keeps the data, like a store update).
 		if (o.addOnly && !set) throw new Error("This app has no primary device yet: start it with sim_run_apk first.");
+		// A new set has no data to copy yet: its followers install the APK themselves, started together with
+		// the primary instead of after it.
+		let brandNew = false;
+		const held: string[] = [];
 		if (!set || o.fresh) {
 			const d = o.devices[0];
 			const profile = argOf(d);
-			if (set) for (const f of set.followers) await this.dropFollower(f.instance);
-			const dev = await this.start({ apk, instance: app, profile, fresh: o.fresh, systemBars: o.systemBars });
+			if (set) {
+				// Starting over: a running primary must stop first (a start of a running instance returns it
+				// as it is, data and all). Its devices keep their tiles while they come back.
+				held.push(app, ...set.followers.map((f) => f.instance));
+				for (const n of held) this.down.add(n);
+				await Promise.all([this.shutdown(`${APKSIM_PREFIX}${app}`), ...set.followers.map((f) => this.dropFollower(f.instance))]);
+			}
+			brandNew = true;
 			set = {
 				app,
 				package: this.live.get(app)?.pkg,
@@ -778,23 +812,45 @@ export class ApksimController {
 				...(o.group ? { group: o.group } : {}),
 			};
 			writeSet(this.root, set);
-			void dev;
 		} else if (build && set.primary.build && set.primary.build !== build) {
-			// apksim installs a build by starting it: the primary runs once with the new one.
-			await this.shutdown(`${APKSIM_PREFIX}${app}`);
-			await this.start({ apk, instance: app, profile: set.primary.profile, systemBars: o.systemBars });
-			if (!showPrimary(set)) await this.shutdown(`${APKSIM_PREFIX}${app}`);
-			set.primary = { ...set.primary, build, savedAt: Date.now() };
-			set.apk = apk;
+			// apksim installs a changed build when an instance starts and keeps its data, like a store update:
+			// every running device restarts as itself (same instance, same tile), none is cloned again. The
+			// primary always runs once, to take the build the next copies are made from.
+			const s = set;
+			const up = new Set(await this.running());
+			const gone = s.followers.filter((f) => !up.has(f.instance));
+			await Promise.all(gone.map((f) => this.dropFollower(f.instance)));
+			const live = s.followers.filter((f) => up.has(f.instance));
+			const all = [{ instance: app, profile: s.primary.profile }, ...live];
+			const ok = new Set<string>();
+			await this.restarting(
+				all.map((d) => d.instance),
+				async () => {
+					const bars = new Map(all.map((d) => [d.instance, d.instance === app ? o.systemBars : systemBarsOf(this.instance(d.instance).dir)]));
+					// Each device is down only for its own restart: it stops when a start slot is free, not all at once.
+					const results = await pool(all, startSlots(), async (d) => {
+						await this.shutdown(`${APKSIM_PREFIX}${d.instance}`);
+						return this.start({ apk, instance: d.instance, profile: d.profile, systemBars: bars.get(d.instance) });
+					});
+					results.forEach((r, j) => {
+						if (r.status === "fulfilled") ok.add(all[j].instance);
+						else failed.push(r.reason instanceof Error ? r.reason.message : String(r.reason));
+					});
+				},
+			);
+			if (!ok.has(app)) throw new Error(failed[0] ?? `The new build did not start on ${app}.`);
+			if (!showPrimary(s)) await this.shutdown(`${APKSIM_PREFIX}${app}`);
+			// Only the build changed, not the data: the followers are no more out of date than before.
+			await Promise.all(live.filter((f) => !ok.has(f.instance)).map((f) => this.dropFollower(f.instance)));
+			s.followers = live.filter((f) => ok.has(f.instance)).map((f) => ({ ...f, build }));
+			s.primary = { ...s.primary, build };
+			s.apk = apk;
 			upgraded = true;
-			// Followers ran the old build on old data: they are cloned again below where still asked for.
-			for (const f of set.followers) await this.dropFollower(f.instance);
-			set.followers = [];
-			writeSet(this.root, set);
-		} else if (!wasRunning && showPrimary(set)) {
-			await this.start({ apk, instance: app, profile: set.primary.profile, systemBars: o.systemBars });
+			writeSet(this.root, s);
 		}
 		const primary = set;
+		// The primary starts in the same pool as the followers: first, so it has a slot at once.
+		const primaryStart = brandNew || (!wasRunning && showPrimary(primary));
 
 		// Followers for the devices the primary is not: reuse a running one with the same label.
 		const want = o.addOnly ? o.devices : o.devices.filter((d) => !same(d, primary.primary));
@@ -813,42 +869,51 @@ export class ApksimController {
 			taken.add(name);
 			fresh.push({ d, name, profile: argOf(d) });
 		}
-		const failed: string[] = [];
 		const started: SimulatorDevice[] = [];
-		if (fresh.length) {
-			// One consistent copy for all of them: stop the primary, clone, start it again.
+		const cloned: typeof fresh = [];
+		if (fresh.length && !brandNew) {
+			// One consistent copy for all of them: the primary stops while they are cloned (copy-on-write, so
+			// all at once), and starts again with them below where it is shown.
+			if (showPrimary(primary)) this.down.add(app);
 			await this.shutdown(`${APKSIM_PREFIX}${app}`);
-			const cloned: typeof fresh = [];
-			for (const f of fresh) {
-				try {
-					await cloneInstance(this.root, app, f.name);
-					cloned.push(f);
-				} catch (e) {
-					failed.push(e instanceof Error ? e.message : String(e));
-				}
+			const copies = await Promise.allSettled(fresh.map((f) => cloneInstance(this.root, app, f.name)));
+			copies.forEach((r, j) => (r.status === "fulfilled" ? cloned.push(fresh[j]) : failed.push(r.reason instanceof Error ? r.reason.message : String(r.reason))));
+		} else cloned.push(...fresh);
+		const againPrimary = primaryStart || (fresh.length > 0 && !brandNew && showPrimary(primary));
+		const pkg = primary.package ?? this.live.get(app)?.pkg;
+		const clonedAt = Date.now();
+		type Job = { primary: true } | { primary: false; f: (typeof fresh)[number] };
+		const jobs: Job[] = [...(againPrimary ? [{ primary: true as const }] : []), ...cloned.map((f) => ({ primary: false as const, f }))];
+		const results = await pool(jobs, startSlots(), (job) =>
+			job.primary
+				? this.start({ apk, instance: app, profile: primary.primary.profile, fresh: o.fresh, systemBars: o.systemBars })
+				: // A copy carries the installed app, so it starts by package; a new set's follower installs the APK.
+					this.start({ ...(pkg && !brandNew ? { pkg } : { apk }), instance: job.f.name, profile: job.f.profile, systemBars: o.systemBars }),
+		);
+		results.forEach((r, j) => {
+			const job = jobs[j];
+			if (job.primary) {
+				if (r.status === "rejected") failed.unshift(r.reason instanceof Error ? r.reason.message : String(r.reason));
+				return;
 			}
-			const pkg = primary.package ?? this.live.get(app)?.pkg;
-			// The primary: started again only where it is shown. A follower's own start needs the package,
-			// which apksim keeps in the copied instance, or the APK.
-			const again = showPrimary(primary) ? this.start({ apk, instance: app, profile: primary.primary.profile, systemBars: o.systemBars }) : Promise.resolve(undefined);
-			const clonedAt = Date.now();
-			// At most 4 starts at a time: first frames compete for the same CPU.
-			for (let i = 0; i < cloned.length; i += 4) {
-				const batch = cloned.slice(i, i + 4);
-				const results = await Promise.allSettled(batch.map((f) => this.start({ ...(pkg ? { pkg } : { apk }), instance: f.name, profile: f.profile, systemBars: o.systemBars })));
-				results.forEach((r, j) => {
-					const f = batch[j];
-					if (r.status === "fulfilled") {
-						started.push(r.value);
-						const entry: FollowerEntry = { instance: f.name, profile: f.profile, base: f.d.base, overlay: f.d.overlay, label: f.d.label, from: app, clonedAt, build, by: o.by };
-						primary.followers = [...primary.followers.filter((x) => x.instance !== f.name), entry];
-					} else {
-						failed.push(r.reason instanceof Error ? r.reason.message : String(r.reason));
-						removeInstance(this.root, f.name);
-					}
-				});
+			const f = job.f;
+			if (r.status === "fulfilled") {
+				started.push(r.value);
+				const entry: FollowerEntry = { instance: f.name, profile: f.profile, base: f.d.base, overlay: f.d.overlay, label: f.d.label, from: app, clonedAt, build, by: o.by };
+				primary.followers = [...primary.followers.filter((x) => x.instance !== f.name), entry];
+			} else {
+				failed.push(r.reason instanceof Error ? r.reason.message : String(r.reason));
+				removeInstance(this.root, f.name);
 			}
-			await again;
+		});
+		this.down.delete(app);
+		for (const n of held) this.down.delete(n);
+		// A new set whose primary did not start has nothing to copy from later: say why instead of half a set.
+		if (brandNew && results[0]?.status === "rejected") {
+			await Promise.all(started.map((d) => this.dropFollower(apksimInstance(d.id))));
+			primary.followers = [];
+			writeSet(this.root, primary);
+			throw new Error(failed[0]);
 		}
 		if (o.group) primary.group = o.group;
 		primary.package ??= this.live.get(app)?.pkg;
@@ -1226,10 +1291,28 @@ export class ApksimController {
 		const apk = await this.apkOf(id);
 		const pkg = inst.pkg;
 		const profile = inst.profile;
-		await this.shutdown(id);
-		if (apk) return this.start({ apk, instance: inst.name, profile, systemBars: on });
-		if (pkg) return this.start({ pkg, instance: inst.name, profile, systemBars: on });
-		throw new Error(`Pine does not know which app ${inst.name} runs, so it cannot start it again.`);
+		if (!apk && !pkg) throw new Error(`Pine does not know which app ${inst.name} runs, so it cannot start it again.`);
+		return this.restarting([inst.name], async () => {
+			await this.shutdown(id);
+			return this.start({ ...(apk ? { apk } : { pkg }), instance: inst.name, profile, systemBars: on });
+		});
+	}
+
+	/** Instances stopped only to start again: the tab keeps their tiles, showing the last frame blurred. */
+	private down = new Set<string>();
+
+	private async restarting<T>(names: string[], fn: () => Promise<T>): Promise<T> {
+		for (const n of names) this.down.add(n);
+		try {
+			return await fn();
+		} finally {
+			for (const n of names) this.down.delete(n);
+		}
+	}
+
+	/** Instance names restarting right now. */
+	restartingNow(): string[] {
+		return [...this.down];
 	}
 
 	async shutdown(id: string): Promise<void> {

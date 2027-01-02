@@ -504,6 +504,7 @@ class SimulatorRuntime {
 			...(this.missing ? { missing: this.missing } : {}),
 			...(this.grid.length ? { grid: this.grid, apksimProfiles: APKSIM_PROFILES.filter((p) => p !== "auto"), apksimSystemBars: this.systemBars, apksimMaxSide: APKSIM_SIZE.max, apksimGroups: Object.entries(BUILTIN_GROUPS).map(([name, g]) => ({ name, about: g.about, devices: g.devices.map((d) => d.label) })) } : {}),
 			...(this.steeringNow().length ? { steering: this.steeringNow() } : {}),
+			...(this.apksim.restartingNow().length ? { restarting: this.apksim.restartingNow().map((n) => `apksim:${n}`) } : {}),
 		};
 	}
 
@@ -582,7 +583,10 @@ class SimulatorRuntime {
 	/** Which apksim instances are running now (pings known control sockets; spawns nothing). */
 	async refreshGrid(): Promise<void> {
 		const names = await this.apksim.running();
-		this.grid = names.map((n) => `apksim:${n}`);
+		// A device restarting in place keeps its tile (the tab blurs its last frame) instead of leaving and coming back.
+		const down = this.apksim.restartingNow().map((n) => `apksim:${n}`);
+		const up = names.map((n) => `apksim:${n}`);
+		this.grid = [...up, ...this.grid.filter((id) => down.includes(id) && !up.includes(id))];
 		for (const id of this.pumps.keys()) if (!this.grid.includes(id)) this.pumps.delete(id);
 		// The active instance quit or was removed elsewhere: leave the tab, as a device that is gone does,
 		// instead of reporting a failed frame on every poll.
@@ -1188,7 +1192,7 @@ class SimulatorRuntime {
 			await this.refreshDevices("android").catch(() => {});
 			await this.refreshGrid();
 			const why = this.apksim.takeSdlWhy();
-			const notes = [...problems, ...failed, ...(upgraded ? ["The primary was upgraded to this build (its data kept); followers were cloned again."] : [])];
+			const notes = [...problems, ...failed, ...(upgraded ? ["Every device restarted in place with this build (each kept its data)."] : [])];
 			if (failed.length || why) this.error = failed[0] ?? why;
 			this.lastRunNotes = notes;
 			return started;
@@ -1385,6 +1389,9 @@ function startSimulatorDoor(file: string, runtime: SimulatorRuntime): () => void
 				const device = url.searchParams.get("device") ?? (runtime.active && isApksimId(runtime.active.id) ? runtime.active.id : null);
 				const wait = url.searchParams.get("wait") === "1";
 				const edge = Math.min(4096, Math.max(120, Number(url.searchParams.get("edge")) || 1280));
+				// A device restarting in place sends nothing: the tab keeps its last frame instead of the launch's black ones.
+				const shown = device ?? runtime.active?.id;
+				if (shown && isApksimId(shown) && runtime.apksim.restartingNow().includes(shown.slice("apksim:".length))) return void res.writeHead(204).end();
 				const frame = device ? await runtime.tileFrame(device, wait, edge) : await runtime.capture(runtime.imageSize);
 				if (!frame) return void res.writeHead(204).end();
 				res.writeHead(200, { "content-type": frame.mime, "cache-control": "no-store" }).end(frame.bytes);
@@ -1478,7 +1485,7 @@ function buildTools(runtime: SimulatorRuntime, images: boolean): McpTool[] {
 		},
 		{
 			name: "sim_boot",
-			description: "Boot or attach to an iOS Simulator, Android Emulator (headless), or connected Android phone and show it in the Simulator pane.",
+			description: "Boot or attach to an iOS Simulator, Android Emulator (headless), or connected Android phone and show it in the Simulator pane. For one app's screens on many Android devices use sim_run_apk (apksim); use an emulator or phone for Play services, other apps, permission dialogs, notifications, other Android versions, or real hardware.",
 			inputSchema: {
 				type: "object",
 				properties: {
@@ -1499,7 +1506,7 @@ function buildTools(runtime: SimulatorRuntime, images: boolean): McpTool[] {
 		{
 			name: "sim_run_apk",
 			description:
-				"Run an .apk natively with apksim (no emulator; Macs with Apple silicon) on a group of devices shown side by side in the Simulator pane. The first device is the app's primary: it keeps the app's data (sign in there once). Every other device is a follower: a throwaway copy of the primary's data on another device, removed when it stops. Running a new build upgrades the primary in place (data kept) and re-copies the followers. Groups: mobile (phone, foldable, tablet), wear (round, round small, square), tv (720p, 1080p, 4K), or any single profile. overlay adds variations to every device, each combination one device, e.g. {\"night\": [false, true], \"fontScale\": [1, 1.3]}.",
+				"Run an .apk natively with apksim (no emulator; Macs with Apple silicon; Android 17 / API 37 only, so the app must target it) on a group of devices shown side by side in the Simulator pane. The first device is the app's primary: it keeps the app's data (sign in there once). Every other device is a follower: a throwaway copy of the primary's data on another device, removed when it stops. Running a new build (same .apk path after a rebuild) restarts every device in place with it, each keeping its data: call sim_run_apk again, not sim_boot. Groups: mobile (phone, foldable, tablet), wear (round, round small, square), tv (720p, 1080p, 4K), or any single profile. overlay adds variations to every device, each combination one device, e.g. {\"night\": [false, true], \"fontScale\": [1, 1.3]}.",
 			inputSchema: {
 				type: "object",
 				required: ["path"],
