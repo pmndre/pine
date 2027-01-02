@@ -72,9 +72,10 @@ node .agents/skills/pr-reel/scripts/check-variety.mjs \
      --brand-mark "$PINE_DA_STORYBOARD_MARK" \
      --polarity "$PINE_DA_POLARITY" \
      --out reel/<slug>/storyboard.html \
-     --png reel/<slug>/storyboard.png
+     --png reel/<slug>/storyboard.png \
+     --panels-dir "<session-designs>/<slug>-storyboard"
    ```
-   Surface `storyboard.html` / `storyboard.png` non-blockingly so a present owner can use it as a working document (`"sur P02, cadre plus serré..."`) before or during render — when opening `storyboard.html` in Pine's Design pane, call `design(action: "open", file: "storyboard.html")` **without `preset`** (never `preset: "desktop"`, which forces `1440×900` and clips bottom rows; omitting `preset` honors `<meta name="pine-artboard" content="WxH">` emitted by `reel-storyboard`). Proceed immediately to capture without stalling autonomous runs. If the owner requests panel adjustments, update `storyboard.json`, regenerate the board, and re-run only impacted steps.
+   Surface the per-panel artboards (`P01.html`, `P02.html`, ...) side by side in Pine's Design pane via `design(action: "open", workspace: "<slug>-storyboard", files: ["P01.html", "P02.html", ...])` **without `preset`** (never `preset: "desktop"`, which forces `1440×900`; omitting `preset` honors each panel's uniform `<meta name="pine-artboard" content="WxH">` and avoids single-frame height caps) and keep the full-sheet `storyboard.png` ready so a present owner can use it as a working document (`"sur P02, cadre plus serré..."`) before or during render. Proceed immediately to capture without stalling autonomous runs. If the owner requests panel adjustments, update `storyboard.json`, regenerate the board, and re-run only impacted steps.
 
 3. **Capture Pine & fetch 3D model:**
    Use throwaway state (Desktop `pine-driver`, headless iOS/iPadOS Simulator, headless Android Emulator, Web/TUI) and `scripts/ensure-model.mjs`. Recipes & audio: [references/capture.md](references/capture.md).
