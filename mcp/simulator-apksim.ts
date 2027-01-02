@@ -286,20 +286,21 @@ const EXIT_WHY: Record<number, string> = {
 export const isApksimId = (id: string | undefined): boolean => typeof id === "string" && (id === "apksim" || id.startsWith(APKSIM_PREFIX));
 export const apksimInstance = (id: string): string => (id.startsWith(APKSIM_PREFIX) ? id.slice(APKSIM_PREFIX.length) : id);
 
-function exec(file: string, args: string[], ms: number, env: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string; stderr: string }> {
+function exec(file: string, args: string[], ms: number, env: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
 	return new Promise((resolve) => {
 		execFile(file, args, { timeout: ms, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) =>
 			resolve({
 				code: err ? (typeof (err as any).code === "number" ? (err as any).code : 1) : 0,
 				stdout: String(stdout ?? ""),
 				stderr: String(stderr ?? "") || (err ? err.message : ""),
+				timedOut: Boolean(err && (err as any).killed),
 			}),
 		);
 	});
 }
 
-/** The Android CLI (`android`), which carries apksim. GUI-launched daemons often lack Homebrew on PATH. */
-export function findAndroidCli(env: NodeJS.ProcessEnv = process.env): string | undefined {
+/** Candidate Android CLI executables in priority order (deduped by real path). GUI-launched daemons often lack Homebrew on PATH. */
+export function findAndroidClis(env: NodeJS.ProcessEnv = process.env): string[] {
 	const dirs = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
 	const candidates = [
 		...dirs.map((d) => path.join(d, "android")),
@@ -307,15 +308,32 @@ export function findAndroidCli(env: NodeJS.ProcessEnv = process.env): string | u
 		"/usr/local/bin/android",
 		path.join(os.homedir(), ".android", "bin", "android-cli"),
 	];
+	const found: string[] = [];
+	const seen = new Set<string>();
 	for (const c of candidates) {
 		try {
 			fs.accessSync(c, fs.constants.X_OK);
-			if (fs.statSync(c).isFile()) return c;
+			if (!fs.statSync(c).isFile()) continue;
+			const real = (() => {
+				try {
+					return fs.realpathSync(c);
+				} catch {
+					return c;
+				}
+			})();
+			if (seen.has(real)) continue;
+			seen.add(real);
+			found.push(c);
 		} catch {
 			// next
 		}
 	}
-	return undefined;
+	return found;
+}
+
+/** The Android CLI (`android`), which carries apksim. GUI-launched daemons often lack Homebrew on PATH. */
+export function findAndroidCli(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	return findAndroidClis(env)[0];
 }
 
 /** Where Google says how to install the Android CLI, which carries apksim. */
@@ -628,14 +646,21 @@ export class ApksimController {
 	private sdl?: Promise<string | undefined>;
 	/** Why the SDL stand-in could not be built, told with the first instance that runs without it. */
 	private sdlWhy?: string;
-	private cli?: string | null;
-	private version?: Promise<string | undefined>;
+	private readonly onStatus?: (msg: string) => void;
+	/** Confirmed Android CLI executable that supports apksim (cached only on success so retries after install/update work). */
+	private cliReady?: string;
+	private cliCheck?: Promise<string | undefined>;
+	/** Confirmed apksim runtime version once its first-run pack download has completed (cached only on success). */
+	private packVersion?: string;
+	private packInflight?: Promise<string>;
+	private packDownloaded = false;
 	private live = new Map<string, Instance>();
 	private starting = new Set<string>();
 
-	constructor(helperDir: string = path.join(os.tmpdir(), "pine-simulator"), root: string = path.join(os.tmpdir(), "pine-apksim")) {
+	constructor(helperDir: string = path.join(os.tmpdir(), "pine-simulator"), root: string = path.join(os.tmpdir(), "pine-apksim"), onStatus?: (msg: string) => void) {
 		this.helperDir = helperDir;
 		this.root = path.resolve(root);
+		this.onStatus = onStatus;
 	}
 
 	/**
@@ -667,28 +692,80 @@ export class ApksimController {
 	}
 
 	private androidCli(): string | undefined {
-		if (this.cli === undefined) this.cli = findAndroidCli() ?? null;
-		return this.cli ?? undefined;
+		return this.cliReady ?? findAndroidCli();
 	}
 
-	/** apksim's version line, or undefined when it is not there (checked once, on first use). */
+	/**
+	 * Resolves to an Android CLI executable that has the `apksim` subcommand, or undefined when not installed/updated.
+	 * Uses `android apksim --help` (instant, never triggers the first-run runtime pack download) and never caches failures
+	 * so installing or updating the Android CLI works on the next check without restarting Pine.
+	 */
 	available(): Promise<string | undefined> {
-		if (!this.version) {
-			this.version = (async () => {
-				const cli = this.androidCli();
-				if (!cli || !apksimHostSupported()) return undefined;
-				const r = await exec(cli, ["apksim", "--", "version"], 20_000, this.env());
-				const line = r.stdout.split(/\r?\n/).find((l) => l.startsWith("droidsim") || l.startsWith("apksim"));
-				return r.code === 0 && line ? line.trim() : undefined;
-			})();
-		}
-		return this.version;
+		if (!apksimHostSupported()) return Promise.resolve(undefined);
+		if (this.cliReady) return Promise.resolve(this.cliReady);
+		if (this.cliCheck) return this.cliCheck;
+		this.cliCheck = (async () => {
+			for (const cli of findAndroidClis()) {
+				const r = await exec(cli, ["apksim", "--help"], 10_000, this.env());
+				if (r.code === 0 && /\bUsage:\s+android\s+apksim\b/i.test(r.stdout)) {
+					this.cliReady = cli;
+					return cli;
+				}
+			}
+			return undefined;
+		})().finally(() => {
+			this.cliCheck = undefined;
+		});
+		return this.cliCheck;
 	}
 
-	private async run(args: string[], ms = 30_000): Promise<{ code: number; stdout: string; stderr: string }> {
-		const cli = this.androidCli();
-		if (!cli || !(await this.available())) throw new Error(this.missing());
-		return exec(cli, ["apksim", "--", ...args], ms, this.env());
+	/**
+	 * Ensures the apksim runtime pack is downloaded and ready. On the very first run, Google's Android CLI lazily
+	 * downloads and unpacks `apksim_pack.zip` (which can take well over 20 s), so we allow up to 5 minutes, report
+	 * progress to the UI if it takes more than 1.5 s, and never cache failures so retrying works.
+	 */
+	async ensurePack(onStatus?: (msg: string) => void): Promise<string> {
+		if (this.rootBroken) throw new Error(this.rootBroken);
+		if (this.packVersion) return this.packVersion;
+		const cli = await this.available();
+		if (!cli) throw new Error(this.missing());
+		if (this.packInflight) return this.packInflight;
+		const report = onStatus ?? this.onStatus;
+		this.packInflight = (async () => {
+			let announced = false;
+			const timer = setTimeout(() => {
+				announced = true;
+				report?.("Downloading apksim runtime (first run only)…");
+			}, 1_500);
+			timer.unref?.();
+			try {
+				const r = await exec(cli, ["apksim", "--", "version"], 300_000, this.env());
+				const line = r.stdout
+					.split(/\r?\n/)
+					.find((l) => l.startsWith("droidsim") || l.startsWith("apksim"))
+					?.trim();
+				if (r.code === 0 && line) {
+					this.packVersion = line;
+					if (announced) this.packDownloaded = true;
+					return line;
+				}
+				if (r.timedOut) {
+					throw new Error("Downloading the apksim runtime timed out after 5 minutes. Check your connection and try again, or run `ANDROID_CLI_APKSIM=1 android apksim -- version` in a terminal.");
+				}
+				const detail = (r.stderr.trim() || r.stdout.trim()).split(/\r?\n/).filter(Boolean).slice(-3).join(" ").slice(0, 300);
+				throw new Error(`Could not start the apksim runtime${detail ? `: ${detail}` : "."} Check your connection and try again, or run \`ANDROID_CLI_APKSIM=1 android apksim -- version\` in a terminal.`);
+			} finally {
+				clearTimeout(timer);
+			}
+		})().finally(() => {
+			this.packInflight = undefined;
+		});
+		return this.packInflight;
+	}
+
+	private async run(args: string[], ms = 30_000): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
+		await this.ensurePack();
+		return exec(this.cliReady!, ["apksim", "--", ...args], ms, this.env());
 	}
 
 	missing(): string {
@@ -736,8 +813,15 @@ export class ApksimController {
 	/** Where apksim keeps its built-in profiles and the owner's own (read-only), from its `profiles` command. */
 	private profileDirs(): Promise<{ builtin?: string; owner?: string }> {
 		this.dirs ??= this.run(["profiles"], 20_000)
-			.then((r) => profileDirs(`${r.stdout}\n${r.stderr}`))
-			.catch(() => ({}));
+			.then((r) => {
+				const found = profileDirs(`${r.stdout}\n${r.stderr}`);
+				if (!found.builtin && !found.owner) this.dirs = undefined;
+				return found;
+			})
+			.catch(() => {
+				this.dirs = undefined;
+				return {};
+			});
 		return this.dirs;
 	}
 
@@ -795,8 +879,9 @@ export class ApksimController {
 
 	private async startSet(o: Parameters<ApksimController["runSet"]>[0], held: string[]): Promise<{ started: SimulatorDevice[]; failed: string[]; upgraded: boolean }> {
 		this.inUse();
-		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
+		await this.ensurePack();
 		const apk = path.resolve(o.apk);
+		if (this.packDownloaded) this.onStatus?.(`Starting ${o.devices.length} device${o.devices.length === 1 ? "" : "s"} for ${path.basename(apk)}…`);
 		if (!fs.existsSync(apk)) throw new Error(`APK not found: ${apk}`);
 		if (!o.devices.length) throw new Error("No devices to start.");
 		const dirs = await this.profileDirs();
@@ -987,7 +1072,7 @@ export class ApksimController {
 
 	/** Clones a follower again from its primary (the primary stops for the copy), same device and label. */
 	async refresh(id: string): Promise<SimulatorDevice> {
-		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
+		await this.ensurePack();
 		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.slice(0, name.indexOf(FOLLOWER_SEP));
@@ -1012,7 +1097,7 @@ export class ApksimController {
 	 * swap and start again; other followers are now behind (Refresh).
 	 */
 	async makePrimary(id: string): Promise<SimulatorDevice> {
-		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
+		await this.ensurePack();
 		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.slice(0, name.indexOf(FOLLOWER_SEP));
@@ -1047,7 +1132,7 @@ export class ApksimController {
 
 	/** A throwaway copy of a device (the primary or a follower) as another follower, optionally as another device. */
 	async fork(id: string, device?: DeviceSpec): Promise<SimulatorDevice> {
-		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
+		await this.ensurePack();
 		this.inUse();
 		const name = apksimInstance(id);
 		const app = name.includes(FOLLOWER_SEP) ? name.slice(0, name.indexOf(FOLLOWER_SEP)) : name;
@@ -1070,9 +1155,20 @@ export class ApksimController {
 		return this.device(apksimInstance(dev.id), true);
 	}
 
+	/** Whether this conversation has any apksim instances on disk or in memory (avoids spawning apksim just to list empty roots). */
+	private hasLocalInstances(): boolean {
+		if (this.live.size > 0) return true;
+		try {
+			return fs.readdirSync(path.join(this.root, "run")).length > 0;
+		} catch {
+			return false;
+		}
+	}
+
 	/** Every apksim instance on this machine: running ones first. Empty when apksim is not there. */
 	async listDevices(): Promise<{ devices: SimulatorDevice[]; missing?: string }> {
 		if (this.rootBroken || !(await this.available())) return { devices: [] };
+		if (!this.hasLocalInstances()) return { devices: [] };
 		const r = await this.run(["instances"], 15_000);
 		if (r.code !== 0) return { devices: [], missing: r.stderr.trim() || "apksim instances failed" };
 		const found = parseInstances(r.stdout);
@@ -1122,7 +1218,7 @@ export class ApksimController {
 	/** Start an APK or installed package in a (new) headless instance; resolves once its first activity is idle. */
 	async start(o: ApksimStart): Promise<SimulatorDevice> {
 		this.inUse();
-		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
+		await this.ensurePack();
 		if (!o.apk && !o.pkg) throw new Error("Give an .apk path (or the package of an installed app) to start in apksim.");
 		if (o.profile && !(APKSIM_PROFILES as readonly string[]).includes(o.profile) && !/\.json$/i.test(o.profile)) {
 			// A profile pine generated for this conversation (an overlay or a group's variant) goes by its file.
@@ -1382,6 +1478,13 @@ export class ApksimController {
 		const why = this.sdlWhy;
 		this.sdlWhy = undefined;
 		return why;
+	}
+
+	/** Note that the apksim runtime pack was downloaded on first run, once; then undefined. */
+	takePackNote(): string | undefined {
+		if (!this.packDownloaded) return undefined;
+		this.packDownloaded = false;
+		return "Downloaded the apksim runtime for this machine (first run only).";
 	}
 
 	/** Whether pine started this instance: it lives in this server's root (and carries pine's marker). */

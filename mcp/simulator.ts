@@ -444,7 +444,10 @@ class SimulatorRuntime {
 	constructor(opts: SimulatorOptions) {
 		this.ios = new IosController(opts.helperDir ?? path.join(os.tmpdir(), "pine-simulator"));
 		this.android = new AndroidController();
-		this.apksim = new ApksimController(opts.helperDir, opts.devicesDir);
+		this.apksim = new ApksimController(opts.helperDir, opts.devicesDir, (msg) => {
+			this.busy = msg;
+			this.changes++;
+		});
 		this.imageSize = Math.max(360, Math.min(Number(opts.imageSize) || 1080, 2048));
 	}
 
@@ -1194,7 +1197,8 @@ class SimulatorRuntime {
 			await this.refreshDevices("android").catch(() => {});
 			await this.refreshGrid();
 			const why = this.apksim.takeSdlWhy();
-			const notes = [...problems, ...failed, ...(upgraded ? ["Every device restarted in place with this build (each kept its data)."] : [])];
+			const packNote = this.apksim.takePackNote();
+			const notes = [...problems, ...failed, ...(packNote ? [packNote] : []), ...(upgraded ? ["Every device restarted in place with this build (each kept its data)."] : [])];
 			if (failed.length || why) this.error = failed[0] ?? why;
 			this.lastRunNotes = notes;
 			return started;
@@ -1482,6 +1486,7 @@ function buildTools(runtime: SimulatorRuntime, images: boolean): McpTool[] {
 				}
 				if (missing?.ios) lines.push(`iOS note: ${missing.ios}`);
 				if (missing?.android) lines.push(`Android note: ${missing.android}`);
+				if (missing?.apksim) lines.push(`apksim note: ${missing.apksim}`);
 				return lines.join("\n");
 			},
 		},

@@ -105,6 +105,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 	// The canvas the last frame was drawn on. A canvas keeps its pixels after it is unmounted, so a new
 	// one (another frame mode) copies from it; the loop's Image is already fetching the next frame.
 	const lastPictureRef = useRef<HTMLCanvasElement | null>(null);
+	const lastErrorRef = useRef<string | undefined>(undefined);
 	const lookNow = useRef<() => void>(undefined);
 
 	const applyState = (next: SimulatorState | undefined) => {
@@ -115,7 +116,12 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 			tab.simulatorActive = true;
 			tab.touch();
 		}
-		if (next.error) store.flash(next.error, "warn", 6000);
+		if (next.error && next.error !== lastErrorRef.current) {
+			lastErrorRef.current = next.error;
+			store.flash(next.error, "warn", 6000);
+		} else if (!next.error) {
+			lastErrorRef.current = undefined;
+		}
 	};
 
 	const sendOp = async (op: Record<string, unknown>, markBusy = false) => {
@@ -971,7 +977,7 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 									{state?.missing?.android ? <p>{state.missing.android}</p> : null}
 									{state?.missing?.apksim ? (
 										<>
-											<p>{state.missing.apksim.replace(/:?\s*https:\/\/\S+?(?=\.?(?:\s|$))/, "")}</p>
+											<p>{state.missing.apksim.replace(/(?:\s+from)?:?\s*https:\/\/\S+?(?=\.?(?:\s|$))/, "")}</p>
 											<div className="flex justify-center">
 												<Button variant="outline" size="sm" onClick={() => void bridge.open(ANDROID_CLI_URL)}>
 													<ExternalLinkIcon data-icon="inline-start" />
