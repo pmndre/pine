@@ -14,7 +14,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { api, bytesOf, type Notice } from "./api.ts";
-import { bridge } from "./bridge.ts";
+import { bridge, type GuestShareState } from "./bridge.ts";
 import { CodePanel } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
@@ -22,7 +22,7 @@ import { InlineSoundBars } from "@/components/inline-meter";
 import { Conversation, ConversationSkeleton } from "./Conversation.tsx";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { readAloud, type ReadAloudSnapshot } from "./read-aloud.ts";
-import { GuestConversation } from "./GuestConversation.tsx";
+import { GuestShareEntry } from "./GuestSurfaceView.tsx";
 import { LiveShareTab } from "./LiveShareTab.tsx";
 import { Events } from "./Events.tsx";
 import { type Beside, BROWSER_AUDIO, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
@@ -344,7 +344,13 @@ function SidebarColumnContent() {
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 			<SidebarHeader className="pt-0">
-				<LensHeader />
+				{s.guestShareMode ? (
+					<fieldset disabled className="pointer-events-none contents opacity-60">
+						<LensHeader />
+					</fieldset>
+				) : (
+					<LensHeader />
+				)}
 			</SidebarHeader>
 			<SidebarContent ref={sideScroll}>
 				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
@@ -373,7 +379,7 @@ export function Sidebar() {
 	const header = useRef<HTMLDivElement>(null);
 	// On a Mac the sheet has a free edge on the right. In a column, activity sits beside the header controls.
 	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
-	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
+	const activity = s.guestShareMode ? null : <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
 	const railOpen = s.favoritesRail;
 	const railPresence = useAnimatedPresence(railOpen, 220, isMobile ? "opacity" : "width");
 	const sheetActive = !isMobile || openMobile;
@@ -639,6 +645,33 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 function MachineButton() {
 	const s = useModel(store);
 	const [open, setOpen] = useState(false);
+	if (s.guestShareMode) {
+		const share = s.remoteShares[0];
+		const hostName = share?.hostName || "Pine";
+		const online = Boolean(share?.online && !share?.revoked);
+		const label = share?.revoked ? "Revoked" : online ? "Live P2P" : "Offline";
+		const statusText = `${hostName} · ${label}`;
+		return (
+			<SidebarMenuButton
+				disabled
+				data-slot="service-status"
+				title={statusText}
+				aria-label={statusText}
+				className="@container/machine"
+			>
+				{online ? (
+					<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, "bg-primary")} /></span>
+				) : (
+					<UnplugIcon aria-hidden="true" className="text-destructive" />
+				)}
+				<span className="min-w-0 flex-1 truncate">
+					{hostName}
+					<span className="text-muted-foreground"> · {label}</span>
+				</span>
+				<ChevronsUpDownIcon className="ml-auto text-muted-foreground" />
+			</SidebarMenuButton>
+		);
+	}
 	const state = s.service;
 	const notice = s.connectionNotice;
 	const localHome = isLocalHome(state.host);
@@ -1058,6 +1091,97 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 	// The least width is what the tab holds besides its name (the avatar, the gaps, the close button) and a few letters of the
 	// name: narrower, what does not shrink spills over the next tab. Past that, the row scrolls.
 	// The stock tab, drawn as a div: it holds a button of its own (close), which a button cannot.
+	const trigger = (
+		<TabsTrigger
+			value={item}
+			nativeButton={false}
+			render={<div />}
+			data-slot={pane ? "pane-tab" : "tab"}
+			data-pane={pane}
+			data-for={pane === "code" && s.codeTab ? `${s.codeTab.agent}:${s.codeTab.session}` : undefined}
+			data-preview-trigger={tab?.kind === "chat" ? "tab" : undefined}
+			data-preview={tab?.preview || undefined}
+			data-agent={tab?.kind === "chat" ? tab.agent : undefined}
+			data-session={tab?.kind === "chat" ? tab.session : undefined}
+			data-kind={tab?.kind}
+			data-pinned={kept || undefined}
+			data-focus={focused || undefined}
+			data-drop={drop || undefined}
+			className={cn(
+				"group/tab group/tile flex-initial justify-start gap-2 px-1 transition-colors after:hidden @max-xs/title:gap-1 @max-xs/title:px-0.5",
+				row.length === 1 ? "max-w-55 min-w-0" : "max-w-[min(13.75rem,var(--tab-limit,13.75rem))] min-w-[min(7rem,var(--tab-limit,7rem))]",
+				over && !end && "before:absolute before:inset-y-1 before:w-1 before:rounded-full before:bg-primary",
+				over && (over === "after" ? index === row.length - 1 ? "before:right-0" : "before:-right-1" : index === 0 ? "before:left-0" : "before:-left-1"),
+			)}
+			draggable={!s.guestShareMode}
+			onDragStart={s.guestShareMode ? undefined : (e) => {
+				e.dataTransfer.setData(ownType(), item);
+				e.dataTransfer.effectAllowed = "copyMove";
+				// A conversation's tab can go to another window too: the main process is told, and other windows take it.
+				if (tab?.kind === "chat") e.dataTransfer.setData("application/x-pine-tab", JSON.stringify({ window: tabDragOrigin() }));
+				if (tab) s.startTabDrag(tab);
+				else s.startDrag(item);
+			}}
+			// Let go where nothing took it, and outside every window, a conversation's tab is torn off into a window of its own.
+			onDragEnd={s.guestShareMode ? undefined : (e) => (tab ? void s.endTabDrag(tab, e.dataTransfer.dropEffect === "none", e.screenX, e.screenY) : s.endDrag())}
+			onDragOver={s.guestShareMode ? undefined : (e) => {
+				if (!tabDragKind(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				e.dataTransfer.dropEffect = "move";
+				setDrop(halfOf(e));
+			}}
+			onDragLeave={s.guestShareMode ? undefined : () => setDrop(false)}
+			onDrop={s.guestShareMode ? undefined : (e) => {
+				const after = halfOf(e) === "after";
+				setDrop(false);
+				e.stopPropagation();
+				if (holder) landed(e, { group: holder.id, before: after ? row[index + 1] : item });
+			}}
+			onClick={() => s.front(item)}
+			onDoubleClick={s.guestShareMode ? undefined : () => tab && s.keepTab(tab)}
+			onAuxClick={s.guestShareMode ? undefined : (e) => e.button === 1 && close()}
+			title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "Views: all of pine at a glance"}
+		>
+			<TabFace item={item} trackVisibility />
+			{browserAudio && tab ? (
+				<HoverTooltip>
+					<TooltipTrigger
+						render={
+							<Button
+								variant="ghost"
+								size="icon-xs"
+								draggable={false}
+								data-action="mute-browser"
+								data-muted={!browserAudio.audible || undefined}
+								aria-label={browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
+								aria-pressed={!browserAudio.audible}
+								className={cn(browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
+								onPointerDown={(e) => e.stopPropagation()}
+								onMouseDown={(e) => e.stopPropagation()}
+								onDoubleClick={(e) => e.stopPropagation()}
+								onDragStart={(e) => (e.preventDefault(), e.stopPropagation())}
+								onKeyDown={(e) => {
+									if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+								}}
+								onClick={(e) => {
+									e.stopPropagation();
+									s.toggleConversationBrowserMute(tab.agent, tab.session);
+								}}
+							/>
+						}
+					>
+						{browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
+					</TooltipTrigger>
+					<TooltipContent>{browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
+				</HoverTooltip>
+			) : null}
+			{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
+			{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
+			<Button variant="ghost" size="icon-xs" tabIndex={-1} disabled={s.guestShareMode} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), !s.guestShareMode && close())}><XIcon className="size-3" /></Button>
+		</TabsTrigger>
+	);
+	if (s.guestShareMode) return trigger;
 	return (
 		<TabMenu
 			pin={tab?.kind !== "chat" ? undefined : kept ? "unpin" : "pin"}
@@ -1068,96 +1192,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 			closeMany={Boolean(tab)}
 			split={splits}
 			onAction={act}
-			trigger={
-				<TabsTrigger
-					value={item}
-					nativeButton={false}
-					render={<div />}
-					data-slot={pane ? "pane-tab" : "tab"}
-					data-pane={pane}
-					data-for={pane === "code" && s.codeTab ? `${s.codeTab.agent}:${s.codeTab.session}` : undefined}
-					data-preview-trigger={tab?.kind === "chat" ? "tab" : undefined}
-					data-preview={tab?.preview || undefined}
-					data-agent={tab?.kind === "chat" ? tab.agent : undefined}
-					data-session={tab?.kind === "chat" ? tab.session : undefined}
-					data-kind={tab?.kind}
-					data-pinned={kept || undefined}
-					data-focus={focused || undefined}
-					data-drop={drop || undefined}
-					className={cn(
-						"group/tab group/tile flex-initial justify-start gap-2 px-1 transition-colors after:hidden @max-xs/title:gap-1 @max-xs/title:px-0.5",
-						row.length === 1 ? "max-w-55 min-w-0" : "max-w-[min(13.75rem,var(--tab-limit,13.75rem))] min-w-[min(7rem,var(--tab-limit,7rem))]",
-						over && !end && "before:absolute before:inset-y-1 before:w-1 before:rounded-full before:bg-primary",
-						over && (over === "after" ? index === row.length - 1 ? "before:right-0" : "before:-right-1" : index === 0 ? "before:left-0" : "before:-left-1"),
-					)}
-					draggable
-					onDragStart={(e) => {
-						e.dataTransfer.setData(ownType(), item);
-						e.dataTransfer.effectAllowed = "copyMove";
-						// A conversation's tab can go to another window too: the main process is told, and other windows take it.
-						if (tab?.kind === "chat") e.dataTransfer.setData("application/x-pine-tab", JSON.stringify({ window: tabDragOrigin() }));
-						if (tab) s.startTabDrag(tab);
-						else s.startDrag(item);
-					}}
-					// Let go where nothing took it, and outside every window, a conversation's tab is torn off into a window of its own.
-					onDragEnd={(e) => (tab ? void s.endTabDrag(tab, e.dataTransfer.dropEffect === "none", e.screenX, e.screenY) : s.endDrag())}
-					onDragOver={(e) => {
-						if (!tabDragKind(e)) return;
-						e.preventDefault();
-						e.stopPropagation();
-						e.dataTransfer.dropEffect = "move";
-						setDrop(halfOf(e));
-					}}
-					onDragLeave={() => setDrop(false)}
-					onDrop={(e) => {
-						const after = halfOf(e) === "after";
-						setDrop(false);
-						e.stopPropagation();
-						if (holder) landed(e, { group: holder.id, before: after ? row[index + 1] : item });
-					}}
-					onClick={() => s.front(item)}
-					onDoubleClick={() => tab && s.keepTab(tab)}
-					onAuxClick={(e) => e.button === 1 && close()}
-					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "Views: all of pine at a glance"}
-				>
-					<TabFace item={item} trackVisibility />
-					{browserAudio && tab ? (
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<Button
-										variant="ghost"
-										size="icon-xs"
-										draggable={false}
-										data-action="mute-browser"
-										data-muted={!browserAudio.audible || undefined}
-										aria-label={browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}
-										aria-pressed={!browserAudio.audible}
-										className={cn(browserAudio.audible ? "text-info hover:text-info" : "text-muted-foreground")}
-										onPointerDown={(e) => e.stopPropagation()}
-										onMouseDown={(e) => e.stopPropagation()}
-										onDoubleClick={(e) => e.stopPropagation()}
-										onDragStart={(e) => (e.preventDefault(), e.stopPropagation())}
-										onKeyDown={(e) => {
-											if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-										}}
-										onClick={(e) => {
-											e.stopPropagation();
-											s.toggleConversationBrowserMute(tab.agent, tab.session);
-										}}
-									/>
-								}
-							>
-								{browserAudio.audible ? <Volume2Icon /> : <VolumeXIcon />}
-							</TooltipTrigger>
-							<TooltipContent>{browserAudio.audible ? "Mute browser audio" : "Unmute browser audio"}</TooltipContent>
-						</HoverTooltip>
-					) : null}
-					{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
-					{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
-					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
-				</TabsTrigger>
-			}
+			trigger={trigger}
 		/>
 	);
 }
@@ -1166,7 +1201,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
  * Toggle button for the conversation's code panel (`⌥⌘B`), sitting beside Attention and the window menu at the right
  * end of the top row. Reflects whether the panel is currently visible via `aria-pressed`.
  */
-function CodePanelTrigger({ noDrag }: { noDrag?: boolean }) {
+function CodePanelTrigger({ noDrag, disabled = false }: { noDrag?: boolean; disabled?: boolean }) {
 	const s = useModel(store);
 	const shown = s.shown("code");
 	return (
@@ -1180,9 +1215,9 @@ function CodePanelTrigger({ noDrag }: { noDrag?: boolean }) {
 						data-toggle="code"
 						aria-label="Code panel"
 						aria-pressed={shown}
-						disabled={!s.codeTab}
+						disabled={disabled || !s.codeTab}
 						className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")}
-						onClick={() => s.toggle("code")}
+						onClick={() => !disabled && s.toggle("code")}
 					/>
 				}
 			>
@@ -1200,14 +1235,14 @@ function CodePanelTrigger({ noDrag }: { noDrag?: boolean }) {
  * The menu at the right end of the window's top row: view, events and home files, then settings and
  * manual (and off a Mac, where the window has no menu bar, the app's native menus).
  */
-function WindowControls() {
+function WindowControls({ disabled = false }: { disabled?: boolean }) {
 	const s = useModel(store);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const waiting = s.waitingForDaemon;
 	return (
 		<DropdownMenu>
 			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label="Menu" />} />}>
+				<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" disabled={disabled} className="shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label="Menu" />} />}>
 					<MenuIcon />
 				</TooltipTrigger>
 				<TooltipContent side="bottom">Menu</TooltipContent>
@@ -1686,44 +1721,46 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 		>
 			{lead && leadPadding === undefined ? <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" /> : null}
 			{lead && leadPadding === undefined ? <HistoryNav noDrag /> : null}
-			{topLeft && leadPadding !== undefined ? (
-				hasLeadItems ? (
-					<div
-						data-slot="lead-cluster"
-						data-state={leadPresence.shown ? "open" : "closed"}
-						data-resizing={resizing || undefined}
-						inert={!lead ? true : undefined}
-						className="-mr-1 shrink-0"
-						onTransitionEnd={leadPresence.onTransitionEnd}
-					>
-						<div className="flex items-center gap-1 pr-1">
-							<ConnectionStatusButton />
-							<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag />
-							{s.connecting ? <ConnectingPill /> : null}
+			{!s.guestShareMode ? (
+				topLeft && leadPadding !== undefined ? (
+					hasLeadItems ? (
+						<div
+							data-slot="lead-cluster"
+							data-state={leadPresence.shown ? "open" : "closed"}
+							data-resizing={resizing || undefined}
+							inert={!lead ? true : undefined}
+							className="-mr-1 shrink-0"
+							onTransitionEnd={leadPresence.onTransitionEnd}
+						>
+							<div className="flex items-center gap-1 pr-1">
+								<ConnectionStatusButton />
+								<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag />
+								{s.connecting ? <ConnectingPill /> : null}
+							</div>
 						</div>
-					</div>
-				) : null
-			) : (
-				<>
-					{lead ? <ConnectionStatusButton /> : null}
-					{lead ? <ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
-					{lead && s.connecting ? <ConnectingPill /> : null}
-				</>
-			)}
+					) : null
+				) : (
+					<>
+						{lead ? <ConnectionStatusButton /> : null}
+						{lead ? <ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
+						{lead && s.connecting ? <ConnectingPill /> : null}
+					</>
+				)
+			) : null}
 			<TabRow items={items} group={g.id} front={g.front} noDrag={sides.top} />
 			{talks || !items.length ? (
 				<div className="flex shrink-0 items-center">
 					{talks && items.length > 1 ? <TabListButton items={items} front={g.front} noDrag={sides.top} /> : null}
-					<NewConversationButton group={g.id} disabled={s.loadingWorkspace} noDrag={sides.top} />
+					<NewConversationButton group={g.id} disabled={s.guestShareMode || s.loadingWorkspace} noDrag={sides.top} />
 				</div>
 			) : null}
 			{/* Fill remaining top-row bar space as a drag handle without reserving a fixed gap when tabs overflow. */}
 			{tail ? (
 				<>
 					<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
-					<AttentionTrigger noDrag />
-					<CodePanelTrigger noDrag />
-					<WindowControls />
+					<AttentionTrigger noDrag disabled={s.guestShareMode} />
+					<CodePanelTrigger noDrag disabled={s.guestShareMode} />
+					<WindowControls disabled={s.guestShareMode} />
 				</>
 			) : sides.top ? (
 				<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
@@ -1761,40 +1798,42 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 		>
 			{pinnedChrome || column ? null : <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />}
 			{pinnedChrome || column ? null : <HistoryNav noDrag />}
-			{pinnedChrome ? (
-				hasLeadItems ? (
-					<div
-						data-slot="lead-cluster"
-						data-state={leadPresence.shown ? "open" : "closed"}
-						data-resizing={resizing || undefined}
-						inert={column ? true : undefined}
-						className="-mr-1 shrink-0"
-						onTransitionEnd={leadPresence.onTransitionEnd}
-					>
-						<div className="flex items-center gap-1 pr-1">
-							<ConnectionStatusButton />
-							<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />
-							{s.connecting ? <ConnectingPill /> : null}
+			{!s.guestShareMode ? (
+				pinnedChrome ? (
+					hasLeadItems ? (
+						<div
+							data-slot="lead-cluster"
+							data-state={leadPresence.shown ? "open" : "closed"}
+							data-resizing={resizing || undefined}
+							inert={column ? true : undefined}
+							className="-mr-1 shrink-0"
+							onTransitionEnd={leadPresence.onTransitionEnd}
+						>
+							<div className="flex items-center gap-1 pr-1">
+								<ConnectionStatusButton />
+								<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />
+								{s.connecting ? <ConnectingPill /> : null}
+							</div>
 						</div>
-					</div>
-				) : null
-			) : (
-				<>
-					{column ? null : <ConnectionStatusButton />}
-					{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
-					{column ? null : <ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />}
-					{!column && s.connecting ? <ConnectingPill /> : null}
-				</>
-			)}
+					) : null
+				) : (
+					<>
+						{column ? null : <ConnectionStatusButton />}
+						{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
+						{column ? null : <ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />}
+						{!column && s.connecting ? <ConnectingPill /> : null}
+					</>
+				)
+			) : null}
 			<TabRow items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag />
 			<div className="flex shrink-0 items-center">
 				{s.ordered.length > 1 ? <TabListButton items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag /> : null}
-				<NewConversationButton disabled={s.loadingWorkspace} noDrag />
+				<NewConversationButton disabled={s.guestShareMode || s.loadingWorkspace} noDrag />
 			</div>
 			<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
-			<AttentionTrigger noDrag />
-			<CodePanelTrigger noDrag />
-			<WindowControls />
+			<AttentionTrigger noDrag disabled={s.guestShareMode} />
+			<CodePanelTrigger noDrag disabled={s.guestShareMode} />
+			<WindowControls disabled={s.guestShareMode} />
 		</header>
 	);
 }
@@ -2284,6 +2323,10 @@ function SidebarSignals() {
 			s.cycleSidebar();
 			return;
 		}
+		if (s.guestShareMode) {
+			setOpenMobile(!openMobile);
+			return;
+		}
 		const state = s.sidebarCycleState(openMobile);
 		applyMobileSidebarState(nextSidebarCycleState(state, true), (open) => s.setFavoritesRail(open), setOpenMobile);
 	});
@@ -2620,7 +2663,7 @@ function DesktopWorkspaceLayout() {
 							inert={!column ? true : undefined}
 							className="ml-[calc(var(--spacing-window-buttons)+5.25rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
 						>
-							<SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag />
+							{!s.guestShareMode ? <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag /> : null}
 						</div>
 					) : null}
 				</div>
@@ -2812,17 +2855,25 @@ function ShareTargetHost() {
 
 export function App() {
 	const guestShare = bridge.initialState?.guestShare;
-	if (guestShare) return <GuestConversation initial={guestShare} />;
+	if (guestShare) {
+		return <GuestShareEntry initial={guestShare} renderSurface={(state) => <OwnerApp guestShare={state} />} />;
+	}
 	return <OwnerApp />;
 }
 
-function OwnerApp() {
+function OwnerApp({ guestShare }: { guestShare?: GuestShareState } = {}) {
 	const s = useModel(store);
 	const [help, setHelp] = useState(false);
-	useEffect(() => void s.boot(), [s]);
-	useSignal("help", () => setHelp(true));
+	useEffect(() => {
+		if (guestShare) return s.bootGuestSurface(guestShare);
+		void s.boot();
+	}, [s, guestShare]);
+	useSignal("help", () => {
+		if (!s.guestShareMode) setHelp(true);
+	});
 	// Browser / preview shortcuts mirroring the Electron menu accelerators, plus mouse side buttons.
 	useEffect(() => {
+		if (guestShare) return;
 		const onKey = (e: KeyboardEvent) => {
 			if (e.defaultPrevented) return;
 			if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
@@ -2866,7 +2917,7 @@ function OwnerApp() {
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("mouseup", onMouseUp);
 		};
-	}, [s]);
+	}, [s, guestShare]);
 	// A file dropped outside a real drop target must neither navigate the window nor tell the OS
 	// it was accepted: without `dropEffect = "none"`, macOS consumes floating screenshot drags and
 	// discards them instead of saving them to Desktop.
@@ -2883,7 +2934,7 @@ function OwnerApp() {
 		window.addEventListener("drop", drop);
 		return () => (window.removeEventListener("dragover", over), window.removeEventListener("drop", drop));
 	}, []);
-	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
+	const ready = s.guestShareMode || ((s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened);
 	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
 	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "view" ? (s.view ? `Views · ${s.view}` : "Views") : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;

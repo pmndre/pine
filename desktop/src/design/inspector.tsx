@@ -63,6 +63,7 @@ import {
 	ColorInput,
 	FourSideInput,
 	InlineStylesEditor,
+	InspectorReadOnlyContext,
 	InspectorSection,
 	LayerRows,
 	LiveTextInput,
@@ -112,6 +113,8 @@ const FONT_KEYWORD_EXCLUDE_RE = /^(?:normal|bold|bolder|lighter|italic|oblique|n
 export interface DesignInspectorProps {
 	inspectorTab: InspectorTab;
 	onTabChange: (tab: InspectorTab) => void;
+	readOnly?: boolean;
+	canPin?: boolean;
 	activeFile?: string;
 	activeFrame?: DesignFrameLayout;
 	frameMenu?: ReactNode;
@@ -124,26 +127,31 @@ export interface DesignInspectorProps {
 	selection?: DesignSelection;
 	selectedNode?: HtmlNode;
 	workspacePins: DesignPin[];
-	onUpdateFrameMeta: (file: string, patch: Partial<DesignFrameLayout>) => void;
-	onApplyFramePreset: (file: string, preset: DesignPreset) => void;
-	onClearSelection: () => void;
-	onAddQuickNote: (note: string, sendNow: boolean) => void;
-	onLiveText: (file: string, nodeId: string, text: string) => void;
-	onLiveStyle: (prop: string, value: string) => void;
-	onCommitStyles: (styles: Record<string, string | null>) => void;
-	onApplyPatch: (file: string, op: DesignPatchOp) => void;
-	onImportTokens: (file: string, rawJson: string, filename: string) => { ok: boolean; error?: string };
-	onExportTokens: (file: string, format?: "tokens" | "resolver") => void;
+	onUpdateFrameMeta?: (file: string, patch: Partial<DesignFrameLayout>) => void;
+	onApplyFramePreset?: (file: string, preset: DesignPreset) => void;
+	onClearSelection?: () => void;
+	onAddQuickNote?: (note: string, sendNow: boolean) => void;
+	onLiveText?: (file: string, nodeId: string, text: string) => void;
+	onLiveStyle?: (prop: string, value: string) => void;
+	onCommitStyles?: (styles: Record<string, string | null>) => void;
+	onApplyPatch?: (file: string, op: DesignPatchOp) => void;
+	onImportTokens?: (file: string, rawJson: string, filename: string) => { ok: boolean; error?: string };
+	onExportTokens?: (file: string, format?: "tokens" | "resolver") => void;
 	onSelectLayerNode: (node: HtmlNode) => void;
 	onFocusPin: (file: string, nodeId?: string) => void;
-	onRemovePin: (id: string) => void;
-	onClearPins: () => void;
-	onSendAllPins: () => void;
+	onRemovePin?: (id: string) => void;
+	onClearPins?: () => void;
+	onSendAllPins?: () => void;
 }
+
+const noop = () => {};
+const noopImport = () => ({ ok: false as const });
 
 export const DesignInspector = memo(function DesignInspector({
 	inspectorTab,
 	onTabChange,
+	readOnly = false,
+	canPin = true,
 	activeFile,
 	activeFrame,
 	frameMenu,
@@ -156,21 +164,21 @@ export const DesignInspector = memo(function DesignInspector({
 	selection,
 	selectedNode,
 	workspacePins,
-	onUpdateFrameMeta,
-	onApplyFramePreset,
-	onClearSelection,
-	onAddQuickNote,
-	onLiveText,
-	onLiveStyle,
-	onCommitStyles,
-	onApplyPatch,
-	onImportTokens,
-	onExportTokens,
+	onUpdateFrameMeta = noop,
+	onApplyFramePreset = noop,
+	onClearSelection = noop,
+	onAddQuickNote = noop,
+	onLiveText = noop,
+	onLiveStyle = noop,
+	onCommitStyles = noop,
+	onApplyPatch = noop,
+	onImportTokens = noopImport,
+	onExportTokens = noop,
 	onSelectLayerNode,
 	onFocusPin,
-	onRemovePin,
-	onClearPins,
-	onSendAllPins,
+	onRemovePin = noop,
+	onClearPins = noop,
+	onSendAllPins = noop,
 }: DesignInspectorProps) {
 	const strip = useFileTabStrip(inspectorTab, true);
 	const tokenInputRef = useRef<HTMLInputElement>(null);
@@ -281,6 +289,7 @@ export const DesignInspector = memo(function DesignInspector({
 
 			<ScrollArea key={inspectorTab} className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:relative">
 				<ScrollContent className="flex flex-col gap-2.5 p-2.5 @sm/inspector:p-3">
+					<InspectorReadOnlyContext.Provider value={readOnly}>
 					{inspectorTab === "style" ? (
 						<>
 							{/* Focused Frame Properties (collapses to 1-line summary when an element is selected) */}
@@ -352,6 +361,8 @@ export const DesignInspector = memo(function DesignInspector({
 									</div>
 									<QuickNoteBar
 										placeholder="Note about this image…"
+										canPin={!readOnly || canPin}
+										canSend={!readOnly}
 										onAdd={onAddQuickNote}
 									/>
 								</div>
@@ -396,19 +407,19 @@ export const DesignInspector = memo(function DesignInspector({
 															{!selectedDynamic ? (
 																<>
 																	<HoverTooltip>
-																		<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Move element up" onClick={() => onApplyPatch(selection.file, { op: "move", nodeId: selection.nodeId!, direction: "up" })} />}><ArrowUpIcon /></TooltipTrigger>
+																		<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Move element up" disabled={readOnly} onClick={() => onApplyPatch(selection.file, { op: "move", nodeId: selection.nodeId!, direction: "up" })} />}><ArrowUpIcon /></TooltipTrigger>
 																		<TooltipContent>Move earlier</TooltipContent>
 																	</HoverTooltip>
 																	<HoverTooltip>
-																		<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Move element down" onClick={() => onApplyPatch(selection.file, { op: "move", nodeId: selection.nodeId!, direction: "down" })} />}><ArrowDownIcon /></TooltipTrigger>
+																		<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Move element down" disabled={readOnly} onClick={() => onApplyPatch(selection.file, { op: "move", nodeId: selection.nodeId!, direction: "down" })} />}><ArrowDownIcon /></TooltipTrigger>
 																		<TooltipContent>Move later</TooltipContent>
 																	</HoverTooltip>
 																	<HoverTooltip>
-																		<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Duplicate element" onClick={() => onApplyPatch(selection.file, { op: "duplicate", nodeId: selection.nodeId! })} />}><CopyIcon /></TooltipTrigger>
+																		<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Duplicate element" disabled={readOnly} onClick={() => onApplyPatch(selection.file, { op: "duplicate", nodeId: selection.nodeId! })} />}><CopyIcon /></TooltipTrigger>
 																		<TooltipContent>Duplicate</TooltipContent>
 																	</HoverTooltip>
 																	<HoverTooltip>
-																		<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Delete element" className="text-destructive" onClick={() => onApplyPatch(selection.file, { op: "delete", nodeId: selection.nodeId! })} />}><Trash2Icon /></TooltipTrigger>
+																		<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Delete element" className="text-destructive" disabled={readOnly} onClick={() => onApplyPatch(selection.file, { op: "delete", nodeId: selection.nodeId! })} />}><Trash2Icon /></TooltipTrigger>
 																		<TooltipContent>Delete element</TooltipContent>
 																	</HoverTooltip>
 																</>
@@ -426,6 +437,8 @@ export const DesignInspector = memo(function DesignInspector({
 
 												<QuickNoteBar
 													placeholder="What should change?"
+													canPin={!readOnly || canPin}
+													canSend={!readOnly}
 													onAdd={onAddQuickNote}
 												/>
 											</div>
@@ -1204,6 +1217,7 @@ export const DesignInspector = memo(function DesignInspector({
 														size="xs"
 														variant="outline"
 														data-action="tokens-export"
+														disabled={readOnly}
 														title="Export W3C DTCG tokens or multi-mode resolver"
 													/>
 												}
@@ -1262,6 +1276,7 @@ export const DesignInspector = memo(function DesignInspector({
 															size="xs"
 															variant="outline"
 															data-action="tokens-import"
+															disabled={readOnly}
 															title="Import W3C DTCG .tokens.json or .resolver.json"
 															onClick={openTokenPicker}
 														>
@@ -1295,6 +1310,7 @@ export const DesignInspector = memo(function DesignInspector({
 															variant="outline"
 															size="sm"
 															spacing={0}
+															disabled={readOnly}
 															aria-label="Theme mode"
 															className="w-full"
 															value={currentMode ? [currentMode.id] : []}
@@ -1317,6 +1333,7 @@ export const DesignInspector = memo(function DesignInspector({
 														</ToggleGroup>
 													) : (
 														<Select
+															disabled={readOnly}
 															items={activeModes.map((m) => ({ label: m.label, value: m.id }))}
 															value={currentMode?.id ?? "default"}
 															onValueChange={(v) => {
@@ -1435,6 +1452,7 @@ export const DesignInspector = memo(function DesignInspector({
 												size="sm"
 												variant="outline"
 												data-action="tokens-import"
+												disabled={readOnly}
 												onClick={openTokenPicker}
 											>
 												<UploadIcon data-icon="inline-start" />
@@ -1452,12 +1470,13 @@ export const DesignInspector = memo(function DesignInspector({
 									{workspacePins.length} {workspacePins.length === 1 ? "annotation" : "annotations"}
 								</span>
 								<div className="flex items-center gap-1.5">
-									<Button size="xs" variant="outline" onClick={() => onClearPins()}>
+									<Button size="xs" variant="outline" disabled={readOnly} onClick={() => onClearPins()}>
 										Clear
 									</Button>
 									<Button
 										size="xs"
 										data-action="send"
+										disabled={readOnly}
 										onClick={() => onSendAllPins()}
 									>
 										<SendIcon data-icon="inline-start" />
@@ -1477,12 +1496,22 @@ export const DesignInspector = memo(function DesignInspector({
 													onClick={() => onFocusPin(pin.file, pin.nodeId)}
 												>
 													<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
+													{pin.author ? (
+														<Badge
+															variant="outline"
+															className="shrink-0 px-1.5 py-0 text-[10px]"
+															style={pin.authorColor ? { borderColor: pin.authorColor, color: pin.authorColor } : undefined}
+														>
+															{pin.author}
+														</Badge>
+													) : null}
 													<span className="truncate font-mono text-xs">&lt;{pin.tag}&gt; {pin.selector}</span>
 												</button>
 												<Button
 													variant="ghost"
 													size="icon-xs"
 													aria-label="Remove pin"
+													disabled={readOnly}
 													onClick={() => onRemovePin(pin.id)}
 												>
 													<XIcon />
@@ -1502,10 +1531,17 @@ export const DesignInspector = memo(function DesignInspector({
 							<EmptyHeader>
 								<EmptyMedia variant="icon"><MessageSquarePlusIcon /></EmptyMedia>
 								<EmptyTitle>No annotations yet</EmptyTitle>
-								<EmptyDescription>Switch to Annotate mode and click anywhere on an artboard or image to pin notes for the agent.</EmptyDescription>
+								<EmptyDescription>
+									{readOnly
+										? canPin
+											? "Switch to Annotate mode and click anywhere on an artboard or image to drop a review pin."
+											: "No review pins yet."
+										: "Switch to Annotate mode and click anywhere on an artboard or image to pin notes for the agent."}
+								</EmptyDescription>
 							</EmptyHeader>
 						</Empty>
 					)}
+					</InspectorReadOnlyContext.Provider>
 				</ScrollContent>
 			</ScrollArea>
 		</div>

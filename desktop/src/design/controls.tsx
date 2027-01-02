@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronRightIcon, MessageSquarePlusIcon, PlusIcon, SendIcon, VariableIcon, XIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createContext, type CSSProperties, type KeyboardEvent, memo, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -617,6 +617,8 @@ export const SelectField = memo(function SelectField({
 	);
 });
 
+export const InspectorReadOnlyContext = createContext(false);
+
 export const InspectorSection = memo(function InspectorSection({
 	title,
 	summary,
@@ -638,6 +640,7 @@ export const InspectorSection = memo(function InspectorSection({
 	className?: string;
 	children: ReactNode;
 }) {
+	const readOnly = useContext(InspectorReadOnlyContext);
 	const [uncontrolled, setUncontrolled] = useState(defaultOpen);
 	const isOpen = controlledOpen ?? uncontrolled;
 	const setIsOpen = (next: boolean) => {
@@ -658,7 +661,7 @@ export const InspectorSection = memo(function InspectorSection({
 				) : null}
 			</CollapsibleTrigger>
 			<CollapsibleContent className="@container/sec flex w-full min-w-0 flex-col gap-2">
-				{children}
+				{readOnly ? <fieldset disabled className="contents">{children}</fieldset> : children}
 			</CollapsibleContent>
 		</Collapsible>
 	);
@@ -919,16 +922,23 @@ export const SizeBlock = memo(function SizeBlock({
 /** Isolated quick-note bar so typing feedback never re-renders the canvas or inspector siblings. */
 export const QuickNoteBar = memo(function QuickNoteBar({
 	placeholder,
+	canPin = true,
+	canSend = true,
 	onAdd,
 }: {
 	placeholder: string;
+	canPin?: boolean;
+	canSend?: boolean;
 	onAdd: (note: string, sendNow: boolean) => void;
 }) {
 	const [value, setValue] = useState("");
 	const trimmed = value.trim();
 	const empty = !trimmed;
+	const disabledAll = !canPin && !canSend;
 	const submit = (sendNow: boolean) => {
 		if (!trimmed) return;
+		if (sendNow && !canSend) return;
+		if (!sendNow && !canPin) return;
 		setValue("");
 		onAdd(trimmed, sendNow);
 	};
@@ -938,13 +948,15 @@ export const QuickNoteBar = memo(function QuickNoteBar({
 				rows={1}
 				aria-label="Point out to agent"
 				value={value}
+				disabled={disabledAll}
 				onChange={(e) => setValue(e.target.value)}
 				placeholder={placeholder}
 				className="max-h-24 md:min-h-14"
 				onKeyDown={(e) => {
 					if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !empty) {
 						e.preventDefault();
-						submit(true);
+						if (canSend) submit(true);
+						else if (canPin) submit(false);
 					}
 				}}
 			/>
@@ -956,7 +968,7 @@ export const QuickNoteBar = memo(function QuickNoteBar({
 								size="xs"
 								variant="outline"
 								aria-label="Pin note"
-								disabled={empty}
+								disabled={empty || !canPin}
 								onClick={() => submit(false)}
 							/>
 						}
@@ -974,7 +986,7 @@ export const QuickNoteBar = memo(function QuickNoteBar({
 								variant="default"
 								data-action="send"
 								aria-label="Send note to agent"
-								disabled={empty}
+								disabled={empty || !canSend}
 								onClick={() => submit(true)}
 							/>
 						}

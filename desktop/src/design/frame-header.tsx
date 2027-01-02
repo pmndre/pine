@@ -30,38 +30,49 @@ interface FrameMenuProps {
 	onDelete: (file: string) => void;
 }
 
-export interface FrameHeaderProps extends FrameMenuProps {
+interface FrameHeaderProps extends Partial<FrameMenuProps> {
+	frame: DesignFrameLayout;
 	focused: boolean;
+	readOnly?: boolean;
 	setHeaderEl: (file: string, el: HTMLDivElement | null) => void;
-	onPointerDown: (file: string, e: React.PointerEvent<HTMLDivElement>) => void;
-	onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
-	onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => void;
+	onPointerDown?: (file: string, e: React.PointerEvent<HTMLDivElement>) => void;
+	onPointerMove?: (e: React.PointerEvent<HTMLDivElement>) => void;
+	onPointerUp?: (e: React.PointerEvent<HTMLDivElement>) => void;
+	onClick?: (file: string) => void;
 }
 
 export const FrameHeader = memo(function FrameHeader({
 	focused,
+	readOnly = false,
 	setHeaderEl,
 	onPointerDown,
 	onPointerMove,
 	onPointerUp,
+	onClick,
 	...menu
 }: FrameHeaderProps) {
 	const { frame } = menu;
 	const file = frame.file;
 	const bindRef = useCallback((el: HTMLDivElement | null) => setHeaderEl(file, el), [file, setHeaderEl]);
-	const handleDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => onPointerDown(file, e), [file, onPointerDown]);
+	const handleDown = useCallback(
+		(e: React.PointerEvent<HTMLDivElement>) => onPointerDown?.(file, e),
+		[file, onPointerDown],
+	);
+	const handleClick = useCallback(() => onClick?.(file), [file, onClick]);
 
 	return (
 		<div
 			ref={bindRef}
 			data-slot="design-frame-header"
 			data-frame-file={file}
-			onPointerDown={handleDown}
+			onPointerDown={onPointerDown ? handleDown : undefined}
 			onPointerMove={onPointerMove}
 			onPointerUp={onPointerUp}
 			onPointerCancel={onPointerUp}
+			onClick={onClick ? handleClick : undefined}
 			className={cn(
-				"@container absolute top-0 left-0 z-15 -mt-7 flex h-6 cursor-grab items-center gap-1 overflow-hidden rounded-t px-1 text-xs active:cursor-grabbing",
+				"@container absolute top-0 left-0 z-15 -mt-7 flex h-6 items-center gap-1 overflow-hidden rounded-t px-1 text-xs",
+				readOnly ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",
 				focused ? "bg-active-fill font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
 			)}
 		>
@@ -75,7 +86,18 @@ export const FrameHeader = memo(function FrameHeader({
 			<span className="hidden font-mono text-[11px] @[175px]:inline">
 				{Math.round(frame.width)}×{Math.round(frame.height)}
 			</span>
-			<FrameMenu {...menu} className="hidden @[40px]:inline-flex" />
+			{!readOnly && menu.onRename && menu.onDuplicate && menu.onExportFile && menu.onExportHtml && menu.onDelete ? (
+				<FrameMenu
+					frame={frame}
+					exporting={menu.exporting}
+					onRename={menu.onRename}
+					onDuplicate={menu.onDuplicate}
+					onExportFile={menu.onExportFile}
+					onExportHtml={menu.onExportHtml}
+					onDelete={menu.onDelete}
+					className="hidden @[40px]:inline-flex"
+				/>
+			) : null}
 		</div>
 	);
 });

@@ -634,12 +634,14 @@ const MAX_COLLAPSED_BOARD_ARTIFACTS = 2;
 export function BoardItemArtifacts({
 	artifacts,
 	resolveUrl,
+	onDownload,
 	expanded = false,
 	onExpand,
 	onOpenPanel,
 }: {
 	artifacts?: BoardArtifactRef[];
 	resolveUrl?: (artifactId: string, inline: boolean) => string;
+	onDownload?: (artifact: BoardArtifactRef) => void;
 	expanded?: boolean;
 	onExpand?: () => void;
 	onOpenPanel?: () => void;
@@ -696,7 +698,7 @@ export function BoardItemArtifacts({
 					const sourceLabel = art.fromPeer ? `${art.fromAgent ?? "agent"}@${art.fromPeer}` : art.fromAgent;
 					const tooltip = [art.name, sizeText, sourceLabel, art.expired ? "expired" : undefined].filter(Boolean).join(" · ");
 
-					if (art.expired || !resolveUrl) {
+					if (art.expired || (!resolveUrl && !onDownload)) {
 						return (
 							<span
 								key={art.id}
@@ -712,8 +714,28 @@ export function BoardItemArtifacts({
 						);
 					}
 
-					const downloadHref = resolveUrl(art.id, false);
-					const inlineHref = preview ? resolveUrl(art.id, true) : undefined;
+					if (!resolveUrl && onDownload) {
+						return (
+							<button
+								key={art.id}
+								type="button"
+								title={tooltip}
+								aria-label={`Download ${art.name}`}
+								data-board-artifact={art.id}
+								data-board-artifact-download={art.id}
+								onClick={() => onDownload(art)}
+								className="inline-flex h-6 max-w-full items-center gap-1 rounded-md border border-border/75 bg-muted/30 px-1.5 text-[11px] text-foreground hover:bg-muted/70"
+							>
+								<ArtifactKindIcon kind={preview} />
+								<span className="max-w-36 truncate font-medium">{art.name}</span>
+								{revealAll ? <span className="shrink-0 text-muted-foreground tabular-nums">{sizeText}</span> : null}
+								<DownloadIcon className="size-3 shrink-0 text-muted-foreground" />
+							</button>
+						);
+					}
+
+					const downloadHref = resolveUrl!(art.id, false);
+					const inlineHref = preview ? resolveUrl!(art.id, true) : undefined;
 
 					if (preview === "image" && inlineHref) {
 						const imgIdx = imageArtifacts.findIndex((x) => x.id === art.id);

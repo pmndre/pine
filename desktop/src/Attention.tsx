@@ -421,10 +421,10 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
  * Hidden while the Attention drawer is open. Hovering opens an overview card (matching `ContextUsage`)
  * with counts by type and a per-agent breakdown; clicking opens the docked Attention drawer (`⇧⌘N`).
  */
-export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
+export function AttentionTrigger({ noDrag, disabled = false }: { noDrag?: boolean; disabled?: boolean }) {
 	const s = useModel(store);
 	if (s.attentionOpen) return null;
-	const items = s.attentionItems();
+	const items = disabled ? [] : s.attentionItems();
 	const summary = summarizeAttention(items);
 	const count = summary.total;
 	const label = count > 0 ? `Needs you (${count})` : "Attention";
@@ -432,7 +432,7 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 	const extraAgents = Math.max(0, summary.byAgent.length - previewAgents.length);
 
 	return (
-		<HoverCard>
+		<HoverCard open={disabled ? false : undefined}>
 			<HoverCardTrigger
 				delay={10}
 				closeDelay={100}
@@ -440,11 +440,12 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 					<Button
 						variant={count > 0 ? "outline" : "ghost"}
 						size={count > 0 ? "sm" : "icon-sm"}
+						disabled={disabled}
 						data-slot="attention-trigger"
 						data-count={count}
 						aria-label={label}
 						className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")}
-						onClick={() => s.openAttention()}
+						onClick={() => !disabled && s.openAttention()}
 					/>
 				}
 			>

@@ -58,6 +58,8 @@ export interface A2AArtifactReadRequest {
 
 export interface A2AArtifactReadResponse {
 	artifactId: string;
+	name?: string;
+	mediaType?: string;
 	offset: number;
 	dataBase64: string;
 	totalBytes: number;
@@ -188,6 +190,8 @@ export function readArtifactChunk(
 	if (toRead <= 0) {
 		return {
 			artifactId: rec.id,
+			name: rec.name,
+			mediaType: rec.mediaType,
 			offset,
 			dataBase64: "",
 			totalBytes: rec.bytes,
@@ -206,6 +210,8 @@ export function readArtifactChunk(
 	const slice = bytesRead === toRead ? buf : buf.subarray(0, bytesRead);
 	return {
 		artifactId: rec.id,
+		name: rec.name,
+		mediaType: rec.mediaType,
 		offset,
 		dataBase64: slice.toString("base64"),
 		totalBytes: rec.bytes,

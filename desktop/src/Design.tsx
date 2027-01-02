@@ -32,6 +32,7 @@ import {
 } from "../../src/design.ts";
 import { importDtcgResolver, isDtcgResolverDocument, serializeDtcgResolver } from "../../src/design-resolver.ts";
 import { importDtcgTokens, serializeDtcgTokens } from "../../src/design-tokens.ts";
+import type { SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CursorOverlay } from "@/components/cursor-overlay";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,7 @@ import { FrameHeader, FrameMenu } from "./design/frame-header.tsx";
 import { DesignInspector } from "./design/inspector.tsx";
 import { PendingPinPopover } from "./design/pending-pin.tsx";
 import { DesignToolbar } from "./design/toolbar.tsx";
+import { SurfaceShareControl } from "@/components/surface-share-popover";
 import {
 	analyzeBundle,
 	arrayBufferToBase64,
@@ -279,21 +281,7 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const fileInputTargetRef = useRef<{ target: "current" | "new"; scope: DesignScope }>({ target: "current", scope: "session" });
-	const zoomReadoutRef = useRef<HTMLSpanElement>(null);
-	const canvasSize = useRef({ width: 0, height: 0 });
-	const shieldRef = useRef<HTMLDivElement>(null);
-	const hoverBoxRef = useRef<HTMLDivElement>(null);
-	const hoverTagRef = useRef<HTMLDivElement>(null);
-	const selectBoxRef = useRef<HTMLDivElement>(null);
-	const selectTagRef = useRef<HTMLDivElement>(null);
 	const handleElsRef = useRef<Array<HTMLDivElement | null>>([]);
-	const pinElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
-	const canvasRef = useRef<HTMLDivElement>(null);
-	const [canvasEl, setCanvasElState] = useState<HTMLDivElement | null>(null);
-	const setCanvasEl = useCallback((el: HTMLDivElement | null) => {
-		canvasRef.current = el;
-		setCanvasElState(el);
-	}, []);
 	const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
 	const [inspectorWide, setInspectorWide] = useState(true);
 	const inspectorPanelRef = useRef<PanelImperativeHandle>(null);
@@ -323,13 +311,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 		[panelEl, inspectorWide],
 	);
 
-	// Per-frame DOM and MessageChannel registries.
-	const stageElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-	const stageDimsRef = useRef<Map<string, { w: number; h: number }>>(new Map());
-	const headerElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-	const iframeElsRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
-	const portsRef = useRef(new Map<string, FrameConnection>());
-
 	// Workspaces list & active workspace state.
 	const [workspaces, setWorkspaces] = useState<DesignWorkspaceInfo[]>([]);
 	const [workspace, setWorkspace] = useState<DesignWorkspaceInfo | undefined>(initialCache?.workspace);
@@ -356,9 +337,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 	// only for the exact (file, nodeId) opened by an explicit user double-click.
 	const editingTargetRef = useRef<{ file: string; nodeId?: string } | undefined>(undefined);
 
-	// Space-pan and canvas drag-pan live in refs (zero React re-renders during Space hold or canvas drag).
-	const spaceHeldRef = useRef(false);
-	const draggingPanRef = useRef(false);
 	const [droppingFile, setDroppingFile] = useState(false);
 	const [deletingWorkspace, setDeletingWorkspace] = useState(false);
 	const [deletingFrame, setDeletingFrame] = useState<string | undefined>(undefined);
@@ -369,7 +347,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 	const [dismissedExtBanner, setDismissedExtBanner] = useState(false);
 
 	const [frameKeys, setFrameKeys] = useState<Record<string, number>>({});
-	const [bootTick, setBootTick] = useState(0);
 
 	// Per-frame undo/redo history (captures inline HTML and any linked CSS asset touched by a token edit/import).
 	type FrameHistoryEntry = { html: string; assets?: Record<string, string> };
@@ -385,16 +362,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 		initialCache?.workspace?.frames.map((f) => ({ ...f })) ?? [],
 	);
 	const frameDragActiveRef = useRef(false);
-
-	// Camera & screen-space overlay refs.
-	const cameraRef = useRef(initialCache?.camera ? { ...initialCache.camera } : { zoom: 1, x: 32, y: 48 });
-	const hoverOverlayRef = useRef<OverlayBox | null>(null);
-	const selectOverlayRef = useRef<OverlayBox | null>(null);
-	const hoveredFrameRef = useRef<string | undefined>(undefined);
-	const paintRafRef = useRef<number | undefined>(undefined);
-	const paintDirtyRef = useRef(0);
-	const hoverRafRef = useRef<number | undefined>(undefined);
-	const pendingHoverRef = useRef<{ file: string; x: number; y: number } | null>(null);
 
 	const activeFileRef = useRef(activeFile);
 	activeFileRef.current = activeFile;
@@ -451,25 +418,72 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 		return [...set];
 	}, [extScriptsByFile]);
 
-	const syncShieldState = useCallback(() => {
-		const el = shieldRef.current;
-		if (!el) return;
-		const passThrough = (modeRef.current === "preview" && !spaceHeldRef.current && !draggingPanRef.current) || inlineEditingRef.current;
-		el.style.pointerEvents = passThrough ? "none" : "auto";
-		el.style.cursor = draggingPanRef.current
-			? "grabbing"
-			: spaceHeldRef.current
-				? "grab"
-				: modeRef.current === "annotate"
-					? "crosshair"
-					: "";
+	const onFrameMessageRef = useRef<(file: string, m: Record<string, unknown>) => void>(() => {});
+	const onCameraChange = useCallback(
+		(cam: { zoom: number; x: number; y: number }) => {
+			const ws = workspaceRef.current;
+			if (ws) setCachedWorkspaceView(cacheOwner, `${ws.scope ?? activeScope}:${ws.slug}`, { camera: { ...cam } });
+		},
+		[cacheOwner, activeScope],
+	);
+	const onFrameUnmount = useCallback((file: string) => {
+		if (editingTargetRef.current?.file === file) {
+			editingTargetRef.current = undefined;
+			setInlineEditing(false);
+		}
 	}, []);
 
-	const sendToFrame = useCallback((file: string, msg: Record<string, unknown>) => {
-		try {
-			portsRef.current.get(file)?.port.postMessage(msg);
-		} catch {}
-	}, []);
+	const {
+		zoomReadoutRef,
+		shieldRef,
+		hoverBoxRef,
+		hoverTagRef,
+		selectBoxRef,
+		selectTagRef,
+		pinElsRef,
+		canvasRef,
+		setCanvasEl,
+		iframeElsRef,
+		portsRef,
+		spaceHeldRef,
+		draggingPanRef,
+		autoFit,
+		cameraRef,
+		hoverOverlayRef,
+		selectOverlayRef,
+		hoveredFrameRef,
+		hoverRafRef,
+		pendingHoverRef,
+		bootTick,
+		syncShieldState,
+		sendToFrame,
+		setStageEl,
+		setHeaderEl,
+		setIframeEl,
+		schedulePaint,
+		setCamera,
+		panBy,
+		zoomStep,
+		fitAllFrames,
+		fitFrameOnCanvas,
+		hitTestCanvas,
+	} = useDesignViewport({
+		frames,
+		liveFramesRef,
+		workspaceSlug: workspace?.slug,
+		workspacePins,
+		workspacePinsRef,
+		mode,
+		modeRef,
+		initialCamera: initialCache?.camera,
+		initialAutoFit: !initialCache?.camera,
+		inlineEditing,
+		inlineEditingRef,
+		handleElsRef,
+		onCameraChange,
+		onFrameUnmount,
+		onFrameMessageRef,
+	});
 
 	const sendModeToFrame = useCallback(
 		(file: string, modeId: string) => {
@@ -497,217 +511,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 		},
 		[sendModeToFrame],
 	);
-
-	const setStageEl = useCallback((file: string, el: HTMLDivElement | null) => {
-		if (el) {
-			stageElsRef.current.set(file, el);
-			const c = cameraRef.current;
-			const frame = liveFramesRef.current.find((f) => f.file === file);
-			if (frame) {
-				el.style.transform = `translate3d(${c.x + frame.x * c.zoom}px, ${c.y + frame.y * c.zoom}px, 0) scale(${c.zoom})`;
-				stageDimsRef.current.set(file, { w: frame.width, h: frame.height });
-			}
-		} else {
-			stageElsRef.current.delete(file);
-			stageDimsRef.current.delete(file);
-		}
-	}, []);
-
-	const setHeaderEl = useCallback((file: string, el: HTMLDivElement | null) => {
-		if (el) {
-			headerElsRef.current.set(file, el);
-			const c = cameraRef.current;
-			const frame = liveFramesRef.current.find((f) => f.file === file);
-			if (frame) {
-				el.style.transform = `translate3d(${c.x + frame.x * c.zoom}px, ${c.y + frame.y * c.zoom}px, 0)`;
-				el.style.width = `${Math.max(0, frame.width * c.zoom)}px`;
-			}
-		} else {
-			headerElsRef.current.delete(file);
-		}
-	}, []);
-
-	const setIframeEl = useCallback((file: string, el: HTMLIFrameElement | null) => {
-		if (el) {
-			iframeElsRef.current.set(file, el);
-			return;
-		}
-		// A file can reopen under the same name. Its next iframe needs a fresh handshake.
-		iframeElsRef.current.delete(file);
-		const connection = portsRef.current.get(file);
-		if (connection) {
-			connection.port.onmessage = null;
-			connection.port.close();
-			portsRef.current.delete(file);
-		}
-		if (editingTargetRef.current?.file === file) {
-			editingTargetRef.current = undefined;
-			setInlineEditing(false);
-		}
-	}, []);
-
-	// Split imperative DOM painters (each updates only its own elements).
-	const placeScreenBox = useCallback(
-		(box: HTMLDivElement | null, tag: HTMLDivElement | null, data: OverlayBox | null, hide: boolean) => {
-			if (!box) return;
-			if (!data || hide) {
-				box.style.display = "none";
-				return;
-			}
-			const frame = liveFramesRef.current.find((f) => f.file === data.file);
-			if (!frame) {
-				box.style.display = "none";
-				return;
-			}
-			const c = cameraRef.current;
-			const sx = c.x + (frame.x + data.rect.x) * c.zoom;
-			const sy = c.y + (frame.y + data.rect.y) * c.zoom;
-			const sw = data.rect.width * c.zoom;
-			const sh = data.rect.height * c.zoom;
-			if (sw < 1 || sh < 1) {
-				box.style.display = "none";
-				return;
-			}
-			box.style.display = "block";
-			box.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
-			box.style.width = `${sw}px`;
-			box.style.height = `${sh}px`;
-			if (!tag) return;
-			const { width, height } = canvasSize.current;
-			tag.hidden = sx + sw <= 0 || sy + sh <= 0 || sx >= width || sy >= height;
-			if (tag.hidden) return;
-			const label = typeof data.label === "string" ? data.label : "";
-			const split = label.lastIndexOf(" · ");
-			const name = split < 0 ? label : label.slice(0, split);
-			const dimensions = split < 0 ? "" : label.slice(split);
-			if (tag.children[0].textContent !== name) tag.children[0].textContent = name;
-			if (tag.children[1].textContent !== dimensions) tag.children[1].textContent = dimensions;
-			const right = Math.min(width, c.x + (frame.x + frame.width) * c.zoom);
-			const left = Math.max(0, Math.min(sx, right - 108));
-			tag.style.left = `${left - sx - 2}px`;
-			tag.style.maxWidth = `${Math.min(width - left, Math.max(108, right - left))}px`;
-			tag.style.top = sy >= 24 ? "-26px" : `${Math.min(height - 20 - sy, sh + 4)}px`;
-		},
-		[],
-	);
-
-	const paintHover = useCallback(() => {
-		const isPreview = modeRef.current === "preview";
-		placeScreenBox(hoverBoxRef.current, hoverTagRef.current, hoverOverlayRef.current, isPreview || inlineEditingRef.current);
-	}, [placeScreenBox]);
-
-	const paintSelection = useCallback(() => {
-		const isPreview = modeRef.current === "preview";
-		const sel = selectOverlayRef.current;
-		placeScreenBox(selectBoxRef.current, selectTagRef.current, sel, isPreview);
-		if (selectBoxRef.current) {
-			const canResize = Boolean(sel && !sel.dynamic && !sel.nodeId.startsWith("dyn") && modeRef.current === "select" && !inlineEditingRef.current);
-			const w = (sel?.rect.width ?? 0) * cameraRef.current.zoom;
-			const h = (sel?.rect.height ?? 0) * cameraRef.current.zoom;
-			// The 2px border leaves four fewer pixels between opposite handle centres.
-			for (const handle of handleElsRef.current) {
-				if (!handle) continue;
-				const dir = handle.dataset.handle!;
-				const visible = w < 12 && h < 12 ? dir === "se"
-					: w < 12 ? dir === "n" || dir === "s"
-					: h < 12 ? dir === "e" || dir === "w"
-					: dir.length === 2 || (dir === "n" || dir === "s" ? w : h) >= 20;
-				const display = canResize && visible ? "" : "none";
-				if (handle.style.display !== display) handle.style.display = display;
-			}
-		}
-	}, [placeScreenBox]);
-
-	const paintPins = useCallback(() => {
-		const c = cameraRef.current;
-		const list = liveFramesRef.current;
-		const byFile = new Map<string, DesignFrameLayout>();
-		for (const f of list) byFile.set(f.file, f);
-		for (const pin of workspacePinsRef.current) {
-			const el = pinElsRef.current.get(pin.id);
-			if (!el) continue;
-			const frame = byFile.get(pin.file);
-			if (!frame) {
-				el.style.display = "none";
-				continue;
-			}
-			const liveRect = pin.nodeId ? portsRef.current.get(pin.file)?.pinRects?.[pin.nodeId] : undefined;
-			const fx = liveRect ? liveRect.x + liveRect.width / 2 : pin.x;
-			const fy = liveRect ? liveRect.y + Math.min(20, liveRect.height / 2) : pin.y;
-			const sx = c.x + (frame.x + fx) * c.zoom;
-			const sy = c.y + (frame.y + fy) * c.zoom;
-			el.style.display = "flex";
-			el.style.transform = `translate3d(${sx - 11}px, ${sy - 11}px, 0)`;
-		}
-	}, []);
-
-	const paintCamera = useCallback(() => {
-		const c = cameraRef.current;
-		const list = liveFramesRef.current;
-		for (const f of list) {
-			const sx = c.x + f.x * c.zoom;
-			const sy = c.y + f.y * c.zoom;
-			const stage = stageElsRef.current.get(f.file);
-			if (stage) {
-				stage.style.transform = `translate3d(${sx}px, ${sy}px, 0) scale(${c.zoom})`;
-				const prevDim = stageDimsRef.current.get(f.file);
-				if (!prevDim || prevDim.w !== f.width || prevDim.h !== f.height) {
-					stage.style.width = `${f.width}px`;
-					stage.style.height = `${f.height}px`;
-					stageDimsRef.current.set(f.file, { w: f.width, h: f.height });
-				}
-			}
-			const header = headerElsRef.current.get(f.file);
-			if (header) {
-				header.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
-				header.style.width = `${Math.max(0, f.width * c.zoom)}px`;
-			}
-		}
-		if (zoomReadoutRef.current) {
-			zoomReadoutRef.current.textContent = `${Math.round(c.zoom * 100)}%`;
-		}
-		paintSelection();
-		paintHover();
-		paintPins();
-	}, [paintHover, paintPins, paintSelection]);
-
-	const schedulePaint = useCallback(
-		(mask = DIRTY_ALL) => {
-			paintDirtyRef.current |= mask;
-			if (paintRafRef.current !== undefined) return;
-			paintRafRef.current = requestAnimationFrame(() => {
-				paintRafRef.current = undefined;
-				const dirty = paintDirtyRef.current;
-				paintDirtyRef.current = 0;
-				if (dirty & DIRTY_CAMERA) {
-					paintCamera();
-				} else {
-					if (dirty & DIRTY_SELECTION) paintSelection();
-					if (dirty & DIRTY_HOVER) paintHover();
-					if (dirty & DIRTY_PINS) paintPins();
-				}
-			});
-		},
-		[paintCamera, paintHover, paintPins, paintSelection],
-	);
-
-	// Re-paint pins & overlays after React commits frame/pin/mode changes.
-	useLayoutEffect(() => {
-		paintCamera();
-	}, [frames, workspacePins, mode, inlineEditing, paintCamera]);
-
-	useEffect(() => {
-		syncShieldState();
-	}, [mode, inlineEditing, syncShieldState]);
-
-	// Cleanup rAFs on unmount.
-	useEffect(() => {
-		return () => {
-			if (paintRafRef.current !== undefined) cancelAnimationFrame(paintRafRef.current);
-			if (hoverRafRef.current !== undefined) cancelAnimationFrame(hoverRafRef.current);
-			paintRafRef.current = hoverRafRef.current = undefined;
-		};
-	}, []);
 
 	const clearSelection = useCallback(() => {
 		const prev = selectionRef.current;
@@ -837,8 +640,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 	}, [cacheOwner, activeCacheKey, activeSlug, activeScope, workspace, bundles]);
 
 	// Switch workspace cleanly when `tab.design.workspace` or `tab.design.scope` changes (with instant cache restore).
-	const autoFit = useRef(!initialCache?.camera);
-
 	useLayoutEffect(() => {
 		const switched = openKeyRef.current !== activeCacheKey;
 		openKeyRef.current = activeCacheKey;
@@ -962,108 +763,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 		}
 	}, [workspacePins, selection?.file, selection?.nodeId, sendToFrame]);
 
-	// Camera helpers.
-	const setCamera = useCallback(
-		(nextZoom: number, nextPan: { x: number; y: number }, syncPaint = false) => {
-			if (!syncPaint) autoFit.current = false;
-			cameraRef.current = {
-				zoom: clampZoom(nextZoom, ZOOM_BOUNDS),
-				x: nextPan.x,
-				y: nextPan.y,
-			};
-			const ws = workspaceRef.current;
-			if (ws) setCachedWorkspaceView(cacheOwner, `${ws.scope ?? activeScope}:${ws.slug}`, { camera: { ...cameraRef.current } });
-			if (syncPaint) paintCamera();
-			else schedulePaint(DIRTY_ALL);
-		},
-		[cacheOwner, activeScope, paintCamera, schedulePaint],
-	);
-
-	const panBy = useCallback(
-		(dx: number, dy: number) => {
-			const next = panCamera(cameraRef.current, dx, dy);
-			setCamera(next.zoom, next);
-		},
-		[setCamera],
-	);
-
-	const zoomByFactor = useCallback(
-		(factor: number, focal: { x: number; y: number; space: "viewport" | "world" }) => {
-			const next = zoomCameraAt(cameraRef.current, factor, focal, ZOOM_BOUNDS);
-			setCamera(next.zoom, next);
-		},
-		[setCamera],
-	);
-
-	const zoomToCenter = useCallback(
-		(nextZoom: number) => {
-			const el = canvasRef.current;
-			const cx = el ? el.clientWidth / 2 : 0;
-			const cy = el ? el.clientHeight / 2 : 0;
-			const factor = nextZoom / (cameraRef.current.zoom || 1);
-			zoomByFactor(factor, { x: cx, y: cy, space: "viewport" });
-		},
-		[zoomByFactor],
-	);
-
-	const zoomStep = useCallback(
-		(delta: number) => {
-			zoomToCenter(Math.round((cameraRef.current.zoom + delta) * 100) / 100);
-		},
-		[zoomToCenter],
-	);
-
-	const applyWheel = useCallback(
-		(w: WheelInput) => {
-			const act = resolveWheelGesture(w);
-			if (act.kind === "zoom") zoomByFactor(act.factor, act.focal);
-			else panBy(act.dx, act.dy);
-		},
-		[panBy, zoomByFactor],
-	);
-
-	// Fit & center ALL frames inside the canvas viewport (supports synchronous pre-paint fit).
-	const fitAllFrames = useCallback(
-		(syncPaint = false) => {
-			const el = canvasRef.current;
-			const list = liveFramesRef.current;
-			if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !list.length) return;
-			let minX = Infinity;
-			let minY = Infinity;
-			let maxX = -Infinity;
-			let maxY = -Infinity;
-			for (const f of list) {
-				if (f.x < minX) minX = f.x;
-				if (f.y < minY) minY = f.y;
-				if (f.x + f.width > maxX) maxX = f.x + f.width;
-				if (f.y + f.height > maxY) maxY = f.y + f.height;
-			}
-			const fit = fitCameraToRect(
-				{ width: el.clientWidth, height: el.clientHeight },
-				{ x: minX, y: minY, width: Math.max(100, maxX - minX), height: Math.max(100, maxY - minY) },
-				{ padLeft: 28, padRight: 28, padTop: 52, padBottom: 36, minZoom: MIN_ZOOM, maxZoom: 1, roundZoom: true },
-			);
-			setCamera(fit.zoom, { x: Math.round(fit.x), y: Math.round(fit.y) }, syncPaint);
-		},
-		[setCamera],
-	);
-
-	const fitFrameOnCanvas = useCallback(
-		(file: string) => {
-			const el = canvasRef.current;
-			const frame = liveFramesRef.current.find((f) => f.file === file);
-			if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !frame) return;
-			autoFit.current = false;
-			const fit = fitCameraToRect(
-				{ width: el.clientWidth, height: el.clientHeight },
-				{ x: frame.x, y: frame.y, width: Math.max(100, frame.width), height: Math.max(100, frame.height) },
-				{ padLeft: 32, padRight: 32, padTop: 52, padBottom: 36, minZoom: MIN_ZOOM, maxZoom: 1, roundZoom: false },
-			);
-			setCamera(fit.zoom, { x: Math.round(fit.x), y: Math.round(fit.y) });
-		},
-		[setCamera],
-	);
-
 	const zoomToZone = useCallback(
 		(file: string, rect: BoxRect) => {
 			const el = canvasRef.current;
@@ -1092,21 +791,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 		},
 		[setCamera],
 	);
-
-	// Keep the canvas fitted while the split and script notice settle. A restored camera or a gesture takes precedence.
-	useLayoutEffect(() => {
-		if (!canvasEl) return;
-		const resize = () => {
-			if (!canvasEl.clientWidth || !canvasEl.clientHeight) return;
-			canvasSize.current = { width: canvasEl.clientWidth, height: canvasEl.clientHeight };
-			if (autoFit.current) fitAllFrames(true);
-			else schedulePaint(DIRTY_SELECTION | DIRTY_HOVER);
-		};
-		resize();
-		const ro = new ResizeObserver(resize);
-		ro.observe(canvasEl);
-		return () => ro.disconnect();
-	}, [canvasEl, workspace?.slug, fitAllFrames, schedulePaint]);
 
 	// Release Space-pan if hidden while held, and refresh screen-space overlays when shown again.
 	useEffect(() => {
@@ -1773,7 +1457,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 	);
 
 	// Handle validated messages arriving exclusively over a frame's private MessageChannel port.
-	const onFrameMessageRef = useRef<(file: string, m: Record<string, unknown>) => void>(() => {});
 	onFrameMessageRef.current = (file: string, m: Record<string, unknown>) => {
 		if (m.type === "rendered" || m.type === "rects") {
 			const connection = portsRef.current.get(file);
@@ -1801,13 +1484,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 			schedulePaint(DIRTY_SELECTION | DIRTY_PINS);
 			return;
 		}
-		if (m.type === "hovered") {
-			if (hoveredFrameRef.current && hoveredFrameRef.current !== file) return;
-			const target = m.target && typeof m.target === "object" ? (m.target as Omit<OverlayBox, "file">) : null;
-			hoverOverlayRef.current = target ? { ...target, file } : null;
-			schedulePaint(DIRTY_HOVER);
-			return;
-		}
 		if (m.type === "selected-rect" && m.rect && typeof m.nodeId === "string") {
 			if (selectionRef.current?.file !== file || selectionRef.current?.nodeId !== m.nodeId) return;
 			selectOverlayRef.current = {
@@ -1833,39 +1509,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 				setInlineEditing(false);
 			}
 			schedulePaint(DIRTY_SELECTION | DIRTY_HOVER);
-			return;
-		}
-		if (m.type === "wheel") {
-			const frame = liveFramesRef.current.find((f) => f.file === file);
-			applyWheel({
-				deltaX: Number(m.deltaX ?? 0),
-				deltaY: Number(m.deltaY ?? 0),
-				deltaMode: Number(m.deltaMode ?? 0),
-				ctrlKey: Boolean(m.ctrlKey),
-				metaKey: Boolean(m.metaKey),
-				shiftKey: Boolean(m.shiftKey),
-				x: (frame?.x ?? 0) + Number(m.clientX ?? 0),
-				y: (frame?.y ?? 0) + Number(m.clientY ?? 0),
-				space: "world",
-			});
-			return;
-		}
-		if (m.type === "pinch" && typeof m.factor === "number") {
-			const frame = liveFramesRef.current.find((f) => f.file === file);
-			zoomByFactor(m.factor, {
-				x: (frame?.x ?? 0) + Number(m.clientX ?? 0),
-				y: (frame?.y ?? 0) + Number(m.clientY ?? 0),
-				space: "world",
-			});
-			return;
-		}
-		if (m.type === "pan-delta") {
-			panBy(Number(m.dx ?? 0), Number(m.dy ?? 0));
-			return;
-		}
-		if (m.type === "space") {
-			spaceHeldRef.current = Boolean(m.held);
-			syncShieldState();
 			return;
 		}
 		if (m.type === "selected") {
@@ -1973,49 +1616,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 		}
 	};
 
-	// Listen before a cached iframe can boot. Its ref owns the port until that iframe detaches.
-	useLayoutEffect(() => {
-		const onBootstrap = (e: MessageEvent) => {
-			const m = e.data;
-			if (!m || typeof m !== "object" || m.type !== "booted") return;
-			let matchedFile: string | undefined;
-			let matchedWin: Window | null = null;
-			for (const [file, iframe] of iframeElsRef.current.entries()) {
-				if (iframe.contentWindow && iframe.contentWindow === e.source) {
-					matchedFile = file;
-					matchedWin = iframe.contentWindow;
-					break;
-				}
-			}
-			if (!matchedFile || !matchedWin || portsRef.current.has(matchedFile)) return;
-			const file = matchedFile;
-			const { port1, port2 } = new MessageChannel();
-			const connection: FrameConnection = { port: port1, ready: false };
-			port1.onmessage = (pe: MessageEvent) => {
-				const pm = pe.data;
-				if (!pm || typeof pm !== "object" || portsRef.current.get(file) !== connection) return;
-				if (pm.type === "port-ready") {
-					connection.ready = true;
-					setBootTick((tick) => tick + 1);
-				} else if (connection.ready) onFrameMessageRef.current(file, pm);
-			};
-			matchedWin.postMessage({ type: "init-port" }, "*", [port2]);
-			portsRef.current.set(file, connection);
-		};
-		window.addEventListener("message", onBootstrap);
-		return () => window.removeEventListener("message", onBootstrap);
-	}, []);
-
-	// Attach non-passive wheel, WebKit gesture pinch, and mobile two-finger touch listeners directly to the canvas.
-	useEffect(() => {
-		if (!canvasEl) return;
-		return attachPanZoomGestures(canvasEl, {
-			onWheel: applyWheel,
-			onZoom: (factor, focal) => zoomByFactor(factor, { x: focal.x, y: focal.y, space: "viewport" }),
-			onPan: panBy,
-		});
-	}, [canvasEl, applyWheel, zoomByFactor, panBy]);
-
 	// Space-pan (ref-based, zero React re-renders) + keyboard shortcuts (Delete, Duplicate, Escape).
 	useEffect(() => {
 		const isEditable = (t: EventTarget | null) => {
@@ -2086,24 +1686,6 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 			window.removeEventListener("blur", onBlur);
 		};
 	}, [applyPatch, clearSelection, syncShieldState]);
-
-	// Convert screen pointer coords to world coords & find which frame (if any) was hit.
-	const hitTestCanvas = useCallback((clientX: number, clientY: number) => {
-		const el = canvasRef.current;
-		if (!el) return null;
-		const rect = el.getBoundingClientRect();
-		const c = cameraRef.current;
-		const wx = (clientX - rect.left - c.x) / c.zoom;
-		const wy = (clientY - rect.top - c.y) / c.zoom;
-		const list = liveFramesRef.current;
-		for (let i = list.length - 1; i >= 0; i--) {
-			const f = list[i];
-			if (wx >= f.x && wy >= f.y && wx <= f.x + f.width && wy <= f.y + f.height) {
-				return { wx, wy, frame: f, lx: wx - f.x, ly: wy - f.y };
-			}
-		}
-		return { wx, wy, frame: undefined, lx: 0, ly: 0 };
-	}, []);
 
 	// Canvas pointer interaction shield (pan, rAF hover, click-to-select/annotate, dblclick-to-edit).
 	const pointerSessionRef = useRef<
@@ -3085,6 +2667,16 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 				saving={saving}
 				exporting={exporting}
 				pinCount={workspacePins.length}
+				shareControl={
+					workspace ? (
+						<SurfaceShareControl
+							agent={agent}
+							session={session}
+							target={{ kind: "design", workspace: workspace.slug, scope: workspace.scope ?? activeScope }}
+							label={workspace.name}
+						/>
+					) : null
+				}
 				zoomReadoutRef={zoomReadoutRef}
 				onPickerOpen={refreshWorkspaces}
 				onOpenWorkspace={onOpenWorkspace}
@@ -3364,7 +2956,7 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 										key={pin.id}
 										type="button"
 										data-pin-id={pin.id}
-										title={`${pin.file}: ${pin.note}`}
+										title={`${pin.author ? `${pin.author} · ` : ""}${pin.file}: ${pin.note}`}
 										ref={(el) => {
 											if (el) pinElsRef.current.set(pin.id, el);
 											else pinElsRef.current.delete(pin.id);
@@ -3374,7 +2966,11 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 											setInspectorOpen(true);
 											setInspectorTab("notes");
 										}}
-										className="pointer-events-auto absolute top-0 left-0 hidden h-[22px] min-w-[22px] cursor-pointer items-center justify-center rounded-full border-2 border-white bg-amber-500 px-1 text-[11px] font-bold text-zinc-950 shadow-md transition-colors hover:bg-blue-600 hover:text-white"
+										style={pin.authorColor ? { backgroundColor: pin.authorColor } : undefined}
+										className={cn(
+											"pointer-events-auto absolute top-0 left-0 hidden h-[22px] min-w-[22px] cursor-pointer items-center justify-center rounded-full border-2 border-white px-1 text-[11px] font-bold shadow-md transition-colors hover:bg-blue-600 hover:text-white",
+											pin.authorColor ? "text-white" : "bg-amber-500 text-zinc-950",
+										)}
 									>
 										{idx + 1}
 									</button>
@@ -3476,6 +3072,1524 @@ export const DesignPanel = memo(function DesignPanel({ tab, active = true }: { t
 					if (target) void confirmDeleteFrame(target);
 				}}
 			/>
+		</div>
+	);
+});
+
+function useDesignViewport({
+	frames,
+	liveFramesRef,
+	workspaceSlug,
+	workspacePins,
+	workspacePinsRef,
+	mode,
+	modeRef,
+	initialCamera,
+	initialAutoFit = true,
+	inlineEditing = false,
+	inlineEditingRef,
+	handleElsRef,
+	onCameraChange,
+	onFrameUnmount,
+	onFrameMessageRef,
+}: {
+	frames: DesignFrameLayout[];
+	liveFramesRef: React.RefObject<DesignFrameLayout[]>;
+	workspaceSlug: string | undefined;
+	workspacePins: DesignPin[];
+	workspacePinsRef: React.RefObject<DesignPin[]>;
+	mode: ToolMode;
+	modeRef: React.RefObject<ToolMode>;
+	initialCamera?: { zoom: number; x: number; y: number };
+	initialAutoFit?: boolean;
+	inlineEditing?: boolean;
+	inlineEditingRef?: React.RefObject<boolean>;
+	handleElsRef?: React.RefObject<Array<HTMLDivElement | null>>;
+	onCameraChange?: (camera: { zoom: number; x: number; y: number }) => void;
+	onFrameUnmount?: (file: string) => void;
+	onFrameMessageRef: React.RefObject<(file: string, msg: Record<string, unknown>) => void>;
+}) {
+	const zoomReadoutRef = useRef<HTMLSpanElement>(null);
+	const canvasSize = useRef({ width: 0, height: 0 });
+	const shieldRef = useRef<HTMLDivElement>(null);
+	const hoverBoxRef = useRef<HTMLDivElement>(null);
+	const hoverTagRef = useRef<HTMLDivElement>(null);
+	const selectBoxRef = useRef<HTMLDivElement>(null);
+	const selectTagRef = useRef<HTMLDivElement>(null);
+	const pinElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const canvasRef = useRef<HTMLDivElement>(null);
+	const [canvasEl, setCanvasElState] = useState<HTMLDivElement | null>(null);
+	const setCanvasEl = useCallback((el: HTMLDivElement | null) => {
+		canvasRef.current = el;
+		setCanvasElState(el);
+	}, []);
+
+	const stageElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+	const stageDimsRef = useRef<Map<string, { w: number; h: number }>>(new Map());
+	const headerElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+	const iframeElsRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
+	const portsRef = useRef(new Map<string, FrameConnection>());
+
+	const spaceHeldRef = useRef(false);
+	const draggingPanRef = useRef(false);
+	const autoFit = useRef(initialAutoFit);
+	const cameraRef = useRef(initialCamera ? { ...initialCamera } : { zoom: 1, x: 32, y: 48 });
+	const hoverOverlayRef = useRef<OverlayBox | null>(null);
+	const selectOverlayRef = useRef<OverlayBox | null>(null);
+	const hoveredFrameRef = useRef<string | undefined>(undefined);
+	const paintRafRef = useRef<number | undefined>(undefined);
+	const paintDirtyRef = useRef(0);
+	const hoverRafRef = useRef<number | undefined>(undefined);
+	const pendingHoverRef = useRef<{ file: string; x: number; y: number } | null>(null);
+	const [bootTick, setBootTick] = useState(0);
+
+	const onCameraChangeRef = useRef(onCameraChange);
+	onCameraChangeRef.current = onCameraChange;
+	const onFrameUnmountRef = useRef(onFrameUnmount);
+	onFrameUnmountRef.current = onFrameUnmount;
+
+	const syncShieldState = useCallback(() => {
+		const el = shieldRef.current;
+		if (!el) return;
+		const passThrough = (modeRef.current === "preview" && !spaceHeldRef.current && !draggingPanRef.current) || Boolean(inlineEditingRef?.current);
+		el.style.pointerEvents = passThrough ? "none" : "auto";
+		el.style.cursor = draggingPanRef.current
+			? "grabbing"
+			: spaceHeldRef.current
+				? "grab"
+				: modeRef.current === "annotate"
+					? "crosshair"
+					: "";
+	}, [inlineEditingRef, modeRef]);
+
+	const sendToFrame = useCallback((file: string, msg: Record<string, unknown>) => {
+		try {
+			portsRef.current.get(file)?.port.postMessage(msg);
+		} catch {}
+	}, []);
+
+	const setStageEl = useCallback((file: string, el: HTMLDivElement | null) => {
+		if (el) {
+			stageElsRef.current.set(file, el);
+			const c = cameraRef.current;
+			const frame = liveFramesRef.current.find((f) => f.file === file);
+			if (frame) {
+				el.style.transform = `translate3d(${c.x + frame.x * c.zoom}px, ${c.y + frame.y * c.zoom}px, 0) scale(${c.zoom})`;
+				stageDimsRef.current.set(file, { w: frame.width, h: frame.height });
+			}
+		} else {
+			stageElsRef.current.delete(file);
+			stageDimsRef.current.delete(file);
+		}
+	}, [liveFramesRef]);
+
+	const setHeaderEl = useCallback((file: string, el: HTMLDivElement | null) => {
+		if (el) {
+			headerElsRef.current.set(file, el);
+			const c = cameraRef.current;
+			const frame = liveFramesRef.current.find((f) => f.file === file);
+			if (frame) {
+				el.style.transform = `translate3d(${c.x + frame.x * c.zoom}px, ${c.y + frame.y * c.zoom}px, 0)`;
+				el.style.width = `${Math.max(0, frame.width * c.zoom)}px`;
+			}
+		} else {
+			headerElsRef.current.delete(file);
+		}
+	}, [liveFramesRef]);
+
+	const setIframeEl = useCallback((file: string, el: HTMLIFrameElement | null) => {
+		if (el) {
+			iframeElsRef.current.set(file, el);
+			return;
+		}
+		// A file can reopen under the same name. Its next iframe needs a fresh handshake.
+		iframeElsRef.current.delete(file);
+		const connection = portsRef.current.get(file);
+		if (connection) {
+			connection.port.onmessage = null;
+			connection.port.close();
+			portsRef.current.delete(file);
+		}
+		onFrameUnmountRef.current?.(file);
+	}, []);
+
+	// Split imperative DOM painters (each updates only its own elements).
+	const placeScreenBox = useCallback(
+		(box: HTMLDivElement | null, tag: HTMLDivElement | null, data: OverlayBox | null, hide: boolean) => {
+			if (!box) return;
+			if (!data || hide) {
+				box.style.display = "none";
+				return;
+			}
+			const frame = liveFramesRef.current.find((f) => f.file === data.file);
+			if (!frame) {
+				box.style.display = "none";
+				return;
+			}
+			const c = cameraRef.current;
+			const sx = c.x + (frame.x + data.rect.x) * c.zoom;
+			const sy = c.y + (frame.y + data.rect.y) * c.zoom;
+			const sw = data.rect.width * c.zoom;
+			const sh = data.rect.height * c.zoom;
+			if (sw < 1 || sh < 1) {
+				box.style.display = "none";
+				return;
+			}
+			box.style.display = "block";
+			box.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
+			box.style.width = `${sw}px`;
+			box.style.height = `${sh}px`;
+			if (!tag) return;
+			const { width, height } = canvasSize.current;
+			tag.hidden = sx + sw <= 0 || sy + sh <= 0 || sx >= width || sy >= height;
+			if (tag.hidden) return;
+			const label = typeof data.label === "string" ? data.label : "";
+			const split = label.lastIndexOf(" · ");
+			const name = split < 0 ? label : label.slice(0, split);
+			const dimensions = split < 0 ? "" : label.slice(split);
+			if (tag.children[0].textContent !== name) tag.children[0].textContent = name;
+			if (tag.children[1].textContent !== dimensions) tag.children[1].textContent = dimensions;
+			const right = Math.min(width, c.x + (frame.x + frame.width) * c.zoom);
+			const left = Math.max(0, Math.min(sx, right - 108));
+			tag.style.left = `${left - sx - 2}px`;
+			tag.style.maxWidth = `${Math.min(width - left, Math.max(108, right - left))}px`;
+			tag.style.top = sy >= 24 ? "-26px" : `${Math.min(height - 20 - sy, sh + 4)}px`;
+		},
+		[liveFramesRef],
+	);
+
+	const paintHover = useCallback(() => {
+		const isPreview = modeRef.current === "preview";
+		placeScreenBox(hoverBoxRef.current, hoverTagRef.current, hoverOverlayRef.current, isPreview || Boolean(inlineEditingRef?.current));
+	}, [inlineEditingRef, modeRef, placeScreenBox]);
+
+	const paintSelection = useCallback(() => {
+		const isPreview = modeRef.current === "preview";
+		const sel = selectOverlayRef.current;
+		placeScreenBox(selectBoxRef.current, selectTagRef.current, sel, isPreview);
+		if (selectBoxRef.current && handleElsRef) {
+			const canResize = Boolean(sel && !sel.dynamic && !sel.nodeId.startsWith("dyn") && modeRef.current === "select" && !inlineEditingRef?.current);
+			const w = (sel?.rect.width ?? 0) * cameraRef.current.zoom;
+			const h = (sel?.rect.height ?? 0) * cameraRef.current.zoom;
+			// The 2px border leaves four fewer pixels between opposite handle centres.
+			for (const handle of handleElsRef.current) {
+				if (!handle) continue;
+				const dir = handle.dataset.handle!;
+				const visible = w < 12 && h < 12 ? dir === "se"
+					: w < 12 ? dir === "n" || dir === "s"
+					: h < 12 ? dir === "e" || dir === "w"
+					: dir.length === 2 || (dir === "n" || dir === "s" ? w : h) >= 20;
+				const display = canResize && visible ? "" : "none";
+				if (handle.style.display !== display) handle.style.display = display;
+			}
+		}
+	}, [handleElsRef, inlineEditingRef, modeRef, placeScreenBox]);
+
+	const paintPins = useCallback(() => {
+		const c = cameraRef.current;
+		const byFile = new Map<string, DesignFrameLayout>();
+		for (const f of liveFramesRef.current) byFile.set(f.file, f);
+		for (const pin of workspacePinsRef.current) {
+			const el = pinElsRef.current.get(pin.id);
+			if (!el) continue;
+			const frame = byFile.get(pin.file);
+			if (!frame) {
+				el.style.display = "none";
+				continue;
+			}
+			const liveRect = pin.nodeId ? portsRef.current.get(pin.file)?.pinRects?.[pin.nodeId] : undefined;
+			const fx = liveRect ? liveRect.x + liveRect.width / 2 : pin.x;
+			const fy = liveRect ? liveRect.y + Math.min(20, liveRect.height / 2) : pin.y;
+			const sx = c.x + (frame.x + fx) * c.zoom;
+			const sy = c.y + (frame.y + fy) * c.zoom;
+			el.style.display = "flex";
+			el.style.transform = `translate3d(${sx - 11}px, ${sy - 11}px, 0)`;
+		}
+	}, [liveFramesRef, workspacePinsRef]);
+
+	const paintCamera = useCallback(() => {
+		const c = cameraRef.current;
+		for (const f of liveFramesRef.current) {
+			const sx = c.x + f.x * c.zoom;
+			const sy = c.y + f.y * c.zoom;
+			const stage = stageElsRef.current.get(f.file);
+			if (stage) {
+				stage.style.transform = `translate3d(${sx}px, ${sy}px, 0) scale(${c.zoom})`;
+				const prevDim = stageDimsRef.current.get(f.file);
+				if (!prevDim || prevDim.w !== f.width || prevDim.h !== f.height) {
+					stage.style.width = `${f.width}px`;
+					stage.style.height = `${f.height}px`;
+					stageDimsRef.current.set(f.file, { w: f.width, h: f.height });
+				}
+			}
+			const header = headerElsRef.current.get(f.file);
+			if (header) {
+				header.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
+				header.style.width = `${Math.max(0, f.width * c.zoom)}px`;
+			}
+		}
+		if (zoomReadoutRef.current) {
+			zoomReadoutRef.current.textContent = `${Math.round(c.zoom * 100)}%`;
+		}
+		paintSelection();
+		paintHover();
+		paintPins();
+	}, [liveFramesRef, paintHover, paintPins, paintSelection]);
+
+	const schedulePaint = useCallback(
+		(mask = DIRTY_ALL) => {
+			paintDirtyRef.current |= mask;
+			if (paintRafRef.current !== undefined) return;
+			paintRafRef.current = requestAnimationFrame(() => {
+				paintRafRef.current = undefined;
+				const dirty = paintDirtyRef.current;
+				paintDirtyRef.current = 0;
+				if (dirty & DIRTY_CAMERA) {
+					paintCamera();
+				} else {
+					if (dirty & DIRTY_SELECTION) paintSelection();
+					if (dirty & DIRTY_HOVER) paintHover();
+					if (dirty & DIRTY_PINS) paintPins();
+				}
+			});
+		},
+		[paintCamera, paintHover, paintPins, paintSelection],
+	);
+
+	// Re-paint pins & overlays after React commits frame/pin/mode changes.
+	useLayoutEffect(() => {
+		paintCamera();
+	}, [frames, workspacePins, mode, inlineEditing, paintCamera]);
+
+	useEffect(() => {
+		syncShieldState();
+	}, [mode, inlineEditing, syncShieldState]);
+
+	// Cleanup rAFs on unmount.
+	useEffect(() => {
+		return () => {
+			if (paintRafRef.current !== undefined) cancelAnimationFrame(paintRafRef.current);
+			if (hoverRafRef.current !== undefined) cancelAnimationFrame(hoverRafRef.current);
+			paintRafRef.current = hoverRafRef.current = undefined;
+		};
+	}, []);
+
+	const setCamera = useCallback(
+		(nextZoom: number, nextPan: { x: number; y: number }, syncPaint = false) => {
+			if (!syncPaint) autoFit.current = false;
+			cameraRef.current = {
+				zoom: clampZoom(nextZoom, ZOOM_BOUNDS),
+				x: nextPan.x,
+				y: nextPan.y,
+			};
+			onCameraChangeRef.current?.(cameraRef.current);
+			if (syncPaint) paintCamera();
+			else schedulePaint(DIRTY_ALL);
+		},
+		[paintCamera, schedulePaint],
+	);
+
+	const panBy = useCallback(
+		(dx: number, dy: number) => {
+			const next = panCamera(cameraRef.current, dx, dy);
+			setCamera(next.zoom, next);
+		},
+		[setCamera],
+	);
+
+	const zoomByFactor = useCallback(
+		(factor: number, focal: { x: number; y: number; space: "viewport" | "world" }) => {
+			const next = zoomCameraAt(cameraRef.current, factor, focal, ZOOM_BOUNDS);
+			setCamera(next.zoom, next);
+		},
+		[setCamera],
+	);
+
+	const zoomStep = useCallback(
+		(delta: number) => {
+			const el = canvasRef.current;
+			const cx = el ? el.clientWidth / 2 : 0;
+			const cy = el ? el.clientHeight / 2 : 0;
+			const nextZoom = Math.round((cameraRef.current.zoom + delta) * 100) / 100;
+			zoomByFactor(nextZoom / (cameraRef.current.zoom || 1), { x: cx, y: cy, space: "viewport" });
+		},
+		[zoomByFactor],
+	);
+
+	const applyWheel = useCallback(
+		(w: WheelInput) => {
+			const act = resolveWheelGesture(w);
+			if (act.kind === "zoom") zoomByFactor(act.factor, act.focal);
+			else panBy(act.dx, act.dy);
+		},
+		[panBy, zoomByFactor],
+	);
+
+	const fitAllFrames = useCallback(
+		(syncPaint = false) => {
+			const el = canvasRef.current;
+			const list = liveFramesRef.current;
+			if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !list.length) return;
+			let minX = Infinity;
+			let minY = Infinity;
+			let maxX = -Infinity;
+			let maxY = -Infinity;
+			for (const f of list) {
+				if (f.x < minX) minX = f.x;
+				if (f.y < minY) minY = f.y;
+				if (f.x + f.width > maxX) maxX = f.x + f.width;
+				if (f.y + f.height > maxY) maxY = f.y + f.height;
+			}
+			const fit = fitCameraToRect(
+				{ width: el.clientWidth, height: el.clientHeight },
+				{ x: minX, y: minY, width: Math.max(100, maxX - minX), height: Math.max(100, maxY - minY) },
+				{ padLeft: 28, padRight: 28, padTop: 52, padBottom: 36, minZoom: MIN_ZOOM, maxZoom: 1, roundZoom: true },
+			);
+			setCamera(fit.zoom, { x: Math.round(fit.x), y: Math.round(fit.y) }, syncPaint);
+		},
+		[liveFramesRef, setCamera],
+	);
+
+	const fitFrameOnCanvas = useCallback(
+		(file: string) => {
+			const el = canvasRef.current;
+			const frame = liveFramesRef.current.find((f) => f.file === file);
+			if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !frame) return;
+			autoFit.current = false;
+			const fit = fitCameraToRect(
+				{ width: el.clientWidth, height: el.clientHeight },
+				{ x: frame.x, y: frame.y, width: Math.max(100, frame.width), height: Math.max(100, frame.height) },
+				{ padLeft: 32, padRight: 32, padTop: 52, padBottom: 36, minZoom: MIN_ZOOM, maxZoom: 1, roundZoom: false },
+			);
+			setCamera(fit.zoom, { x: Math.round(fit.x), y: Math.round(fit.y) });
+		},
+		[liveFramesRef, setCamera],
+	);
+
+	// Keep the canvas fitted while split/layout settles. A restored camera or gesture takes precedence.
+	useLayoutEffect(() => {
+		if (!canvasEl) return;
+		const resize = () => {
+			if (!canvasEl.clientWidth || !canvasEl.clientHeight) return;
+			canvasSize.current = { width: canvasEl.clientWidth, height: canvasEl.clientHeight };
+			if (autoFit.current) fitAllFrames(true);
+			else schedulePaint(DIRTY_SELECTION | DIRTY_HOVER);
+		};
+		resize();
+		const ro = new ResizeObserver(resize);
+		ro.observe(canvasEl);
+		return () => ro.disconnect();
+	}, [canvasEl, workspaceSlug, fitAllFrames, schedulePaint]);
+
+	const handleFrameCommonRef = useRef<(file: string, m: Record<string, unknown>) => boolean>(() => false);
+	handleFrameCommonRef.current = (file, m) => {
+		if (m.type === "hovered") {
+			if (hoveredFrameRef.current && hoveredFrameRef.current !== file) return true;
+			const target = m.target && typeof m.target === "object" ? (m.target as Omit<OverlayBox, "file">) : null;
+			hoverOverlayRef.current = target ? { ...target, file } : null;
+			schedulePaint(DIRTY_HOVER);
+			return true;
+		}
+		if (m.type === "wheel") {
+			const frame = liveFramesRef.current.find((f) => f.file === file);
+			applyWheel({
+				deltaX: Number(m.deltaX ?? 0),
+				deltaY: Number(m.deltaY ?? 0),
+				deltaMode: Number(m.deltaMode ?? 0),
+				ctrlKey: Boolean(m.ctrlKey),
+				metaKey: Boolean(m.metaKey),
+				shiftKey: Boolean(m.shiftKey),
+				x: (frame?.x ?? 0) + Number(m.clientX ?? 0),
+				y: (frame?.y ?? 0) + Number(m.clientY ?? 0),
+				space: "world",
+			});
+			return true;
+		}
+		if (m.type === "pinch" && typeof m.factor === "number") {
+			const frame = liveFramesRef.current.find((f) => f.file === file);
+			zoomByFactor(m.factor, {
+				x: (frame?.x ?? 0) + Number(m.clientX ?? 0),
+				y: (frame?.y ?? 0) + Number(m.clientY ?? 0),
+				space: "world",
+			});
+			return true;
+		}
+		if (m.type === "pan-delta") {
+			panBy(Number(m.dx ?? 0), Number(m.dy ?? 0));
+			return true;
+		}
+		if (m.type === "space") {
+			spaceHeldRef.current = Boolean(m.held);
+			syncShieldState();
+			return true;
+		}
+		return false;
+	};
+
+	// Listen before a cached iframe can boot. Its ref owns the port until that iframe detaches.
+	useLayoutEffect(() => {
+		const onBootstrap = (e: MessageEvent) => {
+			const m = e.data;
+			if (!m || typeof m !== "object" || m.type !== "booted") return;
+			let matchedFile: string | undefined;
+			let matchedWin: Window | null = null;
+			for (const [file, iframe] of iframeElsRef.current.entries()) {
+				if (iframe.contentWindow && iframe.contentWindow === e.source) {
+					matchedFile = file;
+					matchedWin = iframe.contentWindow;
+					break;
+				}
+			}
+			if (!matchedFile || !matchedWin || portsRef.current.has(matchedFile)) return;
+			const file = matchedFile;
+			const { port1, port2 } = new MessageChannel();
+			const connection: FrameConnection = { port: port1, ready: false };
+			port1.onmessage = (pe: MessageEvent) => {
+				const pm = pe.data;
+				if (!pm || typeof pm !== "object" || portsRef.current.get(file) !== connection) return;
+				if (pm.type === "port-ready") {
+					connection.ready = true;
+					setBootTick((tick) => tick + 1);
+				} else if (connection.ready) {
+					if (!handleFrameCommonRef.current(file, pm)) onFrameMessageRef.current(file, pm);
+				}
+			};
+			matchedWin.postMessage({ type: "init-port" }, "*", [port2]);
+			portsRef.current.set(file, connection);
+		};
+		window.addEventListener("message", onBootstrap);
+		return () => window.removeEventListener("message", onBootstrap);
+	}, [onFrameMessageRef]);
+
+	// Attach non-passive wheel, WebKit gesture pinch, and mobile two-finger touch listeners directly to the canvas.
+	useEffect(() => {
+		if (!canvasEl) return;
+		return attachPanZoomGestures(canvasEl, {
+			onWheel: applyWheel,
+			onZoom: (factor, focal) => zoomByFactor(factor, { x: focal.x, y: focal.y, space: "viewport" }),
+			onPan: panBy,
+		});
+	}, [canvasEl, applyWheel, zoomByFactor, panBy]);
+
+	// Convert screen pointer coords to world coords & find which frame (if any) was hit.
+	const hitTestCanvas = useCallback(
+		(clientX: number, clientY: number) => {
+			const el = canvasRef.current;
+			if (!el) return null;
+			const rect = el.getBoundingClientRect();
+			const c = cameraRef.current;
+			const wx = (clientX - rect.left - c.x) / c.zoom;
+			const wy = (clientY - rect.top - c.y) / c.zoom;
+			const list = liveFramesRef.current;
+			for (let i = list.length - 1; i >= 0; i--) {
+				const f = list[i];
+				if (wx >= f.x && wy >= f.y && wx <= f.x + f.width && wy <= f.y + f.height) {
+					return { wx, wy, frame: f, lx: wx - f.x, ly: wy - f.y };
+				}
+			}
+			return { wx, wy, frame: undefined, lx: 0, ly: 0 };
+		},
+		[liveFramesRef],
+	);
+
+	return {
+		zoomReadoutRef,
+		canvasSize,
+		shieldRef,
+		hoverBoxRef,
+		hoverTagRef,
+		selectBoxRef,
+		selectTagRef,
+		pinElsRef,
+		canvasRef,
+		canvasEl,
+		setCanvasEl,
+		stageElsRef,
+		stageDimsRef,
+		headerElsRef,
+		iframeElsRef,
+		portsRef,
+		spaceHeldRef,
+		draggingPanRef,
+		autoFit,
+		cameraRef,
+		hoverOverlayRef,
+		selectOverlayRef,
+		hoveredFrameRef,
+		hoverRafRef,
+		pendingHoverRef,
+		bootTick,
+		syncShieldState,
+		sendToFrame,
+		setStageEl,
+		setHeaderEl,
+		setIframeEl,
+		paintCamera,
+		schedulePaint,
+		setCamera,
+		panBy,
+		zoomByFactor,
+		zoomStep,
+		applyWheel,
+		fitAllFrames,
+		fitFrameOnCanvas,
+		hitTestCanvas,
+	};
+}
+
+export interface SharedDesignPanelProps {
+	fetchDesign: () => Promise<{ snapshot: SharedDesignSnapshot | null; cursors: SurfaceCursor[] }>;
+	sendCursor: (payload: { targetId: string; x?: number; y?: number; visible?: boolean }) => void;
+	externalSnapshot?: SharedDesignSnapshot | null;
+	cursors: SurfaceCursor[];
+	myActorId: string;
+	canPin?: boolean;
+	onAddPin?: (payload: { file: string; x: number; y: number; note: string }) => Promise<unknown>;
+	fullscreen?: boolean;
+	onToggleFullscreen?: () => void;
+}
+
+/**
+ * Shared read-only / review-pin Design canvas for P2P guests (Web & Desktop).
+ * Reuses Pine's full multi-artboard pan/zoom canvas, instrumented HTML frames (resolving
+ * external CSS/JS/assets via `analyzeBundle`), toolbar, Notes/Layers inspector, and pin popover.
+ */
+export const SharedDesignPanel = memo(function SharedDesignPanel({
+	fetchDesign,
+	sendCursor,
+	externalSnapshot,
+	cursors,
+	myActorId,
+	canPin = false,
+	onAddPin,
+	fullscreen = false,
+	onToggleFullscreen,
+}: SharedDesignPanelProps) {
+	const [snapshot, setSnapshot] = useState<SharedDesignSnapshot | null>(externalSnapshot ?? null);
+	const [loading, setLoading] = useState(externalSnapshot === undefined);
+	const [activeFile, setActiveFile] = useState<string | undefined>(undefined);
+	const [mode, setMode] = useState<ToolMode>("select");
+	const [inspectorOpen, setInspectorOpen] = useState(false);
+	const [inspectorTab, setInspectorTab] = useState<InspectorTab>("style");
+	const [selection, setSelection] = useState<DesignSelection | undefined>(undefined);
+	const [pendingPin, setPendingPin] = useState<PendingPin | undefined>(undefined);
+	const [savingPin, setSavingPin] = useState(false);
+	const [pinError, setPinError] = useState<string | null>(null);
+	const [frameKeys, setFrameKeys] = useState<Record<string, number>>({});
+	const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
+	const [inspectorWide, setInspectorWide] = useState(true);
+	const inspectorPanelRef = useRef<PanelImperativeHandle>(null);
+
+	const modeRef = useRef<ToolMode>("select");
+	modeRef.current = mode;
+	const selectionRef = useRef<DesignSelection | undefined>(selection);
+	selectionRef.current = selection;
+	const pendingPinRef = useRef<PendingPin | undefined>(pendingPin);
+	pendingPinRef.current = pendingPin;
+	const fittedSlugRef = useRef<string | undefined>(undefined);
+	const lastCursorSentRef = useRef(0);
+	const autoOpenedNotesRef = useRef(false);
+
+	useEffect(() => {
+		if (!panelEl) return;
+		const update = () => {
+			const wide = panelEl.clientWidth >= INSPECTOR_WIDE_AT;
+			setInspectorWide(wide);
+			if (wide && !autoOpenedNotesRef.current) {
+				autoOpenedNotesRef.current = true;
+				setInspectorOpen(true);
+			}
+		};
+		update();
+		const ro = new ResizeObserver(update);
+		ro.observe(panelEl);
+		return () => ro.disconnect();
+	}, [panelEl]);
+
+	useEffect(() => {
+		if (externalSnapshot !== undefined) {
+			setSnapshot(externalSnapshot);
+			setLoading(false);
+		}
+	}, [externalSnapshot]);
+
+	const reload = useCallback(async () => {
+		setLoading(true);
+		try {
+			const res = await fetchDesign();
+			setSnapshot(res.snapshot);
+		} finally {
+			setLoading(false);
+		}
+	}, [fetchDesign]);
+
+	useEffect(() => {
+		void reload();
+	}, [reload]);
+
+	useEffect(() => {
+		if (!canPin && mode === "annotate") {
+			setMode("select");
+			setPendingPin(undefined);
+		}
+	}, [canPin, mode]);
+
+	const workspace = useMemo<DesignWorkspaceInfo | undefined>(() => {
+		if (!snapshot?.frames.length) return undefined;
+		return {
+			slug: snapshot.workspace,
+			name: snapshot.name,
+			scope: snapshot.scope,
+			createdAt: snapshot.updatedAt,
+			updatedAt: snapshot.updatedAt,
+			frames: snapshot.frames.map((f) => ({
+				file: f.file,
+				kind: f.kind,
+				...(f.label ? { label: f.label } : {}),
+				x: f.x,
+				y: f.y,
+				width: f.width,
+				height: f.height,
+			})),
+		};
+	}, [snapshot]);
+
+	const frames = workspace?.frames ?? [];
+	const liveFramesRef = useRef<DesignFrameLayout[]>(frames);
+	liveFramesRef.current = frames;
+
+	const frameByFile = useMemo(() => {
+		const map = new Map<string, DesignFrameLayout>();
+		for (const f of frames) map.set(f.file, f);
+		return map;
+	}, [frames]);
+
+	const imageUrlByFile = useMemo(() => {
+		const map = new Map<string, string>();
+		for (const f of snapshot?.frames ?? []) {
+			if (f.kind === "image" && f.imageDataUrl) map.set(f.file, f.imageDataUrl);
+		}
+		return map;
+	}, [snapshot?.frames]);
+
+	const bundles = useMemo<Record<string, FrameBundle>>(() => {
+		const next: Record<string, FrameBundle> = {};
+		for (const f of snapshot?.frames ?? []) {
+			if (f.kind === "html" && f.html !== undefined) {
+				next[f.file] = { file: f.file, html: f.html, assets: f.assets ?? {} };
+			}
+		}
+		return next;
+	}, [snapshot?.frames]);
+
+	const analysisByFile = useMemo(() => {
+		const map = new Map<string, FrameAnalysis>();
+		for (const [file, b] of Object.entries(bundles)) {
+			map.set(file, analyzeBundle(b));
+		}
+		return map;
+	}, [bundles]);
+	const analysisByFileRef = useRef(analysisByFile);
+	analysisByFileRef.current = analysisByFile;
+
+	const workspacePins = useMemo<DesignPin[]>(() => {
+		if (!snapshot?.pins?.length) return [];
+		const out: DesignPin[] = [];
+		for (const p of snapshot.pins) {
+			const fr = frameByFile.get(p.file);
+			if (!fr) continue;
+			out.push({
+				id: p.id,
+				file: p.file,
+				tag: "pin",
+				selector: fr.label || basenameOf(p.file),
+				note: p.note,
+				x: Math.round(p.x * fr.width),
+				y: Math.round(p.y * fr.height),
+				source: "canvas",
+				author: p.author,
+				...(p.authorColor ? { authorColor: p.authorColor } : {}),
+				at: p.at,
+			});
+		}
+		return out;
+	}, [snapshot?.pins, frameByFile]);
+	const workspacePinsRef = useRef<DesignPin[]>(workspacePins);
+	workspacePinsRef.current = workspacePins;
+
+	const resolvedActiveFile =
+		(activeFile && frameByFile.has(activeFile) ? activeFile : undefined) ??
+		(snapshot?.activeFile && frameByFile.has(snapshot.activeFile) ? snapshot.activeFile : undefined) ??
+		frames[0]?.file;
+	const activeFrame = resolvedActiveFile ? frameByFile.get(resolvedActiveFile) : undefined;
+	const activeAnalysis = resolvedActiveFile ? analysisByFile.get(resolvedActiveFile) : undefined;
+	const activeParsed = activeAnalysis?.parsed;
+	const selectedNode = useMemo(() => {
+		if (!selection?.nodeId || !activeParsed || selection.file !== resolvedActiveFile) return undefined;
+		return activeParsed.byId.get(selection.nodeId);
+	}, [selection, activeParsed, resolvedActiveFile]);
+
+	const onFrameMessageRef = useRef<(file: string, m: Record<string, unknown>) => void>(() => {});
+	const {
+		zoomReadoutRef,
+		shieldRef,
+		hoverBoxRef,
+		hoverTagRef,
+		selectBoxRef,
+		selectTagRef,
+		pinElsRef,
+		canvasRef,
+		setCanvasEl,
+		iframeElsRef,
+		portsRef,
+		spaceHeldRef,
+		draggingPanRef,
+		autoFit,
+		hoverOverlayRef,
+		selectOverlayRef,
+		hoveredFrameRef,
+		hoverRafRef,
+		pendingHoverRef,
+		bootTick,
+		syncShieldState,
+		sendToFrame,
+		setStageEl,
+		setHeaderEl,
+		setIframeEl,
+		schedulePaint,
+		panBy,
+		zoomStep,
+		fitAllFrames,
+		fitFrameOnCanvas,
+		hitTestCanvas,
+	} = useDesignViewport({
+		frames,
+		liveFramesRef,
+		workspaceSlug: workspace?.slug,
+		workspacePins,
+		workspacePinsRef,
+		mode,
+		modeRef,
+		onFrameMessageRef,
+	});
+
+	useLayoutEffect(() => {
+		if (!workspace) return;
+		if (fittedSlugRef.current !== workspace.slug) {
+			fittedSlugRef.current = workspace.slug;
+			autoFit.current = true;
+			fitAllFrames(true);
+		}
+	}, [workspace, autoFit, fitAllFrames]);
+
+	// Push instrumented HTML (with resolved `pine-asset://` links for external CSS/JS/images) to each booted HTML iframe.
+	useEffect(() => {
+		if (!workspace) return;
+		for (const f of workspace.frames) {
+			if (f.kind !== "html") continue;
+			const connection = portsRef.current.get(f.file);
+			const b = bundles[f.file];
+			if (!connection?.ready || !b) continue;
+
+			const analysis = analysisByFile.get(f.file) ?? analyzeBundle(b);
+			const prev = connection.rendered;
+			const assetsUnchanged = prev && sameAssets(prev.assets, b.assets);
+			if (assetsUnchanged && prev.html === analysis.instrumentedHtml) continue;
+			if (prev && connection.scripted !== false) {
+				connection.ready = false;
+				setFrameKeys((cur) => ({ ...cur, [f.file]: (cur[f.file] ?? 0) + 1 }));
+				continue;
+			}
+			connection.scripted = undefined;
+			connection.rendered = { html: analysis.instrumentedHtml, assets: b.assets };
+			sendToFrame(f.file, {
+				type: "render",
+				file: b.file,
+				html: analysis.instrumentedHtml,
+				...(assetsUnchanged ? {} : { assets: b.assets }),
+				selectedId: selectionRef.current?.file === f.file ? selectionRef.current.nodeId : undefined,
+				mode: modeRef.current,
+				pinNodeIds: [],
+			});
+		}
+	}, [workspace, bundles, analysisByFile, bootTick, sendToFrame]);
+
+	useEffect(() => {
+		for (const file of portsRef.current.keys()) {
+			sendToFrame(file, { type: "mode", mode });
+		}
+		if (mode === "preview") hoverOverlayRef.current = null;
+		schedulePaint(DIRTY_SELECTION | DIRTY_HOVER);
+	}, [mode, schedulePaint, sendToFrame]);
+
+	const clearSelection = useCallback(() => {
+		const prev = selectionRef.current;
+		if (prev && prev.nodeId !== IMAGE_NODE_ID) {
+			sendToFrame(prev.file, { type: "select", nodeId: undefined });
+		}
+		selectionRef.current = undefined;
+		selectOverlayRef.current = null;
+		setSelection(undefined);
+		schedulePaint(DIRTY_SELECTION);
+	}, [schedulePaint, sendToFrame]);
+
+	onFrameMessageRef.current = (file: string, m: Record<string, unknown>) => {
+		if (m.type === "rendered" || m.type === "rects") {
+			const connection = portsRef.current.get(file);
+			if (!connection) return;
+			if (m.type === "rendered") {
+				const iframe = iframeElsRef.current.get(file);
+				if (iframe && iframe.style.opacity !== "1") iframe.style.opacity = "1";
+				connection.scripted = Boolean(m.hasScripts);
+			}
+			const wanted = selectionRef.current;
+			if (wanted && wanted.file === file) {
+				const selBox = m.selected && typeof m.selected === "object" ? (m.selected as Omit<OverlayBox, "file">) : null;
+				selectOverlayRef.current = selBox && selBox.nodeId === wanted.nodeId ? { ...selBox, file } : null;
+			}
+			schedulePaint(DIRTY_SELECTION | DIRTY_PINS);
+			return;
+		}
+		if (m.type === "selected") {
+			if (!m.selection) {
+				if (!m.silent && selectionRef.current?.file === file) clearSelection();
+				return;
+			}
+			const raw = m.selection as Record<string, unknown>;
+			const nodeId = typeof raw.nodeId === "string" ? raw.nodeId : undefined;
+			const prevFile = selectionRef.current?.file;
+			if (prevFile && prevFile !== file) sendToFrame(prevFile, { type: "select", nodeId: undefined });
+			const parsed = analysisByFileRef.current.get(file)?.parsed;
+			const parsedNode = nodeId ? parsed?.byId.get(nodeId) : undefined;
+			const rect = typeof raw.rect === "object" && raw.rect ? (raw.rect as BoxRect) : undefined;
+			if (nodeId && rect) {
+				selectOverlayRef.current = {
+					file,
+					nodeId,
+					rect,
+					label: typeof raw.label === "string" ? raw.label : `${String(raw.tag ?? "div")} · ${Math.round(rect.width)}×${Math.round(rect.height)}`,
+					dynamic: Boolean(raw.dynamic || nodeId.startsWith("dyn")),
+				};
+				schedulePaint(DIRTY_SELECTION);
+			}
+			const nextSel: DesignSelection = {
+				file,
+				nodeId,
+				tag: String(raw.tag ?? parsedNode?.tag ?? "div"),
+				id: typeof raw.id === "string" ? raw.id : undefined,
+				classes: Array.isArray(raw.classes) ? raw.classes.map(String) : [],
+				selector: String(raw.selector ?? (parsedNode && parsed ? selectorOf(parsedNode, parsed.byId) : "element")),
+				lines: parsedNode ? { start: parsedNode.lineStart, end: parsedNode.lineEnd } : undefined,
+				rect,
+				source: "canvas",
+			};
+			selectionRef.current = nextSel;
+			setActiveFile(file);
+			setSelection(nextSel);
+			return;
+		}
+		if (m.type === "pin-at" && m.selection && canPin && onAddPin) {
+			const raw = m.selection as Record<string, unknown>;
+			const nodeId = typeof raw.nodeId === "string" ? raw.nodeId : undefined;
+			const parsed = analysisByFileRef.current.get(file)?.parsed;
+			const parsedNode = nodeId ? parsed?.byId.get(nodeId) : undefined;
+			const rect = typeof raw.rect === "object" && raw.rect ? (raw.rect as BoxRect) : undefined;
+			if (nodeId && rect) {
+				selectOverlayRef.current = {
+					file,
+					nodeId,
+					rect,
+					label: typeof raw.label === "string" ? raw.label : String(raw.tag ?? "div"),
+					dynamic: Boolean(raw.dynamic || nodeId.startsWith("dyn")),
+				};
+				schedulePaint(DIRTY_SELECTION);
+			}
+			const sel: DesignSelection = {
+				file,
+				nodeId,
+				tag: String(raw.tag ?? parsedNode?.tag ?? "div"),
+				id: typeof raw.id === "string" ? raw.id : undefined,
+				classes: Array.isArray(raw.classes) ? raw.classes.map(String) : [],
+				selector: String(raw.selector ?? "element"),
+				lines: parsedNode ? { start: parsedNode.lineStart, end: parsedNode.lineEnd } : undefined,
+				rect,
+				source: "canvas",
+			};
+			selectionRef.current = sel;
+			setActiveFile(file);
+			setSelection(sel);
+			setPinError(null);
+			setPendingPin({ file, x: Number(m.x ?? 0), y: Number(m.y ?? 0), selection: sel });
+			return;
+		}
+		if (m.type === "pin-click") {
+			setInspectorOpen(true);
+			setInspectorTab("notes");
+		}
+	};
+
+	useEffect(() => {
+		const isEditable = (t: EventTarget | null) => {
+			if (!(t instanceof HTMLElement)) return false;
+			const tag = t.tagName.toLowerCase();
+			return tag === "input" || tag === "textarea" || tag === "select" || t.isContentEditable;
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (isEditable(e.target)) return;
+			if (e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+				spaceHeldRef.current = true;
+				syncShieldState();
+				return;
+			}
+			if (e.key === "Escape" && !e.defaultPrevented) {
+				if (pendingPinRef.current) {
+					e.preventDefault();
+					setPendingPin(undefined);
+					return;
+				}
+				if (selectionRef.current) {
+					e.preventDefault();
+					clearSelection();
+					return;
+				}
+				if (fullscreen && onToggleFullscreen) {
+					e.preventDefault();
+					onToggleFullscreen();
+				}
+			}
+		};
+		const onKeyUp = (e: KeyboardEvent) => {
+			if (e.code === "Space" && spaceHeldRef.current) {
+				spaceHeldRef.current = false;
+				syncShieldState();
+			}
+		};
+		const onBlur = () => {
+			if (spaceHeldRef.current) {
+				spaceHeldRef.current = false;
+				syncShieldState();
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		window.addEventListener("keyup", onKeyUp);
+		window.addEventListener("blur", onBlur);
+		return () => {
+			window.removeEventListener("keydown", onKeyDown);
+			window.removeEventListener("keyup", onKeyUp);
+			window.removeEventListener("blur", onBlur);
+		};
+	}, [clearSelection, fullscreen, onToggleFullscreen, syncShieldState]);
+
+	const pointerSessionRef = useRef<
+		| {
+				pointerId: number;
+				kind: "pan" | "pick";
+				startX: number;
+				startY: number;
+				lastX: number;
+				lastY: number;
+				moved: boolean;
+		  }
+		| undefined
+	>(undefined);
+
+	const onShieldPointerDown = useCallback(
+		(e: React.PointerEvent<HTMLDivElement>) => {
+			canvasRef.current?.focus({ preventScroll: true });
+			const isMiddle = e.button === 1;
+			const isSpaceDrag = e.button === 0 && spaceHeldRef.current;
+			if (isMiddle || isSpaceDrag) {
+				e.preventDefault();
+				pointerSessionRef.current = { pointerId: e.pointerId, kind: "pan", startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY, moved: true };
+				draggingPanRef.current = true;
+				syncShieldState();
+				try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+				return;
+			}
+			if (e.button !== 0) return;
+			const hit = hitTestCanvas(e.clientX, e.clientY);
+			pointerSessionRef.current = {
+				pointerId: e.pointerId,
+				kind: hit?.frame ? "pick" : "pan",
+				startX: e.clientX,
+				startY: e.clientY,
+				lastX: e.clientX,
+				lastY: e.clientY,
+				moved: false,
+			};
+			try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+		},
+		[hitTestCanvas, syncShieldState],
+	);
+
+	const onShieldPointerMove = useCallback(
+		(e: React.PointerEvent<HTMLDivElement>) => {
+			if (snapshot) {
+				const now = performance.now();
+				if (now - lastCursorSentRef.current >= 50) {
+					lastCursorSentRef.current = now;
+					const rect = canvasRef.current?.getBoundingClientRect();
+					if (rect && rect.width > 0 && rect.height > 0) {
+						const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+						const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+						sendCursor({ targetId: snapshot.workspace, x: +x.toFixed(4), y: +y.toFixed(4), visible: true });
+					}
+				}
+			}
+			const sess = pointerSessionRef.current;
+			if (sess && sess.pointerId === e.pointerId) {
+				const dx = e.clientX - sess.lastX;
+				const dy = e.clientY - sess.lastY;
+				sess.lastX = e.clientX;
+				sess.lastY = e.clientY;
+				if (!sess.moved && Math.hypot(e.clientX - sess.startX, e.clientY - sess.startY) >= 4) {
+					sess.moved = true;
+					sess.kind = "pan";
+					draggingPanRef.current = true;
+					syncShieldState();
+				}
+				if (sess.kind === "pan" && sess.moved && (dx || dy)) panBy(dx, dy);
+				return;
+			}
+			if (modeRef.current === "preview") return;
+			const hit = hitTestCanvas(e.clientX, e.clientY);
+			if (!hit || !hit.frame) {
+				if (hoveredFrameRef.current) {
+					sendToFrame(hoveredFrameRef.current, { type: "hover-clear" });
+					hoveredFrameRef.current = undefined;
+				}
+				if (hoverOverlayRef.current) {
+					hoverOverlayRef.current = null;
+					schedulePaint(DIRTY_HOVER);
+				}
+				pendingHoverRef.current = null;
+				return;
+			}
+			const prevHov = hoveredFrameRef.current;
+			if (prevHov && prevHov !== hit.frame.file) sendToFrame(prevHov, { type: "hover-clear" });
+			hoveredFrameRef.current = hit.frame.file;
+			if (hit.frame.kind === "image") {
+				pendingHoverRef.current = null;
+				hoverOverlayRef.current = {
+					file: hit.frame.file,
+					nodeId: IMAGE_NODE_ID,
+					rect: { x: 0, y: 0, width: hit.frame.width, height: hit.frame.height },
+					label: hit.frame.label || basenameOf(hit.frame.file),
+				};
+				schedulePaint(DIRTY_HOVER);
+				return;
+			}
+			pendingHoverRef.current = { file: hit.frame.file, x: hit.lx, y: hit.ly };
+			if (hoverRafRef.current === undefined) {
+				hoverRafRef.current = requestAnimationFrame(() => {
+					hoverRafRef.current = undefined;
+					const next = pendingHoverRef.current;
+					if (next) sendToFrame(next.file, { type: "hover", x: next.x, y: next.y });
+				});
+			}
+		},
+		[hitTestCanvas, panBy, schedulePaint, sendCursor, sendToFrame, snapshot, syncShieldState],
+	);
+
+	const onShieldPointerUp = useCallback(
+		(e: React.PointerEvent<HTMLDivElement>) => {
+			const sess = pointerSessionRef.current;
+			if (!sess || sess.pointerId !== e.pointerId) return;
+			pointerSessionRef.current = undefined;
+			if (draggingPanRef.current) {
+				draggingPanRef.current = false;
+				syncShieldState();
+			}
+			try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+			if (sess.moved) return;
+			const hit = hitTestCanvas(e.clientX, e.clientY);
+			if (!hit?.frame) {
+				if (selectionRef.current || selectOverlayRef.current) clearSelection();
+				return;
+			}
+			const f = hit.frame;
+			setActiveFile(f.file);
+			if (f.kind === "image") {
+				const sel: DesignSelection = {
+					file: f.file,
+					nodeId: IMAGE_NODE_ID,
+					tag: "img",
+					classes: [],
+					selector: f.file,
+					rect: { x: 0, y: 0, width: f.width, height: f.height },
+					source: "canvas",
+				};
+				selectOverlayRef.current = {
+					file: f.file,
+					nodeId: IMAGE_NODE_ID,
+					rect: { x: 0, y: 0, width: f.width, height: f.height },
+					label: `${f.label || basenameOf(f.file)} · ${Math.round(f.width)}×${Math.round(f.height)}`,
+				};
+				selectionRef.current = sel;
+				setSelection(sel);
+				schedulePaint(DIRTY_SELECTION);
+				if (modeRef.current === "annotate" && canPin && onAddPin) {
+					setPinError(null);
+					setPendingPin({ file: f.file, x: Math.round(hit.lx), y: Math.round(hit.ly), selection: sel });
+				}
+				return;
+			}
+			sendToFrame(f.file, { type: "pick", x: hit.lx, y: hit.ly, annotate: modeRef.current === "annotate" && canPin && Boolean(onAddPin) });
+		},
+		[canPin, clearSelection, hitTestCanvas, onAddPin, schedulePaint, sendToFrame, syncShieldState],
+	);
+
+	const onShieldPointerLeave = useCallback(
+		(e: React.PointerEvent<HTMLDivElement>) => {
+			if (snapshot) sendCursor({ targetId: snapshot.workspace, visible: false });
+			const related = e.relatedTarget;
+			if (related instanceof HTMLElement && related.closest("[data-pin-id]")) return;
+			pendingHoverRef.current = null;
+			if (hoveredFrameRef.current) {
+				sendToFrame(hoveredFrameRef.current, { type: "hover-clear" });
+				hoveredFrameRef.current = undefined;
+			}
+			if (hoverOverlayRef.current) {
+				hoverOverlayRef.current = null;
+				schedulePaint(DIRTY_HOVER);
+			}
+		},
+		[schedulePaint, sendCursor, sendToFrame, snapshot],
+	);
+
+	const savePendingPin = useCallback(
+		async (note: string) => {
+			const cur = pendingPinRef.current;
+			if (!cur || !onAddPin || savingPin) return;
+			const frame = frameByFile.get(cur.file);
+			const normX = frame && frame.width > 0 ? Math.min(1, Math.max(0, cur.x / frame.width)) : 0.5;
+			const normY = frame && frame.height > 0 ? Math.min(1, Math.max(0, cur.y / frame.height)) : 0.5;
+			setSavingPin(true);
+			setPinError(null);
+			try {
+				await onAddPin({ file: cur.file, x: +normX.toFixed(4), y: +normY.toFixed(4), note });
+				setPendingPin(undefined);
+				setInspectorOpen(true);
+				setInspectorTab("notes");
+				await reload();
+			} catch (e) {
+				setPinError(errText(e));
+			} finally {
+				setSavingPin(false);
+			}
+		},
+		[frameByFile, onAddPin, reload, savingPin],
+	);
+
+	const onAddQuickNote = useCallback(
+		(note: string) => {
+			if (!canPin || !onAddPin) return;
+			const sel = selectionRef.current;
+			const file = sel?.file ?? resolvedActiveFile;
+			if (!file) return;
+			const frame = frameByFile.get(file);
+			const cx = sel?.rect ? sel.rect.x + sel.rect.width / 2 : (frame?.width ?? 0) / 2;
+			const cy = sel?.rect ? sel.rect.y + sel.rect.height / 2 : (frame?.height ?? 0) / 2;
+			const normX = frame && frame.width > 0 ? Math.min(1, Math.max(0, cx / frame.width)) : 0.5;
+			const normY = frame && frame.height > 0 ? Math.min(1, Math.max(0, cy / frame.height)) : 0.5;
+			void onAddPin({ file, x: +normX.toFixed(4), y: +normY.toFixed(4), note }).then(() => {
+				setInspectorOpen(true);
+				setInspectorTab("notes");
+				return reload();
+			});
+		},
+		[canPin, frameByFile, onAddPin, reload, resolvedActiveFile],
+	);
+
+	const onSelectLayerNode = useCallback(
+		(node: HtmlNode) => {
+			if (!resolvedActiveFile) return;
+			const parsed = analysisByFileRef.current.get(resolvedActiveFile)?.parsed;
+			if (!parsed) return;
+			sendToFrame(resolvedActiveFile, { type: "select", nodeId: node.nodeId, scroll: true });
+			const sel: DesignSelection = {
+				file: resolvedActiveFile,
+				nodeId: node.nodeId,
+				tag: node.tag,
+				id: node.attrs.find((a) => a.name === "id")?.value,
+				classes: (node.attrs.find((a) => a.name === "class")?.value ?? "").split(/\s+/).filter(Boolean),
+				selector: selectorOf(node, parsed.byId),
+				lines: { start: node.lineStart, end: node.lineEnd },
+				text: node.textPreview,
+				source: "canvas",
+			};
+			selectionRef.current = sel;
+			setSelection(sel);
+		},
+		[resolvedActiveFile, sendToFrame],
+	);
+
+	const onFocusPin = useCallback(
+		(file: string) => {
+			setActiveFile(file);
+			fitFrameOnCanvas(file);
+		},
+		[fitFrameOnCanvas],
+	);
+
+	const onFrameHeaderClick = useCallback(
+		(file: string) => {
+			setActiveFile(file);
+			fitFrameOnCanvas(file);
+		},
+		[fitFrameOnCanvas],
+	);
+
+	const keepInspectorSize = useCallback(
+		(layout: Record<string, number>) => {
+			if (!panelEl) return;
+			const share = layout["design-inspector-panel"];
+			if (typeof share !== "number") return;
+			const room = inspectorWide ? panelEl.clientWidth : panelEl.clientHeight;
+			if (room <= 0) return;
+			writeStoredPx(inspectorWide ? INSPECTOR_W_KEY : INSPECTOR_H_KEY, (share * room) / 100);
+		},
+		[panelEl, inspectorWide],
+	);
+
+	const designCursors = useMemo(
+		() => cursors.filter((c) => c.surface === "design" && (!snapshot || !c.targetId || c.targetId === snapshot.workspace)),
+		[cursors, snapshot],
+	);
+
+	if (loading && !snapshot) {
+		return (
+			<div className="flex flex-1 flex-col items-center justify-center gap-3 p-8">
+				<Skeleton className="h-6 w-48" />
+				<Skeleton className="h-96 w-full max-w-2xl rounded-xl" />
+			</div>
+		);
+	}
+
+	if (!snapshot || !workspace) {
+		return (
+			<Empty className="m-auto max-w-md">
+				<EmptyHeader>
+					<EmptyMedia variant="icon">
+						<PaletteIcon />
+					</EmptyMedia>
+					<EmptyTitle>No shared design open</EmptyTitle>
+					<EmptyDescription>When the host opens a Design workspace, its artboards appear here live.</EmptyDescription>
+				</EmptyHeader>
+			</Empty>
+		);
+	}
+
+	return (
+		<div
+			ref={setPanelEl}
+			data-slot="design-panel"
+			data-shared="true"
+			data-fullscreen={fullscreen || undefined}
+			className={cn(
+				"@container flex min-h-0 flex-1 flex-col overflow-hidden bg-background",
+				fullscreen ? "fixed inset-0 z-50" : "relative",
+			)}
+		>
+			<DesignToolbar
+				readOnly
+				canPin={canPin && Boolean(onAddPin)}
+				workspace={workspace}
+				activeFrame={activeFrame}
+				mode={mode}
+				inspectorOpen={inspectorOpen}
+				inspectorWide={inspectorWide}
+				fullscreen={fullscreen}
+				pinCount={workspacePins.length}
+				zoomReadoutRef={zoomReadoutRef}
+				onRefreshWorkspace={() => void reload()}
+				onFitAll={() => fitAllFrames(false)}
+				onModeChange={setMode}
+				onZoomStep={zoomStep}
+				onOpenNotes={() => {
+					setInspectorOpen(true);
+					setInspectorTab("notes");
+				}}
+				onToggleInspector={() => setInspectorOpen((o) => !o)}
+				onToggleFullscreen={onToggleFullscreen}
+			/>
+
+			<div className="relative min-h-0 flex-1">
+				{pendingPin ? (
+					<PendingPinPopover
+						pendingPin={pendingPin}
+						allowSend={false}
+						saving={savingPin}
+						error={pinError}
+						onCancel={() => {
+							setPendingPin(undefined);
+							setPinError(null);
+						}}
+						onSave={(note) => void savePendingPin(note)}
+					/>
+				) : null}
+
+				<ResizablePanelGroup
+					orientation={inspectorWide ? "horizontal" : "vertical"}
+					className="min-h-0 [&:has([data-separator=active])_iframe]:pointer-events-none"
+					onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepInspectorSize(layout)}
+				>
+					<ResizablePanel id="design-canvas-panel" minSize={160} className="relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-muted/35">
+						<div
+							ref={setCanvasEl}
+							tabIndex={-1}
+							data-slot="design-canvas"
+							className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden select-none touch-none outline-none"
+						>
+							{frames.map((f) =>
+								f.kind === "html" ? (
+									<HtmlFrameStage
+										key={`${workspace.slug}:${f.file}`}
+										file={f.file}
+										frameKey={frameKeys[f.file] ?? 0}
+										width={f.width}
+										height={f.height}
+										setStageEl={setStageEl}
+										setIframeEl={setIframeEl}
+									/>
+								) : (
+									<ImageFrameStage
+										key={f.file}
+										file={f.file}
+										src={imageUrlByFile.get(f.file) ?? ""}
+										width={f.width}
+										height={f.height}
+										setStageEl={setStageEl}
+									/>
+								),
+							)}
+
+							<div
+								ref={shieldRef}
+								data-slot="design-shield"
+								onPointerDown={onShieldPointerDown}
+								onPointerMove={onShieldPointerMove}
+								onPointerUp={onShieldPointerUp}
+								onPointerCancel={onShieldPointerUp}
+								onPointerLeave={onShieldPointerLeave}
+								className="absolute inset-0 z-10"
+							/>
+
+							{frames.map((f) => (
+								<FrameHeader
+									key={`hdr:${f.file}`}
+									frame={f}
+									focused={f.file === resolvedActiveFile}
+									readOnly
+									setHeaderEl={setHeaderEl}
+									onClick={onFrameHeaderClick}
+								/>
+							))}
+
+							<div data-slot="design-overlays" className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+								<CursorOverlay cursors={designCursors} excludeActorId={myActorId} mode="normalized" />
+
+								<div
+									ref={hoverBoxRef}
+									data-slot="design-hover-box"
+									className="pointer-events-none absolute top-0 left-0 hidden box-border border-[1.5px] border-dashed border-sky-500 bg-sky-500/5"
+								>
+									<div
+										ref={hoverTagRef}
+										className="pointer-events-none absolute flex w-max overflow-hidden rounded bg-sky-600 px-1.5 py-0.5 font-mono text-[11px] leading-tight font-semibold whitespace-pre text-white shadow-xs"
+									><span className="truncate" /><span className="shrink-0" /></div>
+								</div>
+
+								<div
+									ref={selectBoxRef}
+									data-slot="design-select-box"
+									className="pointer-events-none absolute top-0 left-0 hidden box-border border-2 border-blue-600 bg-blue-600/5"
+								>
+									<div
+										ref={selectTagRef}
+										className="pointer-events-none absolute flex w-max overflow-hidden rounded bg-blue-600 px-1.5 py-0.5 font-mono text-[11px] leading-tight font-semibold whitespace-pre text-white shadow-xs"
+									><span className="truncate" /><span className="shrink-0" /></div>
+								</div>
+
+								{mode !== "preview" && workspacePins.map((pin, idx) => (
+									<button
+										key={pin.id}
+										type="button"
+										data-pin-id={pin.id}
+										title={`${pin.author ? `${pin.author} · ` : ""}${pin.file}: ${pin.note}`}
+										ref={(el) => {
+											if (el) pinElsRef.current.set(pin.id, el);
+											else pinElsRef.current.delete(pin.id);
+										}}
+										onClick={(e) => {
+											e.stopPropagation();
+											setInspectorOpen(true);
+											setInspectorTab("notes");
+										}}
+										style={pin.authorColor ? { backgroundColor: pin.authorColor } : undefined}
+										className={cn(
+											"pointer-events-auto absolute top-0 left-0 hidden h-[22px] min-w-[22px] cursor-pointer items-center justify-center rounded-full border-2 border-white px-1 text-[11px] font-bold shadow-md transition-colors hover:bg-blue-600 hover:text-white",
+											pin.authorColor ? "text-white" : "bg-amber-500 text-zinc-950",
+										)}
+									>
+										{idx + 1}
+									</button>
+								))}
+							</div>
+						</div>
+					</ResizablePanel>
+
+					{inspectorOpen && activeFrame ? (
+						<>
+							<ResizableHandle
+								key={inspectorWide ? "handle-right" : "handle-below"}
+								data-slot="design-inspector-handle"
+								withHandle
+								disableDoubleClick
+								title="Drag to resize the inspector (double-click to reset)"
+								onDoubleClick={() => {
+									const def = inspectorWide ? INSPECTOR_W_DEFAULT : INSPECTOR_H_DEFAULT;
+									inspectorPanelRef.current?.resize(def);
+									writeStoredPx(inspectorWide ? INSPECTOR_W_KEY : INSPECTOR_H_KEY, def);
+								}}
+							/>
+							<ResizablePanel
+								key={inspectorWide ? "inspector-right" : "inspector-below"}
+								id="design-inspector-panel"
+								panelRef={inspectorPanelRef}
+								defaultSize={
+									inspectorWide
+										? readStoredPx(INSPECTOR_W_KEY, INSPECTOR_W_MIN, INSPECTOR_W_DEFAULT)
+										: readStoredPx(INSPECTOR_H_KEY, INSPECTOR_H_MIN, INSPECTOR_H_DEFAULT)
+								}
+								minSize={inspectorWide ? INSPECTOR_W_MIN : INSPECTOR_H_MIN}
+								maxSize={inspectorWide ? "60%" : "70%"}
+								groupResizeBehavior="preserve-pixel-size"
+								className="flex min-h-0 min-w-0 flex-col bg-background text-sm"
+							>
+								<DesignInspector
+									readOnly
+									canPin={canPin && Boolean(onAddPin)}
+									inspectorTab={inspectorTab}
+									onTabChange={setInspectorTab}
+									activeFile={resolvedActiveFile}
+									activeFrame={activeFrame}
+									activeParsed={activeParsed}
+									activeTokens={activeAnalysis?.tokens ?? []}
+									activeModes={activeAnalysis?.modes}
+									selection={selection}
+									selectedNode={selectedNode}
+									workspacePins={workspacePins}
+									onClearSelection={clearSelection}
+									onAddQuickNote={onAddQuickNote}
+									onSelectLayerNode={onSelectLayerNode}
+									onFocusPin={onFocusPin}
+								/>
+							</ResizablePanel>
+						</>
+					) : null}
+				</ResizablePanelGroup>
+			</div>
 		</div>
 	);
 });
