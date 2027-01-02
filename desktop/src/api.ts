@@ -2172,6 +2172,7 @@ export const api = {
 	updateMcp: (name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean; allowTools?: string[]; auth?: McpAuthPatch }, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, update: true, ...patch }),
 	removeMcp: (name: string, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, remove: true }),
 	mcpLogin: (name: string, agent?: string) => post<{ code: number; out: string }>("/mcp/login", { name, agent }),
+	mcpLoginCancel: (name?: string) => post<{ cancelled: boolean }>("/mcp/login/cancel", { name }),
 	modelServers: () => get<ModelServer[]>("/models/servers"),
 	/** The model servers on the usual ports of this computer, asked by the daemon. */
 	localServers: () => get<{ found: LocalServer[] }>("/models/local"),

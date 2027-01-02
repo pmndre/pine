@@ -1081,7 +1081,11 @@ export class HttpServer {
 				(parts[0] === "shares" && parts[1] === "remote" && parts[2] === "canvas" && (parts[3] === "write" || parts[3] === "patch")) ||
 				url.pathname === "/agents/import";
 			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isShareA2ASend || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
-			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
+			const reqAbort = new AbortController();
+			res.once("close", () => {
+				if (!res.writableFinished) reqAbort.abort();
+			});
+			const changed = await this.owner.post(parts, body, () => res.setTimeout(0), reqAbort.signal);
 			if (changed !== undefined) return send(200, changed);
 			if (url.pathname === "/images/fetch") {
 				if (typeof body.url !== "string") throw new HttpError(400, "url required");

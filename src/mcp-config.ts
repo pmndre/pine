@@ -439,6 +439,9 @@ export function cleanStalePiMcp(dataDir: string): void {
 	fs.rmSync(path.join(dataDir, "pi", "mcp.json"), { force: true });
 }
 
+/** Default maximum time an interactive browser OAuth sign-in waits for a loopback callback before cancelling cleanly. */
+export const MCP_LOGIN_TIMEOUT_MS = 3 * 60_000;
+
 /**
  * Run pi's own `mcp` command (list, login, logout) for the given servers. pi keeps OAuth tokens per
  * server name and URL in its agent folder; pine points that folder at data/pi, which is where the
@@ -446,8 +449,15 @@ export function cleanStalePiMcp(dataDir: string): void {
  * command only knows that file. The daemon's sessions never read that file (see createMcpExtension
  * in agents.ts), so it cannot hand a server to an agent that is not meant to have it.
  */
-export function piMcp(cfg: PineConfig, servers: Record<string, McpServerConfig>, args: string[], opts: { capture?: boolean; onOutput?: (text: string) => void } = {}): Promise<{ code: number; out: string }> {
+export function piMcp(
+	cfg: PineConfig,
+	servers: Record<string, McpServerConfig>,
+	args: string[],
+	opts: { capture?: boolean; onOutput?: (text: string) => void; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<{ code: number; out: string }> {
+	if (opts.signal?.aborted) return Promise.resolve({ code: 1, out: "cancelled" });
 	const run = (): Promise<{ code: number; out: string }> => {
+		if (opts.signal?.aborted) return Promise.resolve({ code: 1, out: "cancelled" });
 		const dir = path.join(cfg.dataDir, "pi");
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 		const file = path.join(dir, "mcp.json");
@@ -461,19 +471,74 @@ export function piMcp(cfg: PineConfig, servers: Record<string, McpServerConfig>,
 				stdio: opts.capture ? ["ignore", "pipe", "pipe"] : "inherit",
 			});
 			let out = "";
+			let settled = false;
+			let timedOut = false;
+			let killTimer: NodeJS.Timeout | undefined;
+			let timeoutTimer: NodeJS.Timeout | undefined;
+			const cleanup = () => {
+				if (killTimer) clearTimeout(killTimer);
+				if (timeoutTimer) clearTimeout(timeoutTimer);
+				opts.signal?.removeEventListener("abort", onAbort);
+			};
+			const finish = (code: number, text: string) => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				resolve({ code, out: text });
+			};
+			const stopChild = (reason: string) => {
+				if (settled) return;
+				try {
+					child.kill("SIGTERM");
+				} catch {
+					// already exited
+				}
+				killTimer = setTimeout(() => {
+					try {
+						child.kill("SIGKILL");
+					} catch {
+						// already exited
+					}
+					finish(1, out || reason);
+				}, 1500);
+				killTimer.unref();
+			};
+			const onAbort = () => stopChild("cancelled");
+			opts.signal?.addEventListener("abort", onAbort, { once: true });
+			if (opts.timeoutMs && opts.timeoutMs > 0) {
+				timeoutTimer = setTimeout(() => {
+					timedOut = true;
+					stopChild("Sign-in timed out waiting for the browser callback.");
+				}, opts.timeoutMs);
+				timeoutTimer.unref();
+			}
 			const take = (text: string) => {
 				out += text;
 				opts.onOutput?.(text);
 			};
 			child.stdout?.setEncoding("utf8").on("data", take);
 			child.stderr?.setEncoding("utf8").on("data", take);
-			child.on("error", (e) => resolve({ code: 1, out: out + e.message }));
-			child.on("close", (code) => resolve({ code: code ?? 1, out }));
+			child.on("error", (e) => finish(1, out + e.message));
+			child.on("close", (code) =>
+				finish(
+					code ?? 1,
+					timedOut ? `${out ? `${out.trim()}\n` : ""}Sign-in timed out waiting for the browser callback.` : out || (opts.signal?.aborted ? "cancelled" : ""),
+				),
+			);
 		}).finally(() => fs.rmSync(file, { force: true }));
 	};
-	const next = piMcpQueue.then(run);
-	piMcpQueue = next.then(() => {}, () => {});
-	return next;
+	const queued = piMcpQueue.then(run);
+	piMcpQueue = queued.then(() => {}, () => {});
+	if (!opts.signal) return queued;
+	return new Promise<{ code: number; out: string }>((resolve) => {
+		const onAbort = () => resolve({ code: 1, out: "cancelled" });
+		if (opts.signal!.aborted) return onAbort();
+		opts.signal!.addEventListener("abort", onAbort, { once: true });
+		queued.then((res) => {
+			opts.signal?.removeEventListener("abort", onAbort);
+			resolve(res);
+		});
+	});
 }
 
 /** Connection state of every configured server, as pi reports it ("connected", "needs sign-in", an error). */

@@ -15,7 +15,7 @@ import { type Board, type BoardItem, boardName, type BoardScope, formatProgress,
 import { parseRemoteBoardRef } from "./live-links.ts";
 import type { AskedQuestion, PineEvent, TaskResult } from "./types.ts";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { addServer, findServer, type McpAuthInput, mcpEnvName, piMcp, removeServer, setServerAuth, splitCommand, validateServer } from "./mcp-config.ts";
+import { addServer, findServer, MCP_LOGIN_TIMEOUT_MS, type McpAuthInput, mcpEnvName, piMcp, removeServer, setServerAuth, splitCommand, validateServer } from "./mcp-config.ts";
 import { addDecision, checkDecision, decisionsText, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, usersOf, whereIs } from "./decisions.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { setEnv } from "./env-file.ts";
@@ -3056,7 +3056,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (!server.url) throw new Error(`"${name}" is a local server: it has no sign-in of pine's. If it needs one, the server's documentation names the command for it`);
 					const decision = await confirm("sign_in_mcp_server", `sign in to the MCP server "${name}" at ${server.url}\nA page opens in the browser of the computer pine runs on: sign in there. pine keeps the token; the agent never sees it.`, "this gives pine access to a service in your name", signal);
 					if (!decision.allow) throw new Error(`not signed in (${decision.by}). Do not retry; tell your owner they can press Sign in on the server's row under Settings > MCP servers.`);
-					const done = await piMcp(cfg, { [name]: server }, ["login", name], { capture: true });
+					const done = await piMcp(cfg, { [name]: server }, ["login", name], { capture: true, signal, timeoutMs: MCP_LOGIN_TIMEOUT_MS });
+					if (signal?.aborted) throw new Error(`sign-in to "${name}" was cancelled.`);
 					const said = truncate(done.out.trim(), 1500);
 					if (done.code !== 0) {
 						const dcrBlocked = /invalid_client_metadata|dynamic.*registration/i.test(said);

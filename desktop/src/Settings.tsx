@@ -4154,7 +4154,15 @@ function McpList({ agent }: { agent?: string }) {
 													onChange={(approve) => void store.attempt(() => api.updateMcp(x.name, { approve: approve as "never" | "tainted" | "always" }, of)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
 												/>
 											)}
-											{x.remote && x.auth?.mode !== "bearer" ? <Button variant="outline" size="sm" className="@min-[36rem]/page:order-first @min-[36rem]/page:w-23" data-action="sign-in" disabled={busy === x.name} onClick={() => void login(x.name, of)}>{busy === x.name ? <><Pulse label="Loading" data-icon="inline-start" />In your browser…</> : "Sign in"}</Button> : null}
+											{x.remote && x.auth?.mode !== "bearer" ? (
+												busy === x.name ? (
+													<Button variant="outline" size="sm" className="@min-[36rem]/page:order-first @min-[36rem]/page:w-23" data-action="cancel-sign-in" onClick={() => void api.mcpLoginCancel(x.name)}>
+														<Pulse label="Signing in" data-icon="inline-start" />Cancel
+													</Button>
+												) : (
+													<Button variant="outline" size="sm" className="@min-[36rem]/page:order-first @min-[36rem]/page:w-23" data-action="sign-in" disabled={Boolean(busy)} onClick={() => void login(x.name, of)}>Sign in</Button>
+												)
+											) : null}
 											{x.remote ? <Button variant={editingAuth ? "secondary" : "outline"} size="sm" className="@min-[36rem]/page:w-23" data-action="auth" onClick={() => setAuthOpen(editingAuth ? undefined : rowKey)}>Auth</Button> : null}
 											{x.target.startsWith("bundled:") ? null : <RemoveButton className="col-start-2 @min-[36rem]/page:w-23" what={`the MCP server ${x.name}`} onRemove={() => store.attempt(() => api.removeMcp(x.name, of)).then((r) => r && (store.flash(`Removed ${x.name}.`), changed()))} />}
 										</>}

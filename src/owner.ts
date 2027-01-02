@@ -17,7 +17,7 @@ import { browserReady } from "./browser-build.ts";
 import { readAgentOrigin } from "./catalog-sync.ts";
 import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
 import { login, logout, type Prompter } from "./login.ts";
-import { findServer, piMcp, serverStates } from "./mcp-config.ts";
+import { findServer, MCP_LOGIN_TIMEOUT_MS, piMcp, serverStates } from "./mcp-config.ts";
 import { isKeyed, KEYED, searchState, signInSearch, signOutSearch } from "./search.ts";
 import { githubState, signInGitHub, signOutGitHub } from "./github.ts";
 import { addDecision, checkDecision, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, typesafeSignedIn, usersOf, whereIs } from "./decisions.ts";
@@ -265,6 +265,7 @@ export class OwnerApi {
 	private schedules?: Scheduler;
 	private router?: Router;
 	private log: Logger;
+	private readonly mcpLogins = new Map<string, AbortController>();
 	private runTidy?: () => Promise<Record<string, unknown>>;
 	readonly logins: Logins;
 
@@ -453,16 +454,16 @@ export class OwnerApi {
 	}
 
 	/** A POST request. Undefined: not one of these. `long` is called by a request that takes as long as a person does. */
-	async post(parts: string[], body: any, long: () => void = () => {}): Promise<unknown | undefined> {
+	async post(parts: string[], body: any, long: () => void = () => {}, signal?: AbortSignal): Promise<unknown | undefined> {
 		try {
-			return await this.change(parts.join("/"), parts, body ?? {}, long);
+			return await this.change(parts.join("/"), parts, body ?? {}, long, signal);
 		} catch (e) {
 			// What a checker says is wrong is the caller's to correct.
 			throw e instanceof Refusal ? e : new Refusal(400, errText(e));
 		}
 	}
 
-	private async change(at: string, parts: string[], body: any, long: () => void): Promise<unknown | undefined> {
+	private async change(at: string, parts: string[], body: any, long: () => void, signal?: AbortSignal): Promise<unknown | undefined> {
 		const cfg = this.cfg;
 		const manager = this.manager;
 		const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
@@ -926,12 +927,34 @@ export class OwnerApi {
 			const server = findServer(cfg, name, agent?.id);
 			if (!server) throw new Refusal(404, `there is no MCP server "${name}"${agent ? ` of ${agent.id}` : ""}`);
 			if (!server.url) throw new Refusal(400, `"${name}" is a local server; only a remote one has a sign-in`);
-			// It waits for a person in a browser.
+			// It waits for a person in a browser. Cancel any prior in-flight login for this server so its loopback port is freed.
 			long();
-			const done = await piMcp(cfg, { [name]: server }, ["login", name], { capture: true });
-			// Sessions that started before the sign-in do not have the server's tools yet.
-			if (done.code === 0) await manager.refreshSessions();
-			return { code: done.code, out: done.out };
+			this.mcpLogins.get(name)?.abort();
+			const own = new AbortController();
+			this.mcpLogins.set(name, own);
+			const combined = signal ? AbortSignal.any([own.signal, signal]) : own.signal;
+			try {
+				const done = await piMcp(cfg, { [name]: server }, ["login", name], { capture: true, signal: combined, timeoutMs: MCP_LOGIN_TIMEOUT_MS });
+				// Sessions that started before the sign-in do not have the server's tools yet.
+				if (done.code === 0 && !combined.aborted) await manager.refreshSessions();
+				return { code: done.code, out: done.out };
+			} finally {
+				if (this.mcpLogins.get(name) === own) this.mcpLogins.delete(name);
+			}
+		}
+		if (at === "mcp/login/cancel") {
+			const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined;
+			if (name) {
+				const ac = this.mcpLogins.get(name);
+				if (!ac) return { cancelled: false };
+				this.mcpLogins.delete(name);
+				ac.abort();
+				return { cancelled: true };
+			}
+			const had = this.mcpLogins.size > 0;
+			for (const ac of this.mcpLogins.values()) ac.abort();
+			this.mcpLogins.clear();
+			return { cancelled: had };
 		}
 
 		if (parts[0] === "agents" && parts[2] === "memory" && parts[3] === "update" && parts.length === 4) {
