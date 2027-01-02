@@ -2,7 +2,8 @@
 
 Pull request creation on this repository is restricted to collaborators so review stays sustainable on a small team.
 
-If you want to report a bug, suggest a feature, or propose a change, please open an issue first (feel free to link a fork or branch there). Once we align on an approach, maintainers can invite you as a collaborator or pull the change in.
+- **Bugs:** open an [Issue](https://github.com/pmndre/pine/issues).
+- **Ideas, feature proposals, and changes:** start a [Discussion](https://github.com/pmndre/pine/discussions) (feel free to link a fork or branch there). Once we align on an approach, maintainers can promote it to an issue, invite you as a collaborator, or pull the change in.
 
 For collaborators, the default branch is `next` — open pull requests against `next`.
 
