@@ -1,5 +1,5 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, PencilIcon, RadioIcon, StarIcon, TimerIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
+import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareDashedIcon, MessageSquareIcon, PencilIcon, RadioIcon, StarIcon, TimerIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { type ComponentProps, createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -8,7 +8,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { AgentAvatar } from "@/components/agent-avatar";
+import { AgentAvatar, peerHostOf } from "@/components/agent-avatar";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { ModelIcon } from "@/components/model-icon";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
@@ -617,8 +617,9 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				: showAgent
 					? "pr-8"
 					: undefined;
+	const peerHost = peerHostOf(agent);
 	const subs = s.subtasksOf(agent, c.session);
-	const icon = standing ? <StatusMark standing={standing} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />;
+	const icon = standing ? <StatusMark standing={standing} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : peerHost ? <MessageSquareDashedIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />;
 	const mark = <PinnedSlot pinned={c.pinned && !inPinnedZone} wide={wide && depth === 0}>{icon}</PinnedSlot>;
 	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
 	if (renaming)
@@ -648,6 +649,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				className={cn("@container/row", nest(depth, layout, last, false, wide))}
 				data-agent={agent}
 				data-session={c.session}
+				data-remote={peerHost || undefined}
 				data-ephemeral={ephemeral || undefined}
 				data-branch-of={c.branch?.from}
 				data-worktree={c.worktree?.branch}
@@ -737,6 +739,27 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 									) : null}
 								</TooltipTrigger>
 								<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
+							</HoverTooltip>
+						) : null}
+						{peerHost ? (
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<span
+											data-slot="row-peer"
+											data-peer={peerHost}
+											aria-label={`Runs on ${peerHost}`}
+											className={cn(
+												"hidden h-4 max-w-20 shrink-0 items-center overflow-hidden rounded-[4px] border border-dashed border-remote-chip-border bg-sidebar-accent/60 px-1.5 font-mono text-[10px] leading-none text-faint @[140px]/details:inline-flex",
+												on ? "text-muted-foreground" : "group-hover/menu-button:text-muted-foreground",
+												mutedRow && "opacity-65 group-hover/menu-button:opacity-100",
+											)}
+										/>
+									}
+								>
+									<span className="truncate">@{peerHost}</span>
+								</TooltipTrigger>
+								<TooltipContent>{`Paired agent · runs on ${peerHost}`}</TooltipContent>
 							</HoverTooltip>
 						) : null}
 						{sessionDetails.map((detail) => {

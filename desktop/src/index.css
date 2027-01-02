@@ -206,6 +206,8 @@
 	--color-merged: var(--merged);
 	--color-on-merged: var(--on-merged);
 	--color-code-tag: var(--code-tag);
+	--color-remote-stroke: var(--remote-stroke);
+	--color-remote-chip-border: var(--remote-chip-border);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
 	--radius-lg: var(--radius);
@@ -276,6 +278,8 @@
 	--sidebar-accent-foreground: var(--text);
 	--sidebar-border: var(--line);
 	--sidebar-ring: var(--ring);
+	--remote-stroke: color-mix(in srgb, var(--info) 65%, var(--faint));
+	--remote-chip-border: color-mix(in srgb, var(--info) 38%, var(--line));
 }
 
 :root.dark {
@@ -283,6 +287,8 @@
 	--find-match-ink: oklch(from var(--warn) max(l, 0.93) min(c, 0.09) h);
 	--find-current: var(--warn);
 	--find-current-ink: var(--on-warn);
+	--remote-stroke: color-mix(in srgb, var(--info) 44%, var(--faint));
+	--remote-chip-border: color-mix(in srgb, var(--info) 24%, var(--line));
 }
 
 /* When a native backdrop material is active (Settings > General), thin the outer chrome (`--sidebar`) by
@@ -1013,6 +1019,19 @@ html[data-translucent="true"] [data-slot="canvas"][data-fullscreen] {
 }
 [data-slot="avatar-group-count"] {
 	border: 1px solid var(--border);
+}
+/* Paired (remote) agents wear a dashed outer frame with an inset gap so they read apart from solid local tiles. */
+[data-slot="avatar"][data-remote]::after {
+	border-width: 1.25px;
+	border-style: dashed;
+	border-color: var(--remote-stroke);
+	mix-blend-mode: normal;
+}
+[data-slot="avatar"][data-remote][data-remote-size="xs"]::after {
+	border-width: 1px;
+}
+[data-slot="avatar-group"] > [data-slot="avatar"][data-remote] {
+	background-color: var(--background);
 }
 /* A one-line setting centres its control. Keep switches beside the first line when
    a row also has a status, warning or explanation. Only the page uses this density. */

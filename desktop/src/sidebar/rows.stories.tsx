@@ -355,3 +355,38 @@ export const PinnedStates: Story = {
 		await expect(bgRow.querySelector("[data-slot=pin-badge]")).not.toBeNull();
 	},
 };
+
+/** Paired (remote) agent conversations show a dashed chat bubble when idle, a dashed `@host` pill, and a dashed-frame trailing avatar in mixed lists. */
+export const PairedRemote: Story = {
+	beforeEach: () => {
+		const { peerChats } = store;
+		store.peerChats = [
+			{ id: "paracel@pauls-mac-studio:s1", peer: "pauls-mac-studio", agent: "paracel", target: "paracel@pauls-mac-studio", session: "s1", title: "the practice with the eggs", updatedAt: Date.now() - 81_000, count: 6 },
+			{ id: "paracel@pauls-mac-studio:s2", peer: "pauls-mac-studio", agent: "paracel", target: "paracel@pauls-mac-studio", session: "s2", title: "review herbarium notes", updatedAt: Date.now() - 2 * 60 * MINUTE, count: 4 },
+			{ id: "kevin@studio:s3", peer: "studio", agent: "kevin", target: "kevin@studio", session: "s3", title: "daily planetary hours", updatedAt: Date.now() - 18_000, count: 2 },
+		];
+		store.touch();
+		return () => {
+			store.peerChats = peerChats;
+			store.touch();
+		};
+	},
+	render: () => {
+		useModel(store);
+		const entries: Entry[] = [
+			{ agent: "scout", c: said("fix sandbox mount check", 14 * MINUTE) },
+			{ agent: "paracel@pauls-mac-studio", c: said("s1", 81_000) },
+			{ agent: "paracel@pauls-mac-studio", c: said("s2", 2 * 60 * MINUTE) },
+			{ agent: "kevin@studio", c: said("s3", 18_000, { pinned: true }) },
+		];
+		return (
+			<SidebarProvider className="min-h-0 w-76 flex-col p-2">
+				<EntryRows label="Mixed local and paired conversations" entries={entries} />
+			</SidebarProvider>
+		);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-peer]")).toHaveLength(3));
+		await expect(canvasElement.querySelectorAll("[data-slot=avatar][data-remote]")).toHaveLength(3);
+	},
+};
