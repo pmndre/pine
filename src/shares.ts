@@ -108,6 +108,14 @@ export const MAX_INVITES_PER_CONV = 10;
 export const MAX_GRANTS_PER_CONV = 25;
 export const MAX_GRANTS_GLOBAL = 200;
 export const MAX_SHARE_MEDIA_BYTES = 30 * 1024 * 1024;
+/** Default raw chunk size for streamed `share.upload_media_*` RPCs (256 KiB, matching `#920` artifacts). */
+export const SHARE_MEDIA_CHUNK_BYTES = 256 * 1024;
+/** Hard per-chunk cap for `share.upload_media_chunk`. */
+export const MAX_SHARE_MEDIA_CHUNK_BYTES = 512 * 1024;
+const MAX_CONCURRENT_SHARE_MEDIA_UPLOADS = 4;
+const SHARE_MEDIA_UPLOAD_IDLE_MS = 10 * 60 * 1000;
+const SHARE_UPLOAD_ID_RE = /^[A-Za-z0-9_-]{8,48}$/;
+const SHARE_MEDIA_SHA256_RE = /^[0-9a-f]{64}$/;
 export const MAX_SHARE_MESSAGE_BYTES = 8 * 1024;
 export const MAX_SHARE_AGENT_REPLY_BYTES = 16 * 1024;
 export const DEFAULT_SHARE_MSG_RATE = 30;
@@ -1243,6 +1251,289 @@ interface PendingGuestA2ATask {
 	settled: boolean;
 }
 
+export interface ShareMediaUploadBeginResponse {
+	ok: true;
+	uploadId: string;
+	chunkBytes: number;
+	maxBytes: number;
+}
+
+export interface ShareMediaUploadChunkResponse {
+	ok: true;
+	uploadId: string;
+	offset: number;
+	done: boolean;
+}
+
+export interface ShareMediaUploadResult {
+	ok: true;
+	file: string;
+	ref: string;
+	urlToken: string;
+	mime: string;
+}
+
+interface ShareMediaUploadSession {
+	uploadId: string;
+	grantId: string;
+	channelId: string;
+	agent: string;
+	session: string;
+	expectedBytes: number;
+	expectedSha256: string;
+	tmpPath: string;
+	fd: number;
+	closed: boolean;
+	hash: crypto.Hash;
+	headChunks: Buffer[];
+	headLen: number;
+	offset: number;
+	lastActivityAt: number;
+}
+
+/**
+ * Disk-backed chunked upload session manager for `share.upload_media_begin`/`_chunk`/`_commit`.
+ * Streams 256 KiB chunks straight to a private temp file under `<mediaDir>` with incremental
+ * SHA-256 verification and early magic-byte validation so large room media never bursts relay or
+ * WebRTC buffers or holds multi-MB copies in RAM.
+ */
+export class ShareMediaUploadManager {
+	private mediaDir: string;
+	private now: () => number;
+	private sessions = new Map<string, ShareMediaUploadSession>();
+
+	constructor(mediaDir: string, now: () => number = () => Date.now()) {
+		this.mediaDir = mediaDir;
+		this.now = now;
+	}
+
+	private cleanupSession(uploadId: string, session: ShareMediaUploadSession): void {
+		this.sessions.delete(uploadId);
+		if (!session.closed) {
+			session.closed = true;
+			try {
+				fs.closeSync(session.fd);
+			} catch {}
+		}
+		try {
+			fs.unlinkSync(session.tmpPath);
+		} catch {}
+	}
+
+	private sweepExpired(): void {
+		const t = this.now();
+		for (const [id, s] of [...this.sessions]) {
+			if (t - s.lastActivityAt > SHARE_MEDIA_UPLOAD_IDLE_MS) {
+				this.cleanupSession(id, s);
+			}
+		}
+	}
+
+	get activeCount(): number {
+		return this.sessions.size;
+	}
+
+	begin(
+		grantId: string,
+		channelId: string,
+		agent: string,
+		session: string,
+		params: Record<string, unknown>,
+	): ShareMediaUploadBeginResponse {
+		this.sweepExpired();
+		let activeForGrant = 0;
+		for (const s of this.sessions.values()) {
+			if (s.grantId === grantId) activeForGrant++;
+		}
+		if (activeForGrant >= MAX_CONCURRENT_SHARE_MEDIA_UPLOADS) {
+			throw new PeerError("rate_limited", "too many concurrent media uploads");
+		}
+		const bytes = typeof params.bytes === "number" && Number.isFinite(params.bytes) ? Math.floor(params.bytes) : -1;
+		if (bytes <= 0 || bytes > MAX_SHARE_MEDIA_BYTES) {
+			throw new PeerError("bad_request", `media size (${bytes} bytes) must be between 1 and ${MAX_SHARE_MEDIA_BYTES} bytes`);
+		}
+		const expectedSha256 = typeof params.sha256 === "string" ? params.sha256.trim().toLowerCase() : "";
+		if (!SHARE_MEDIA_SHA256_RE.test(expectedSha256)) {
+			throw new PeerError("bad_request", "valid 64-hex sha256 required");
+		}
+		const uploadId = crypto.randomBytes(12).toString("base64url");
+		fs.mkdirSync(this.mediaDir, { recursive: true, mode: 0o700 });
+		const tmpPath = path.join(this.mediaDir, `.tmp-${uploadId}`);
+		const fd = fs.openSync(tmpPath, "w", 0o600);
+		this.sessions.set(uploadId, {
+			uploadId,
+			grantId,
+			channelId,
+			agent,
+			session,
+			expectedBytes: bytes,
+			expectedSha256,
+			tmpPath,
+			fd,
+			closed: false,
+			hash: crypto.createHash("sha256"),
+			headChunks: [],
+			headLen: 0,
+			offset: 0,
+			lastActivityAt: this.now(),
+		});
+		return {
+			ok: true,
+			uploadId,
+			chunkBytes: SHARE_MEDIA_CHUNK_BYTES,
+			maxBytes: MAX_SHARE_MEDIA_BYTES,
+		};
+	}
+
+	chunk(grantId: string, params: Record<string, unknown>): ShareMediaUploadChunkResponse {
+		const uploadId = typeof params.uploadId === "string" ? params.uploadId.trim() : "";
+		if (!SHARE_UPLOAD_ID_RE.test(uploadId)) {
+			throw new PeerError("bad_request", "invalid uploadId");
+		}
+		const session = this.sessions.get(uploadId);
+		if (!session || session.grantId !== grantId) {
+			throw new PeerError("forbidden", "upload session not found for this grant");
+		}
+		const offset = typeof params.offset === "number" && Number.isFinite(params.offset) ? Math.floor(params.offset) : -1;
+		if (offset !== session.offset) {
+			throw new PeerError("bad_request", `unexpected chunk offset ${offset} (expected ${session.offset})`);
+		}
+		if (typeof params.dataBase64 !== "string") {
+			throw new PeerError("bad_request", "dataBase64 required");
+		}
+		if (params.dataBase64.length > Math.ceil((MAX_SHARE_MEDIA_CHUNK_BYTES * 4) / 3) + 16) {
+			throw new PeerError("bad_request", "upload chunk exceeds maximum size");
+		}
+		const chunk = Buffer.from(params.dataBase64, "base64");
+		if (chunk.length > MAX_SHARE_MEDIA_CHUNK_BYTES) {
+			throw new PeerError("bad_request", "upload chunk exceeds maximum size");
+		}
+		if (session.offset + chunk.length > session.expectedBytes) {
+			this.cleanupSession(uploadId, session);
+			throw new PeerError("bad_request", "media upload exceeded declared byte count");
+		}
+		if (chunk.length > 0) {
+			fs.writeSync(session.fd, chunk, 0, chunk.length, session.offset);
+			session.hash.update(chunk);
+			if (session.headLen < 64) {
+				const slice = Buffer.from(chunk.subarray(0, 64 - session.headLen));
+				session.headChunks.push(slice);
+				session.headLen += slice.length;
+			}
+			session.offset += chunk.length;
+		}
+		if (session.headLen >= 12 || session.offset >= session.expectedBytes) {
+			const head = Buffer.concat(session.headChunks).subarray(0, 64);
+			if (!sniffShareMedia(head)) {
+				this.cleanupSession(uploadId, session);
+				throw new PeerError("bad_request", "unsupported or unsafe media type (images, video, and audio only)");
+			}
+		}
+		session.lastActivityAt = this.now();
+		return {
+			ok: true,
+			uploadId,
+			offset: session.offset,
+			done: session.offset >= session.expectedBytes,
+		};
+	}
+
+	commit(
+		grantId: string,
+		params: Record<string, unknown>,
+	): { agent: string; session: string; file: string; ref: string; urlToken: string; mime: string } {
+		const uploadId = typeof params.uploadId === "string" ? params.uploadId.trim() : "";
+		if (!SHARE_UPLOAD_ID_RE.test(uploadId)) {
+			throw new PeerError("bad_request", "invalid uploadId");
+		}
+		const session = this.sessions.get(uploadId);
+		if (!session || session.grantId !== grantId) {
+			throw new PeerError("forbidden", "upload session not found for this grant");
+		}
+		if (session.offset !== session.expectedBytes) {
+			this.cleanupSession(uploadId, session);
+			throw new PeerError("bad_request", `media upload incomplete (${session.offset}/${session.expectedBytes} bytes)`);
+		}
+		this.sessions.delete(uploadId);
+		if (!session.closed) {
+			session.closed = true;
+			try {
+				fs.closeSync(session.fd);
+			} catch {}
+		}
+		const actualSha = session.hash.digest("hex");
+		if (actualSha !== session.expectedSha256) {
+			try {
+				fs.unlinkSync(session.tmpPath);
+			} catch {}
+			throw new PeerError("bad_request", "media sha256 mismatch");
+		}
+		const head = Buffer.concat(session.headChunks).subarray(0, 64);
+		const sniffed = sniffShareMedia(head);
+		if (!sniffed) {
+			try {
+				fs.unlinkSync(session.tmpPath);
+			} catch {}
+			throw new PeerError("bad_request", "unsupported or unsafe media type (images, video, and audio only)");
+		}
+		const file = `${crypto.randomBytes(12).toString("base64url")}.${sniffed.ext}`;
+		const dest = path.join(this.mediaDir, file);
+		try {
+			fs.renameSync(session.tmpPath, dest);
+		} catch (err) {
+			try {
+				fs.unlinkSync(session.tmpPath);
+			} catch {}
+			throw err;
+		}
+		return {
+			agent: session.agent,
+			session: session.session,
+			file,
+			ref: `share:${file}`,
+			urlToken: `${SHARE_MEDIA_PREFIX}${file}`,
+			mime: sniffed.mime,
+		};
+	}
+
+	abort(grantId: string, uploadId: string): boolean {
+		const id = uploadId.trim();
+		if (!SHARE_UPLOAD_ID_RE.test(id)) return false;
+		const session = this.sessions.get(id);
+		if (!session || session.grantId !== grantId) return false;
+		this.cleanupSession(id, session);
+		return true;
+	}
+
+	abortChannel(channelId: string): number {
+		let count = 0;
+		for (const [id, s] of [...this.sessions]) {
+			if (s.channelId === channelId) {
+				this.cleanupSession(id, s);
+				count++;
+			}
+		}
+		return count;
+	}
+
+	abortGrant(grantId: string): number {
+		let count = 0;
+		for (const [id, s] of [...this.sessions]) {
+			if (s.grantId === grantId) {
+				this.cleanupSession(id, s);
+				count++;
+			}
+		}
+		return count;
+	}
+
+	stop(): void {
+		for (const [id, s] of [...this.sessions]) {
+			this.cleanupSession(id, s);
+		}
+	}
+}
+
 export class ShareManager {
 	readonly artifacts: ArtifactStore;
 	private dir: string;
@@ -1271,6 +1562,7 @@ export class ShareManager {
 	private scheduleGrace: (fn: () => void, ms: number) => () => void;
 	private rateLimiter: RateLimiter;
 	private artifactUploads: ArtifactUploadManager;
+	private mediaUploads: ShareMediaUploadManager;
 
 	constructor(opts: {
 		dataDir: string;
@@ -1298,6 +1590,7 @@ export class ShareManager {
 			});
 		this.rateLimiter = new RateLimiter(this.now);
 		this.artifactUploads = new ArtifactUploadManager(this.artifacts, this.now);
+		this.mediaUploads = new ShareMediaUploadManager(this.mediaDir, this.now);
 		this.load();
 	}
 
@@ -2732,6 +3025,7 @@ export class ShareManager {
 		this.rejectPendingGuestA2ATasks(id, new PeerError("forbidden", "share grant revoked"));
 		this.releaseRemoteBoardGrant(id);
 		this.artifactUploads.abortGrant(id);
+		this.mediaUploads.abortGrant(id);
 		this.artifacts.revokeGrant(id);
 		try {
 			this.provider?.a2a?.cancelGrant(id);
@@ -2770,6 +3064,7 @@ export class ShareManager {
 				this.rejectPendingGuestA2ATasks(gid, new PeerError("forbidden", "shared conversation stopped"));
 				this.releaseRemoteBoardGrant(gid);
 				this.artifactUploads.abortGrant(gid);
+				this.mediaUploads.abortGrant(gid);
 				this.artifacts.revokeGrant(gid);
 				try {
 					this.provider?.a2a?.cancelGrant(gid);
@@ -3407,6 +3702,40 @@ export class ShareManager {
 				const saved = this.saveShareMedia(current.agent, current.session, bytes);
 				conn.allowedMedia.add(saved.ref);
 				return { ok: true, file: saved.file, ref: saved.ref, urlToken: saved.urlToken, mime: saved.mime };
+			}
+			if (
+				method === "share.upload_media_begin" ||
+				method === "share.upload_media_chunk" ||
+				method === "share.upload_media_commit" ||
+				method === "share.upload_media_abort"
+			) {
+				if (!shareRoleCanChat(current.role)) {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				if (method === "share.upload_media_begin") {
+					const rate = this.rateLimiter.consume(`upload:${current.id}`, DEFAULT_SHARE_UPLOAD_RATE);
+					if (!rate.ok) {
+						throw new PeerError("rate_limited", "media upload rate limit exceeded; try again later");
+					}
+					return this.mediaUploads.begin(current.id, conn.channelId, current.agent, current.session, p);
+				}
+				if (method === "share.upload_media_chunk") {
+					return this.mediaUploads.chunk(current.id, p);
+				}
+				if (method === "share.upload_media_commit") {
+					const saved = this.mediaUploads.commit(current.id, p);
+					for (const g of this.grants.values()) {
+						if (g.agent !== saved.agent || g.session !== saved.session) continue;
+						const set = this.liveByGrant.get(g.id);
+						if (!set) continue;
+						for (const liveConn of set) liveConn.allowedMedia.add(saved.ref);
+					}
+					conn.allowedMedia.add(saved.ref);
+					return { ok: true, file: saved.file, ref: saved.ref, urlToken: saved.urlToken, mime: saved.mime };
+				}
+				const uploadId = typeof p.uploadId === "string" ? p.uploadId : "";
+				return { ok: true, aborted: this.mediaUploads.abort(current.id, uploadId) };
 			}
 			if (method === "share.typing" || method === "share.seen" || method === "share.agent_working") {
 				if (!shareRoleCanChat(current.role)) {
@@ -4681,6 +5010,7 @@ export class ShareManager {
 		else this.emitChanged(grant.agent, grant.session);
 
 		channel.onClose(() => {
+			this.mediaUploads.abortChannel(conn.channelId);
 			try {
 				this.provider?.a2a?.cancelChannel(conn.channelId);
 			} catch {}
@@ -4768,6 +5098,7 @@ export class ShareManager {
 
 	stop(): void {
 		this.artifactUploads.stop();
+		this.mediaUploads.stop();
 		for (const grantId of new Set([...this.pendingGuestA2ATasks.values()].map((p) => p.grantId))) {
 			this.rejectPendingGuestA2ATasks(grantId, new PeerError("offline", "share manager stopped"));
 		}

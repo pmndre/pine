@@ -1,12 +1,16 @@
 // Tier 1 security invariant tests for read-only P2P conversation sharing (src/shares.ts).
 // Pure Node, in-memory Duplex streams, injectable clock — zero network sockets, zero timers.
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
-import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
+import type WebSocket from "ws";
+import { acceptRelayStream, dialRelayStream } from "../src/access/relay-tunnel.ts";
+import { authenticateChannel, FrameReader, generatePeerIdentity, PeerChannel, PeerError, sshEd25519Blob } from "../src/peer-protocol.ts";
 import { guestShareInstructionPaths, guestShareProfile, guestShareRoots, guestShareSandboxAgent, isGuestShareSession } from "../src/agents.ts";
 import { checkPath } from "../src/security.ts";
 import type { AgentConfig, PineConfig } from "../src/config.ts";
@@ -21,14 +25,16 @@ import {
 	parseLiveShareLink,
 	SHARE_MEDIA_PREFIX,
 } from "../src/live-links.ts";
-import { RemoteShareManager } from "../src/remote-shares.ts";
+import { RemoteShareManager, uploadShareMediaToChannel } from "../src/remote-shares.ts";
 import {
 	DEFAULT_SHARE_ASK_RATE,
 	DEFAULT_SHARE_MSG_RATE,
+	MAX_SHARE_MEDIA_BYTES,
 	MAX_SHARE_MESSAGE_BYTES,
 	projectGuestTranscript,
 	rewriteHostMarkdownMedia,
 	sanitizeGuestLiveEvent,
+	SHARE_MEDIA_CHUNK_BYTES,
 	sniffShareMedia,
 	type GuestSnapshot,
 	type GuestStreamEvent,
@@ -1300,6 +1306,198 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			f.shares.stopConversation("dev", "share-ok");
 			f.shares.createInvite("dev", "share-ok", { service: "https://meet.example", peerId: f.hostId.peerId, role: "chat" });
 			assert.equal(f.createdInvites.at(-1)?.firstChat, true);
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("streams multi-MB media in 256 KiB ACK'd chunks over direct P2P and encrypted relay, enforces invariants, and falls back to legacy hosts", async () => {
+		const f = fixture();
+		try {
+			const secretOf = (link: string) => link.split("#share=")[1].split(".")[1];
+			// Build a 6 MiB PNG payload (magic header + deterministic pseudo-random body).
+			const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+			const largeSize = 6 * 1024 * 1024 + 137;
+			const largePng = Buffer.allocUnsafe(largeSize);
+			pngHeader.copy(largePng, 0);
+			for (let i = pngHeader.length; i < largeSize; i++) largePng[i] = (i * 31 + 17) & 0xff;
+			const largeSha = crypto.createHash("sha256").update(largePng).digest("hex");
+
+			// 1. Direct P2P channel: 6 MiB chunked upload succeeds with intact bytes + SHA-256 and zero leftover temp files.
+			const chatInv = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId, role: "chat" });
+			const chatConn = await f.connectGuest({ secret: secretOf(chatInv.link), device: "DirectGuest" });
+			const directUp = await uploadShareMediaToChannel(chatConn.clientChannel, largePng);
+			assert.equal(directUp.mime, "image/png");
+			assert.ok(directUp.urlToken.startsWith(SHARE_MEDIA_PREFIX));
+			const storedDirect = f.shares.readShareMedia(directUp.file);
+			assert.ok(storedDirect, "direct chunked upload saved on host");
+			assert.equal(storedDirect.bytes.length, largePng.length);
+			assert.equal(crypto.createHash("sha256").update(storedDirect.bytes).digest("hex"), largeSha);
+
+			// 2. Encrypted WebSocket relay tunnel (`pine-relay-v1`): 6 MiB chunked upload stays under 128 KiB/frame and completes cleanly.
+			const relayInv = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId, role: "chat" });
+			const relaySecret = secretOf(relayInv.link);
+			const guestId = generatePeerIdentity();
+			let maxRelayFrame = 0;
+			class InMemoryWs extends EventEmitter {
+				readyState = 1;
+				bufferedAmount = 0;
+				peer!: InMemoryWs;
+				send(data: unknown) {
+					if (this.readyState !== 1) throw new Error("socket not open");
+					const buf = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data as Uint8Array);
+					if (buf.length > maxRelayFrame) maxRelayFrame = buf.length;
+					if (buf.length > 128 * 1024) throw new Error(`relay frame exceeded 128 KiB (${buf.length})`);
+					queueMicrotask(() => {
+						if (this.peer.readyState === 1) this.peer.emit("message", buf, true);
+					});
+				}
+				close(code = 1000) {
+					if (this.readyState === 3) return;
+					this.readyState = 3;
+					queueMicrotask(() => {
+						this.emit("close", code);
+						if (this.peer.readyState !== 3) {
+							this.peer.readyState = 3;
+							this.peer.emit("close", code);
+						}
+					});
+				}
+			}
+			const clientWs = new InMemoryWs();
+			const hostWs = new InMemoryWs();
+			clientWs.peer = hostWs;
+			hostWs.peer = clientWs;
+			const privKey = crypto.createPrivateKey({ key: f.hostId.privateKeyPem, format: "pem", type: "pkcs8" });
+			const [hostRelayStream, clientRelayStream] = await Promise.all([
+				acceptRelayStream(hostWs as unknown as WebSocket, {
+					machineId: f.hostId.peerId,
+					publicKeyBlob: sshEd25519Blob(f.hostId.publicKey),
+					sign: (d: Buffer) => crypto.sign(null, d, privKey),
+				}),
+				dialRelayStream(clientWs as unknown as WebSocket, f.hostId.peerId),
+			]);
+			const [relayHostChannel, relayClientChannel] = await Promise.all([
+				(async () => {
+					const auth = await authenticateChannel(hostRelayStream, f.hostId, (remote) => f.shares.prepareGuestAuth(remote));
+					const grant = f.shares.commitGuestAuth(auth.meta);
+					return f.shares.attachGuestChannel(grant, hostRelayStream, auth.reader);
+				})(),
+				(async () => {
+					const auth = await authenticateChannel(
+						clientRelayStream,
+						guestId,
+						(remote) => {
+							if (remote.peerId !== f.hostId.peerId) throw new PeerError("forbidden", "host mismatch");
+							return remote;
+						},
+						{ purpose: "share", shareSecret: relaySecret, device: "RelayGuest" },
+					);
+					return new PeerChannel(clientRelayStream, auth.reader, async () => ({}));
+				})(),
+			]);
+			const relayUp = await uploadShareMediaToChannel(relayClientChannel, largePng);
+			assert.equal(relayUp.mime, "image/png");
+			assert.ok(maxRelayFrame <= 128 * 1024, `all relay wire frames stay <= 128 KiB (max ${maxRelayFrame})`);
+			const storedRelay = f.shares.readShareMedia(relayUp.file);
+			assert.ok(storedRelay, "relay chunked upload saved on host");
+			assert.equal(crypto.createHash("sha256").update(storedRelay.bytes).digest("hex"), largeSha);
+			relayClientChannel.close();
+			relayHostChannel?.close();
+
+			// 3. Security invariants: viewer forbidden, SVG rejected on chunk 0, bad sha256/offset/size/cross-grant rejected, disconnect cleans tmp.
+			const viewerInv = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId, role: "viewer" });
+			const viewerConn = await f.connectGuest({ secret: secretOf(viewerInv.link), device: "Viewer" });
+			await assert.rejects(
+				() => viewerConn.clientChannel.call("share.upload_media_begin", { bytes: 16, sha256: largeSha }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			viewerConn.clientChannel.close();
+
+			const svg = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>");
+			await assert.rejects(
+				() => uploadShareMediaToChannel(chatConn.clientChannel, svg),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+			);
+
+			// Oversized declared length rejected on begin
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.upload_media_begin", { bytes: MAX_SHARE_MEDIA_BYTES + 1, sha256: largeSha }),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+			);
+
+			// SHA-256 mismatch rejected on commit
+			const smallPng = Buffer.concat([pngHeader, Buffer.from("tiny-body")]);
+			const badBegin = await chatConn.clientChannel.call<{ uploadId: string; chunkBytes: number }>("share.upload_media_begin", {
+				bytes: smallPng.length,
+				sha256: "0".repeat(64),
+			});
+			assert.equal(badBegin.chunkBytes, SHARE_MEDIA_CHUNK_BYTES);
+			// Out-of-order offset rejected
+			await assert.rejects(
+				() =>
+					chatConn.clientChannel.call("share.upload_media_chunk", {
+						uploadId: badBegin.uploadId,
+						offset: 4,
+						dataBase64: smallPng.toString("base64"),
+					}),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+			);
+			await chatConn.clientChannel.call("share.upload_media_chunk", {
+				uploadId: badBegin.uploadId,
+				offset: 0,
+				dataBase64: smallPng.toString("base64"),
+			});
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.upload_media_commit", { uploadId: badBegin.uploadId }),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request" && /sha256 mismatch/i.test(err.message),
+			);
+
+			// Cross-grant uploadId rejected & disconnect mid-upload cleans up temp file
+			const chatInv2 = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId, role: "chat" });
+			const chatConn2 = await f.connectGuest({ secret: secretOf(chatInv2.link), device: "Guest2" });
+			const orphanBegin = await chatConn2.clientChannel.call<{ uploadId: string }>("share.upload_media_begin", {
+				bytes: smallPng.length,
+				sha256: crypto.createHash("sha256").update(smallPng).digest("hex"),
+			});
+			await assert.rejects(
+				() =>
+					chatConn.clientChannel.call("share.upload_media_chunk", {
+						uploadId: orphanBegin.uploadId,
+						offset: 0,
+						dataBase64: smallPng.toString("base64"),
+					}),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			const mediaDir = path.join(f.dir, "media", "share");
+			assert.ok(fs.readdirSync(mediaDir).some((name) => name.startsWith(".tmp-")), "temp file created during upload");
+			chatConn2.clientChannel.close();
+			await new Promise((r) => setImmediate(r));
+			assert.equal(
+				fs.readdirSync(mediaDir).some((name) => name.startsWith(".tmp-")),
+				false,
+				"abandoned temp file removed on channel close",
+			);
+			chatConn.clientChannel.close();
+
+			// 4. Backward compatibility: falls back to legacy single-shot `share.upload_media` when older host rejects `share.upload_media_begin`.
+			const [ca, cb] = duplexPair();
+			const legacySeen: string[] = [];
+			const legacyHost = new PeerChannel(cb, new FrameReader(cb), async (method, params) => {
+				legacySeen.push(method);
+				if (method === "share.upload_media") {
+					const b64 = (params as { dataBase64: string }).dataBase64;
+					assert.equal(Buffer.from(b64, "base64").equals(smallPng), true);
+					return { ok: true, file: "legacy123456.png", ref: "share:legacy123456.png", urlToken: `${SHARE_MEDIA_PREFIX}legacy123456.png`, mime: "image/png" };
+				}
+				throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
+			});
+			const legacyClient = new PeerChannel(ca, new FrameReader(ca), async () => ({}));
+			const fallbackRes = await uploadShareMediaToChannel(legacyClient, smallPng);
+			assert.equal(fallbackRes.ref, "share:legacy123456.png");
+			assert.deepEqual(legacySeen, ["share.upload_media_begin", "share.upload_media"]);
+			legacyClient.close();
+			legacyHost.close();
 		} finally {
 			f.cleanup();
 		}

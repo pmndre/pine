@@ -20,6 +20,10 @@ import { base64, concat, generateKey, PeerClosed, publicKeyBlob, type OpenStream
 
 const PROTOCOL_VERSION = 1;
 const MAX_FRAME_BYTES = 48 * 1024 * 1024;
+const MAX_SHARE_MEDIA_BYTES = 30 * 1024 * 1024;
+const SHARE_MEDIA_CHUNK_BYTES = 256 * 1024;
+const MAX_SHARE_MEDIA_CHUNK_BYTES = 512 * 1024;
+const UNSUPPORTED_CHUNKED_UPLOAD_RE = /method "share\.upload_media_begin" is not allowed/i;
 const SHARE_KEY_NAME = "share:key";
 const SHARE_PREFS_NAME = "share:prefs";
 const grantStoreKey = (shareId: string) => `share:grant:${shareId}`;
@@ -86,6 +90,13 @@ function randomNonceHex(): string {
 	const bytes = new Uint8Array(32);
 	crypto.getRandomValues(bytes);
 	return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+	let out = "";
+	for (let i = 0; i < digest.length; i++) out += digest[i].toString(16).padStart(2, "0");
+	return out;
 }
 
 async function peerIdFromRawPublicKey(publicKeyB64Url: string): Promise<string> {
@@ -180,6 +191,7 @@ class GuestRpcChannel {
 	private nextId = 1;
 	private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 	private closed = false;
+	private closeReason?: string;
 	private closeListeners: Array<() => void> = [];
 
 	constructor(
@@ -203,28 +215,37 @@ class GuestRpcChannel {
 	}
 
 	call<T = unknown>(method: string, params?: unknown): Promise<T> {
-		if (this.closed) return Promise.reject(new Error("The shared connection is closed."));
+		if (this.closed) return Promise.reject(new Error(this.closeReason ?? "The shared connection is closed."));
 		const id = this.nextId++;
 		return new Promise<T>((resolve, reject) => {
 			this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
 			void this.transport.write(encodeFrame({ type: "req", id, method, params })).catch((err) => {
 				if (!this.pending.delete(id)) return;
-				reject(err instanceof Error ? err : new Error(String(err)));
+				const e = err instanceof Error ? err : new Error(String(err));
+				reject(e);
 			});
 		});
 	}
 
-	close(): void {
+	close(reason?: string | Error): void {
 		if (this.closed) return;
 		this.closed = true;
+		const detail =
+			reason instanceof Error
+				? reason.message.trim()
+				: typeof reason === "string"
+					? reason.trim()
+					: "";
+		if (detail) this.closeReason = detail;
 		this.transport.close();
-		const err = new Error("The shared connection closed.");
+		const err = new Error(detail || "The shared connection closed.");
 		for (const p of this.pending.values()) p.reject(err);
 		this.pending.clear();
 		for (const fn of this.closeListeners.splice(0)) fn();
 	}
 
 	private async loop(): Promise<void> {
+		let failure: Error | undefined;
 		try {
 			while (!this.closed) {
 				const raw = (await this.reader.next()) as Record<string, unknown>;
@@ -244,10 +265,13 @@ class GuestRpcChannel {
 					this.onNotify(raw.method, raw.params);
 				}
 			}
-		} catch {
-			// Stream closed or errored; teardown notifies listeners.
+		} catch (err) {
+			// Preserve transport/frame error reasons instead of collapsing into generic close.
+			if (err instanceof Error && err.message && err.message !== "Connection closed.") {
+				failure = err;
+			}
 		} finally {
-			this.close();
+			this.close(failure);
 		}
 	}
 }
@@ -747,7 +771,49 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 				throw new Error("This shared conversation is read-only.");
 			}
 			if (!dataBase64) throw new Error("Media payload is required.");
-			return channel.call("share.upload_media", { dataBase64 });
+			const bytes = fromBase64(dataBase64);
+			if (!bytes.byteLength || bytes.byteLength > MAX_SHARE_MEDIA_BYTES) {
+				throw new Error(`Media exceeds ${MAX_SHARE_MEDIA_BYTES} byte limit.`);
+			}
+			const sha256 = await sha256Hex(bytes);
+			let began: { ok?: boolean; uploadId: string; chunkBytes?: number };
+			try {
+				began = await channel.call("share.upload_media_begin", { bytes: bytes.byteLength, sha256 });
+			} catch (err) {
+				if (err instanceof Error && UNSUPPORTED_CHUNKED_UPLOAD_RE.test(err.message)) {
+					return channel.call("share.upload_media", { dataBase64 });
+				}
+				throw err;
+			}
+			if (!began || typeof began.uploadId !== "string" || !began.uploadId) {
+				throw new Error("Malformed media upload handshake from host.");
+			}
+			const chunkSize = Math.min(
+				Math.max(1024, Math.floor(began.chunkBytes || SHARE_MEDIA_CHUNK_BYTES)),
+				MAX_SHARE_MEDIA_CHUNK_BYTES,
+			);
+			try {
+				let offset = 0;
+				while (offset < bytes.byteLength) {
+					const end = Math.min(bytes.byteLength, offset + chunkSize);
+					const slice = bytes.subarray(offset, end);
+					const ack = await channel.call<{ offset?: number }>("share.upload_media_chunk", {
+						uploadId: began.uploadId,
+						offset,
+						dataBase64: base64(slice),
+					});
+					offset = end;
+					if (!ack || ack.offset !== offset) {
+						throw new Error(`Malformed media chunk ack at offset ${offset}.`);
+					}
+				}
+				return await channel.call("share.upload_media_commit", { uploadId: began.uploadId });
+			} catch (err) {
+				if (!channel.isClosed) {
+					void channel.call("share.upload_media_abort", { uploadId: began.uploadId }).catch(() => {});
+				}
+				throw err;
+			}
 		},
 		async guestSharePost(text: string, name?: string, media?: string[]): Promise<{ ok: boolean; taskId: number; ts: number }> {
 			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {

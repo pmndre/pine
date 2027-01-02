@@ -24,22 +24,14 @@ import { bridge, type GuestShareSnapshot } from "./bridge.ts";
 import { isFileDrag } from "./Composer.tsx";
 import { type AtMentionMatch, findAtMention, replaceAtMention } from "./composer-mentions.ts";
 import { copyPngBlob } from "./image-copy.ts";
+import { mergePendingShareMedia, type PendingShareMedia, submitPendingShareMedia } from "./live-share-upload.ts";
 import { GUEST_MEDIA_ACCEPT, guestMediaKind, MAX_GUEST_MEDIA_BYTES } from "./markdown.tsx";
 import { store, type Tab, useModel, useSignal } from "./model.ts";
-import { enterInsertsNewline, size, submitsOnEnter } from "./text.ts";
+import { enterInsertsNewline, errText, size, submitsOnEnter } from "./text.ts";
 import { extractMentionedHandles, matchRoomAgent, parseAddressedMention, slugifyOwner } from "../../src/live-links.ts";
 import { type BoardMentionBoard, type BoardMentionItem, boardMentionToken, boardMentionValue, formatBoardItemMentionAbout, formatBoardMentionAbout, matchBoardItemsForMention, matchBoardsForMention, parseBoardMentionQuery } from "../../src/board-mentions.ts";
 
 const MAX_GUEST_ATTACHMENTS = 4;
-
-interface PendingGuestMedia {
-	id: string;
-	kind: "image" | "video";
-	name: string;
-	size: number;
-	previewUrl: string;
-	dataBase64: string;
-}
 
 function readMediaBase64(file: File): Promise<string> {
 	return new Promise((resolve, reject) => {
@@ -84,9 +76,10 @@ export function LiveShareComposer({
 	const s = useModel(store);
 	useModel(tab.draftModel);
 
-	const [pendingMedia, setPendingMedia] = useState<PendingGuestMedia[]>([]);
+	const [pendingMedia, setPendingMedia] = useState<PendingShareMedia[]>([]);
 	const [dragOver, setDragOver] = useState(false);
 	const [inFlight, setInFlight] = useState(0);
+	const [sendError, setSendError] = useState<string | undefined>(undefined);
 	const [nameDraft, setNameDraft] = useState(displayName);
 	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 	const [activeMention, setActiveMention] = useState<AtMentionMatch | null>(null);
@@ -414,7 +407,7 @@ export function LiveShareComposer({
 	};
 
 	const addFiles = async (files: Iterable<File>) => {
-		const incoming: PendingGuestMedia[] = [];
+		const incoming: PendingShareMedia[] = [];
 		for (const file of files) {
 			const kind = guestMediaKind(file);
 			if (!kind) {
@@ -442,6 +435,7 @@ export function LiveShareComposer({
 			}
 		}
 		if (!incoming.length) return;
+		setSendError(undefined);
 		setPendingMedia((prev) => {
 			const room = Math.max(0, MAX_GUEST_ATTACHMENTS - prev.length);
 			if (incoming.length > room) {
@@ -457,6 +451,7 @@ export function LiveShareComposer({
 	};
 
 	const removePendingMedia = (id: string) => {
+		setSendError(undefined);
 		setPendingMedia((prev) => {
 			const hit = prev.find((item) => item.id === id);
 			if (hit) {
@@ -490,10 +485,13 @@ export function LiveShareComposer({
 		return slides;
 	}, [pendingMedia]);
 
+	const uploading = pendingMedia.some((item) => item.status === "uploading");
+
 	const submit = () => {
 		const clean = draft.trim();
 		const queuedMedia = pendingMedia;
-		if ((!clean && queuedMedia.length === 0) || !canChat || !online) return;
+		if ((!clean && queuedMedia.length === 0) || !canChat || !online || uploading) return;
+		setSendError(undefined);
 		dictation.endVoice(true);
 		clearTyping();
 		closeSuggestions();
@@ -531,24 +529,52 @@ export function LiveShareComposer({
 			}
 		}
 
-		setDraft("");
-		if (queuedMedia.length > 0) setPendingMedia([]);
+		if (queuedMedia.length === 0) {
+			setDraft("");
+			setInFlight((n) => n + 1);
+			void store.sendLiveShareMessage(share.id, clean).finally(() => setInFlight((n) => Math.max(0, n - 1)));
+			return;
+		}
+
+		// Preserve draft and attachments until every chunked upload and message post succeed.
+		const queuedIds = new Set(queuedMedia.map((item) => item.id));
 		setInFlight((n) => n + 1);
 		void (async () => {
 			try {
-				const uploadedRefs: string[] = [];
-				for (const item of queuedMedia) {
-					const up = await store.uploadLiveShareMedia(share.id, item.dataBase64);
-					if (up?.ref) uploadedRefs.push(up.ref);
-				}
-				if (clean || uploadedRefs.length > 0) {
-					await store.sendLiveShareMessage(share.id, clean, uploadedRefs);
+				const outcome = await submitPendingShareMedia({
+					items: queuedMedia,
+					text: clean,
+					upload: async (item) => {
+						try {
+							const up = await api.remoteShareUpload(share.id, item.dataBase64);
+							return up?.ref;
+						} catch (err) {
+							throw new Error(errText(err));
+						}
+					},
+					send: async (text, mediaRefs) => {
+						try {
+							await api.remoteShareSend(share.id, text, mediaRefs);
+						} catch (err) {
+							throw new Error(errText(err));
+						}
+					},
+					onProgress: (updated) => {
+						setPendingMedia((prev) => mergePendingShareMedia(prev, updated));
+					},
+				});
+				if (outcome.ok) {
+					if (tab.draft.trim() === clean) setDraft("");
+					setPendingMedia((prev) => prev.filter((item) => !queuedIds.has(item.id)));
+					for (const item of queuedMedia) {
+						URL.revokeObjectURL(item.previewUrl);
+						pendingUrlsRef.current.delete(item.previewUrl);
+					}
+				} else if (outcome.error) {
+					setSendError(outcome.error);
+					store.flash(outcome.error, "warn", 5000);
 				}
 			} finally {
-				for (const item of queuedMedia) {
-					URL.revokeObjectURL(item.previewUrl);
-					pendingUrlsRef.current.delete(item.previewUrl);
-				}
 				setInFlight((n) => Math.max(0, n - 1));
 			}
 		})();
@@ -652,7 +678,7 @@ export function LiveShareComposer({
 		.liveShareA2ATasksOf(share.id)
 		.filter((t) => t.status.state === "TASK_STATE_SUBMITTED" || t.status.state === "TASK_STATE_WORKING");
 	const hasContent = Boolean(draft.trim() || pendingMedia.length > 0);
-	const sendDisabled = !hasContent || !online;
+	const sendDisabled = !hasContent || !online || uploading;
 
 	return (
 		<div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-3">
@@ -744,7 +770,7 @@ export function LiveShareComposer({
 									return pendingMedia.map((item) => {
 										const slideIndex = item.kind === "image" ? imageIdx++ : -1;
 										return (
-											<Chip size="sm" key={item.id}>
+											<Chip size="sm" state={item.status ?? "done"} key={item.id}>
 												{item.kind === "image" ? (
 													<HoverTooltip>
 														<TooltipTrigger
@@ -774,13 +800,20 @@ export function LiveShareComposer({
 												</AttachmentMedia>
 												<AttachmentContent>
 													<AttachmentTitle>{item.name}</AttachmentTitle>
-													<AttachmentDescription>{size(item.size)}</AttachmentDescription>
+													<AttachmentDescription>
+														{item.status === "uploading"
+															? "Uploading…"
+															: item.status === "error"
+																? "Upload failed"
+																: size(item.size)}
+													</AttachmentDescription>
 												</AttachmentContent>
 												<AttachmentActions>
 													<HoverTooltip>
 														<TooltipTrigger
 															render={
 																<AttachmentAction
+																	disabled={item.status === "uploading"}
 																	onClick={() => removePendingMedia(item.id)}
 																	aria-label={`Remove ${item.name}`}
 																/>
@@ -844,6 +877,7 @@ export function LiveShareComposer({
 							}
 							onChange={(e) => {
 								if (dictation.voice !== "off") dictation.endVoice(true);
+								if (sendError) setSendError(undefined);
 								setDraft(e.target.value);
 								syncMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
 							}}
@@ -892,8 +926,14 @@ export function LiveShareComposer({
 									Attach image or video (PNG, JPEG, GIF, WebP, MP4, WebM, MOV)
 								</TooltipContent>
 							</HoverTooltip>
-							<span className="truncate text-[11px] text-muted-foreground @max-sm/bar:hidden">
-								Type @ to invite your agents or address any agent directly.
+							<span
+								className={cn(
+									"truncate text-[11px]",
+									sendError ? "text-destructive" : "text-muted-foreground @max-sm/bar:hidden",
+								)}
+								title={sendError}
+							>
+								{sendError || "Type @ to invite your agents or address any agent directly."}
 							</span>
 						</div>
 						<div className="flex shrink-0 items-center gap-1">
@@ -907,7 +947,7 @@ export function LiveShareComposer({
 								data-action="send"
 								onClick={() => submit()}
 							>
-								{inFlight > 0 && !hasContent ? <Spinner /> : <ArrowUpIcon />}
+								{uploading || (inFlight > 0 && !hasContent) ? <Spinner /> : <ArrowUpIcon />}
 							</InputGroupButton>
 						</div>
 					</InputGroupAddon>

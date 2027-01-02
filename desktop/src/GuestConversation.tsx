@@ -56,6 +56,7 @@ import type { CanvasSessionState, CanvasUpdateEvent, SharedDesignSnapshot, Surfa
 import { OwnerTurn } from "./Conversation.tsx";
 import { formatJoinNotice } from "./event-format.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
+import { mergePendingShareMedia, type PendingShareMedia, submitPendingShareMedia } from "./live-share-upload.ts";
 import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MEDIA_BYTES, SharedMedia } from "./markdown.tsx";
 import { mediaKind } from "./model.ts";
 import { baseName, cleanThought, oneLine, plural, short, submitsOnEnter, took } from "./text.ts";
@@ -71,14 +72,6 @@ import {
 } from "../../src/live-links.ts";
 
 const MAX_GUEST_ATTACHMENTS = 4;
-
-interface PendingBrowserMedia {
-	id: string;
-	kind: "image" | "video";
-	name: string;
-	previewUrl: string;
-	dataBase64: string;
-}
 
 function readBrowserMediaBase64(file: File): Promise<string> {
 	return new Promise((resolve, reject) => {
@@ -755,7 +748,7 @@ function GuestComposer({
 	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
 	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
 	const [draft, setDraft] = useState("");
-	const [pendingMedia, setPendingMedia] = useState<PendingBrowserMedia[]>([]);
+	const [pendingMedia, setPendingMedia] = useState<PendingShareMedia[]>([]);
 	const [dragOver, setDragOver] = useState(false);
 	const [inFlight, setInFlight] = useState(0);
 	const [error, setError] = useState<string | undefined>();
@@ -783,7 +776,7 @@ function GuestComposer({
 	}, []);
 
 	const addFiles = async (files: Iterable<File>) => {
-		const incoming: PendingBrowserMedia[] = [];
+		const incoming: PendingShareMedia[] = [];
 		for (const file of files) {
 			const kind = guestMediaKind(file);
 			if (!kind) {
@@ -802,6 +795,7 @@ function GuestComposer({
 					id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
 					kind,
 					name: file.name || (kind === "video" ? "video.mp4" : "image.png"),
+					size: file.size,
 					previewUrl,
 					dataBase64,
 				});
@@ -823,6 +817,7 @@ function GuestComposer({
 	};
 
 	const removePendingMedia = (id: string) => {
+		setError(undefined);
 		setPendingMedia((prev) => {
 			const hit = prev.find((item) => item.id === id);
 			if (hit) {
@@ -932,18 +927,18 @@ function GuestComposer({
 	};
 
 	const submit = () => {
+		const uploading = pendingMedia.some((item) => item.status === "uploading");
 		const text = draft.trim();
 		const queuedMedia = pendingMedia;
-		if ((!text && queuedMedia.length === 0) || !online || !bridge.guestSharePost) return;
+		if ((!text && queuedMedia.length === 0) || !online || !bridge.guestSharePost || uploading) return;
 		if (wasTyping.current) {
 			wasTyping.current = false;
 			bridge.guestShareTyping?.(false, displayName);
 		}
 		setError(undefined);
-		setDraft("");
-		if (queuedMedia.length > 0) setPendingMedia([]);
-		setInFlight((n) => n + 1);
 		if (queuedMedia.length === 0) {
+			setDraft("");
+			setInFlight((n) => n + 1);
 			const multiMention = extractMentionedHandles(text).length > 1;
 			const matched = matchRoomAgent(text, roomAgents);
 			const run =
@@ -955,25 +950,37 @@ function GuestComposer({
 				.finally(() => setInFlight((n) => Math.max(0, n - 1)));
 			return;
 		}
+		// Preserve draft and attachments until upload and post succeed so failures can be retried.
+		const queuedIds = new Set(queuedMedia.map((item) => item.id));
+		setInFlight((n) => n + 1);
 		void (async () => {
 			try {
-				const uploadedRefs: string[] = [];
-				if (bridge.guestShareUpload) {
-					for (const item of queuedMedia) {
+				const outcome = await submitPendingShareMedia({
+					items: queuedMedia,
+					text,
+					upload: async (item) => {
+						if (!bridge.guestShareUpload) throw new Error("Media upload is unavailable.");
 						const up = await bridge.guestShareUpload(item.dataBase64);
-						if (up?.ref) uploadedRefs.push(up.ref);
+						return up?.ref;
+					},
+					send: async (msgText, mediaRefs) => {
+						await bridge.guestSharePost!(msgText, displayName, mediaRefs.length ? mediaRefs : undefined);
+					},
+					onProgress: (updated) => {
+						setPendingMedia((prev) => mergePendingShareMedia(prev, updated));
+					},
+				});
+				if (outcome.ok) {
+					setDraft((cur) => (cur.trim() === text ? "" : cur));
+					setPendingMedia((prev) => prev.filter((item) => !queuedIds.has(item.id)));
+					for (const item of queuedMedia) {
+						URL.revokeObjectURL(item.previewUrl);
+						pendingUrlsRef.current.delete(item.previewUrl);
 					}
+				} else if (outcome.error) {
+					setError(outcome.error);
 				}
-				if (text || uploadedRefs.length > 0) {
-					await bridge.guestSharePost!(text, displayName, uploadedRefs.length ? uploadedRefs : undefined);
-				}
-			} catch (e) {
-				setError(e instanceof Error ? e.message : "Could not send message.");
 			} finally {
-				for (const item of queuedMedia) {
-					URL.revokeObjectURL(item.previewUrl);
-					pendingUrlsRef.current.delete(item.previewUrl);
-				}
 				setInFlight((n) => Math.max(0, n - 1));
 			}
 		})();
@@ -1065,7 +1072,15 @@ function GuestComposer({
 					{pendingMedia.length > 0 ? (
 						<div className="flex flex-wrap gap-2 px-3 pt-2.5">
 							{pendingMedia.map((item) => (
-								<div key={item.id} className="group relative size-14 overflow-hidden rounded-lg border border-border/70 bg-muted/30">
+								<div
+									key={item.id}
+									className={cn(
+										"group relative size-14 overflow-hidden rounded-lg border bg-muted/30",
+										item.status === "error" ? "border-destructive" : "border-border/70",
+										item.status === "uploading" && "opacity-60",
+									)}
+									title={item.error ?? item.name}
+								>
 									{item.kind === "video" ? (
 										<>
 											<video src={item.previewUrl} muted playsInline preload="metadata" className="size-full object-cover" />
@@ -1078,9 +1093,10 @@ function GuestComposer({
 									)}
 									<button
 										type="button"
+										disabled={item.status === "uploading"}
 										aria-label={`Remove ${item.name}`}
 										onClick={() => removePendingMedia(item.id)}
-										className="absolute top-0.5 right-0.5 grid size-4 place-items-center rounded-full bg-background/85 text-foreground shadow-xs hover:bg-background"
+										className="absolute top-0.5 right-0.5 grid size-4 place-items-center rounded-full bg-background/85 text-foreground shadow-xs hover:bg-background disabled:opacity-40"
 									>
 										<XIcon className="size-2.5" />
 									</button>
@@ -1173,12 +1189,12 @@ function GuestComposer({
 						<InputGroupButton
 							size="icon-sm"
 							variant={(draft.trim() || pendingMedia.length > 0) && online ? "default" : "ghost"}
-							disabled={(!draft.trim() && pendingMedia.length === 0) || !online}
+							disabled={(!draft.trim() && pendingMedia.length === 0) || !online || pendingMedia.some((item) => item.status === "uploading")}
 							className="shrink-0 rounded-full @max-sm/bar:size-7"
 							aria-label="Send message"
 							onClick={() => submit()}
 						>
-							{inFlight > 0 && !draft.trim() && pendingMedia.length === 0 ? <Spinner /> : <ArrowUpIcon />}
+							{pendingMedia.some((item) => item.status === "uploading") || (inFlight > 0 && !draft.trim() && pendingMedia.length === 0) ? <Spinner /> : <ArrowUpIcon />}
 						</InputGroupButton>
 					</InputGroupAddon>
 				</InputGroup>

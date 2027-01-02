@@ -24,8 +24,9 @@ import { base64, type Transport } from "./ssh.ts";
 
 const encoder = new TextEncoder();
 const HKDF_INFO = encoder.encode(RELAY_HKDF_INFO);
-const WS_HIGH = 256 * 1024;
-const WS_LOW = 64 * 1024;
+const WS_HIGH = 128 * 1024;
+const WS_LOW = 32 * 1024;
+const RELAY_BURST_FRAMES = 2;
 const WS_DRAIN_POLL_MS = 25;
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -317,10 +318,12 @@ function wrapEncryptedSocket(
 
 	const enqueueSend = (channel: number, bytes: Uint8Array): Promise<void> => {
 		const p = sendChain.then(async () => {
+			let sentInBurst = 0;
 			for (let at = 0; at < bytes.byteLength || (bytes.byteLength === 0 && at === 0); ) {
 				if (over || ws.readyState !== WebSocket.OPEN) throw new Error("The connection to the computer is closed.");
 				if (ws.bufferedAmount > WS_HIGH) {
 					await waitRoom();
+					sentInBurst = 0;
 					continue;
 				}
 				const endAt = Math.min(bytes.byteLength, at + RELAY_MAX_PLAINTEXT);
@@ -329,7 +332,12 @@ function wrapEncryptedSocket(
 				if (over || ws.readyState !== WebSocket.OPEN) throw new Error("The connection to the computer is closed.");
 				ws.send(record);
 				at = endAt;
+				sentInBurst++;
 				if (bytes.byteLength === 0) break;
+				if (sentInBurst >= RELAY_BURST_FRAMES && at < bytes.byteLength) {
+					sentInBurst = 0;
+					await new Promise<void>((r) => setTimeout(r, 0));
+				}
 			}
 		});
 		sendChain = p.catch(() => {});
@@ -360,7 +368,15 @@ function wrapEncryptedSocket(
 		});
 	};
 
-	const onClose = () => end();
+	const onClose = (e?: CloseEvent) => {
+		const code = e?.code;
+		const reason = e?.reason?.trim();
+		if (typeof code === "number" && code !== 1000) {
+			end(new Error(`The relay connection closed (code ${code}${reason ? `: ${reason}` : ""}).`));
+		} else {
+			end();
+		}
+	};
 	const onError = () => end(new Error("The relay connection failed."));
 
 	ws.addEventListener("message", onMessage);

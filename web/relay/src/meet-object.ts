@@ -36,10 +36,12 @@ function peer(ws: HibernatingSocket): Peer {
 		send: (text) => {
 			try {
 				ws.send(text);
+				return true;
 			} catch {
 				try {
-					ws.close(1011, "");
+					ws.close(1011, "relay send failed");
 				} catch {}
+				return false;
 			}
 		},
 		close: (code, reason) => {

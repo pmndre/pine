@@ -30,9 +30,11 @@ import {
 const X25519_SPKI_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const HKDF_INFO_BUF = Buffer.from(RELAY_HKDF_INFO, "utf8");
-/** High-water mark for outbound WebSocket `bufferedAmount` backpressure (256 KiB). */
-const WS_HIGH = 256 * 1024;
-const WS_LOW = 64 * 1024;
+/** High-water mark for outbound WebSocket `bufferedAmount` backpressure (128 KiB). */
+const WS_HIGH = 128 * 1024;
+const WS_LOW = 32 * 1024;
+/** Max encrypted 64 KiB frames written synchronously per event-loop turn before yielding for socket I/O. */
+const RELAY_BURST_FRAMES = 2;
 const WS_DRAIN_POLL_MS = 15;
 
 export interface RelayHostSigner {
@@ -203,6 +205,7 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 	let sendSeq = 0;
 	let recvSeq = 0;
 	let closedFlag = false;
+	let closeError: Error | undefined;
 	let resolveClosed!: () => void;
 	const closed = new Promise<void>((r) => (resolveClosed = r));
 
@@ -210,13 +213,25 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 	const bulkPending: Buffer[] = [];
 	const drainWaiters: Array<() => void> = [];
 	let drainTimer: ReturnType<typeof setInterval> | undefined;
+	type DrainSocket = { once?(ev: string, fn: () => void): void; off?(ev: string, fn: () => void): void };
+	let drainSocket: DrainSocket | undefined;
 
-	const wakeDrain = () => {
-		if (!closedFlag && ws.bufferedAmount > WS_LOW) return;
+	const clearDrainHooks = () => {
 		if (drainTimer) {
 			clearInterval(drainTimer);
 			drainTimer = undefined;
 		}
+		if (drainSocket) {
+			try {
+				drainSocket.off?.("drain", wakeDrain);
+			} catch {}
+			drainSocket = undefined;
+		}
+	};
+
+	const wakeDrain = () => {
+		if (!closedFlag && ws.bufferedAmount > WS_LOW) return;
+		clearDrainHooks();
 		for (const wake of drainWaiters.splice(0)) wake();
 	};
 
@@ -224,6 +239,13 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 		if (closedFlag || ws.bufferedAmount <= WS_HIGH) return Promise.resolve();
 		return new Promise((resolve) => {
 			drainWaiters.push(resolve);
+			if (!drainSocket) {
+				const rawSock = (ws as unknown as { _socket?: DrainSocket })._socket;
+				if (rawSock && typeof rawSock.once === "function") {
+					drainSocket = rawSock;
+					rawSock.once("drain", wakeDrain);
+				}
+			}
 			if (!drainTimer) {
 				drainTimer = setInterval(wakeDrain, WS_DRAIN_POLL_MS);
 				drainTimer.unref?.();
@@ -231,19 +253,20 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 		});
 	};
 
-	const teardown = () => {
+	const teardown = (err?: Error) => {
+		if (err && !closeError) closeError = err;
 		if (closedFlag) return;
 		closedFlag = true;
-		if (drainTimer) {
-			clearInterval(drainTimer);
-			drainTimer = undefined;
-		}
+		clearDrainHooks();
 		for (const wake of drainWaiters.splice(0)) wake();
 		bulkPending.length = 0;
 		ws.off("message", onMessage);
-		ws.off("close", teardown);
-		ws.off("error", teardown);
-		if (!control.readableEnded && !control.destroyed) control.push(null);
+		ws.off("close", onWsClose);
+		ws.off("error", onWsError);
+		if (!control.destroyed) {
+			if (closeError && control.listenerCount("error") > 0) control.destroy(closeError);
+			else if (!control.readableEnded) control.push(null);
+		}
 		try {
 			if (ws.readyState === 0 || ws.readyState === 1) ws.close(1000);
 		} catch {}
@@ -251,7 +274,7 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 	};
 
 	const sendEncrypted = (channel: number, plaintext: Uint8Array): void => {
-		if (closedFlag || ws.readyState !== 1) throw new Error("relay tunnel is closed");
+		if (closedFlag || ws.readyState !== 1) throw closeError ?? new Error("relay tunnel is closed");
 		if (sendSeq >= Number.MAX_SAFE_INTEGER) throw new Error("relay sequence exhausted");
 		const record = encryptRelayRecord(keys.sendKey, keys.sendIv, channel, sendSeq++, plaintext);
 		ws.send(record);
@@ -264,8 +287,9 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 			let at = 0;
 			const pump = () => {
-				if (closedFlag) return callback(new Error("relay tunnel is closed"));
+				if (closedFlag) return callback(closeError ?? new Error("relay tunnel is closed"));
 				try {
+					let sentInBurst = 0;
 					while (at < buf.length) {
 						if (ws.bufferedAmount > WS_HIGH) {
 							void waitDrain().then(pump);
@@ -274,11 +298,18 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 						const slice = buf.subarray(at, Math.min(buf.length, at + RELAY_MAX_PLAINTEXT));
 						sendEncrypted(RELAY_CH_CONTROL, slice);
 						at += slice.length;
+						sentInBurst++;
+						if (sentInBurst >= RELAY_BURST_FRAMES && at < buf.length) {
+							// Yield to the I/O loop so kernel TCP writes flush and inbound backpressure/close frames arrive.
+							setImmediate(pump);
+							return;
+						}
 					}
 					callback();
 				} catch (err) {
-					teardown();
-					callback(err instanceof Error ? err : new Error(String(err)));
+					const e = err instanceof Error ? err : new Error(String(err));
+					teardown(e);
+					callback(e);
 				}
 			};
 			pump();
@@ -288,7 +319,7 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 			cb();
 		},
 		destroy(err, cb) {
-			teardown();
+			teardown(err ?? undefined);
 			cb(err);
 		},
 	});
@@ -301,7 +332,7 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 			while (!closedFlag && ws.bufferedAmount > WS_HIGH) {
 				await waitDrain();
 			}
-			if (closedFlag) throw new Error("the bulk channel is closed");
+			if (closedFlag) throw closeError ?? new Error("the bulk channel is closed");
 			sendEncrypted(RELAY_CH_BULK, frame);
 			await new Promise<void>((r) => setImmediate(r));
 		},
@@ -311,14 +342,14 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 				for (const frame of bulkPending.splice(0)) fn(frame);
 			}
 		},
-		close: teardown,
+		close: () => teardown(),
 	};
 
 	const onMessage = (data: unknown, isBinary: boolean) => {
 		if (closedFlag) return;
-		if (!isBinary) return teardown();
+		if (!isBinary) return teardown(new Error("unexpected text frame on encrypted relay"));
 		const frame = toBuffer(data);
-		if (!frame) return teardown();
+		if (!frame) return teardown(new Error("malformed binary frame on encrypted relay"));
 		try {
 			const { channel, plaintext } = decryptRelayRecord(keys.recvKey, keys.recvIv, recvSeq++, frame);
 			if (channel === RELAY_CH_CONTROL) {
@@ -327,18 +358,31 @@ function buildEncryptedTunnel(ws: WebSocket, keys: TrafficKeys): RelayTunnel {
 				if (bulkHandler) bulkHandler(plaintext);
 				else bulkPending.push(plaintext);
 			} else {
-				teardown();
+				teardown(new Error(`unknown relay channel (${channel})`));
 			}
-		} catch {
+		} catch (err) {
+			teardown(err instanceof Error ? err : new Error(String(err)));
+		}
+	};
+
+	const onWsClose = (code: number, reason: Buffer | string) => {
+		const reasonText = Buffer.isBuffer(reason) ? reason.toString("utf8") : typeof reason === "string" ? reason : "";
+		if (typeof code === "number" && code !== 1000) {
+			teardown(new Error(`relay closed (code ${code}${reasonText ? `: ${reasonText}` : ""})`));
+		} else {
 			teardown();
 		}
 	};
 
-	ws.on("message", onMessage);
-	ws.once("close", teardown);
-	ws.once("error", teardown);
+	const onWsError = (err: Error) => {
+		teardown(new Error(`relay socket error: ${err?.message || String(err)}`));
+	};
 
-	return { control, bulk, close: teardown, closed };
+	ws.on("message", onMessage);
+	ws.once("close", onWsClose);
+	ws.once("error", onWsError);
+
+	return { control, bulk, close: () => teardown(), closed };
 }
 
 /**

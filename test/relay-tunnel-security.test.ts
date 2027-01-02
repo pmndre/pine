@@ -22,6 +22,7 @@ import {
 	encryptRelayRecord,
 	type RelayHostSigner,
 } from "../src/access/relay-tunnel.ts";
+import { FrameReader, PeerChannel, PeerError } from "../src/peer-protocol.ts";
 
 /** Generate an Ed25519 host identity and `RelayHostSigner`. */
 function makeHostIdentity(): RelayHostSigner {
@@ -299,4 +300,68 @@ test("pine-relay-v1 active wire tampering or replay tears down tunnel with zero 
 	await Promise.all([hostTunnel.closed, clientTunnel.closed, ended]);
 	// Only the single valid record was delivered; the replayed duplicate tore down the tunnel.
 	assert.equal(Buffer.concat(seen).toString("utf8"), "once-only");
+});
+
+test("pine-relay-v1 paces large outbound bursts across event-loop turns and preserves abnormal close codes in PeerChannel", async () => {
+	const host = makeHostIdentity();
+	let syncBurst = 0;
+	let maxSyncBurst = 0;
+	let turnScheduled = false;
+	const { clientWs, hostWs } = makePairedSockets((dir, data, forward) => {
+		if (dir === "c2h" && data.length > 33) {
+			syncBurst++;
+			if (syncBurst > maxSyncBurst) maxSyncBurst = syncBurst;
+			if (!turnScheduled) {
+				turnScheduled = true;
+				setImmediate(() => {
+					syncBurst = 0;
+					turnScheduled = false;
+				});
+			}
+		}
+		forward(data);
+	});
+
+	const [hostTunnel, clientTunnel] = await Promise.all([
+		acceptRelayTunnel(hostWs, host, 5_000),
+		dialRelayTunnel(clientWs, host.machineId, 5_000),
+	]);
+
+	// 1 MiB write (16 encrypted 64 KiB records) must yield after at most 2 records per turn, never dump all 16 synchronously.
+	const payload = crypto.randomBytes(1024 * 1024);
+	const received: Buffer[] = [];
+	const gotAll = new Promise<void>((resolve) => {
+		let total = 0;
+		hostTunnel.control.on("data", (chunk: Buffer) => {
+			received.push(chunk);
+			total += chunk.length;
+			if (total >= payload.length) resolve();
+		});
+	});
+	await new Promise<void>((resolve, reject) => {
+		clientTunnel.control.write(payload, (err) => (err ? reject(err) : resolve()));
+	});
+	await gotAll;
+	assert.equal(Buffer.concat(received).equals(payload), true);
+	assert.ok(maxSyncBurst <= 2, `expected synchronous burst <= 2 frames, got ${maxSyncBurst}`);
+	clientTunnel.close();
+	hostTunnel.close();
+
+	// Abnormal relay close (code 1011 with reason) propagates through PeerChannel instead of generic "peer connection closed".
+	const pair2 = makePairedSockets();
+	const [hostStream, clientStream] = await Promise.all([
+		acceptRelayStream(pair2.hostWs, host, 5_000),
+		dialRelayStream(pair2.clientWs, host.machineId, 5_000),
+	]);
+	const hostChannel = new PeerChannel(hostStream, new FrameReader(hostStream), async () => new Promise(() => {}));
+	const clientChannel = new PeerChannel(clientStream, new FrameReader(clientStream), async () => ({}));
+	const inflight = clientChannel.call("share.upload_media_chunk", { uploadId: "u1", offset: 0, dataBase64: "AA==" });
+	// Simulate Cloudflare Durable Object closing the WebSocket with 1011.
+	(pair2.clientWs as unknown as EventEmitter & { readyState: number }).readyState = 3;
+	(pair2.clientWs as unknown as EventEmitter).emit("close", 1011, Buffer.from("relay send failed"));
+	await assert.rejects(
+		inflight,
+		(err: unknown) => err instanceof PeerError && err.code === "offline" && /1011/.test(err.message) && /relay send failed/.test(err.message),
+	);
+	hostChannel.close();
 });
