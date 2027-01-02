@@ -18,7 +18,7 @@ import type {
 	TranscriptEntry,
 } from "./api.ts";
 import type { Tab } from "./model.ts";
-import { matchesAllWords } from "./search.ts";
+import { matchesAllWords, scoreText } from "./search.ts";
 import { baseName, oneLine, short, stripMarkdown } from "./text.ts";
 import { type BoardRow, ENDED, type Job, type World } from "./view-world.ts";
 
@@ -126,8 +126,11 @@ export interface SessionCardData {
 	segments: SessionSegmentTone[];
 	/** Show the segmented progress bar (active, multi-step, or attention cards); idle cards show the identity sigil footer. */
 	showSegments?: boolean;
-	/** Deterministic geometric sigil + short ID marker so every card is recognizable at a glance. */
+	/** Deterministic geometric sigil + short ID marker (pre-populated in stories; live cards lazily compute & cache on first display). */
 	identity?: SessionIdentity;
+	/** Visual tone & short kind label for lazily resolved sigil markers. */
+	sigilTone?: SessionSigilTone;
+	kindLabel?: string;
 	badge?: { label: string; tone?: SessionStatusTone };
 	preview: SessionPreview;
 	/** Active or attached surfaces in this session (live share, browser, terminal, design, canvas, worktree, ...). */
@@ -187,16 +190,43 @@ function hashSession(key: string): number {
 	return h >>> 0;
 }
 
+export interface SigilCell {
+	x: number;
+	y: number;
+	opacity: number;
+}
+
+export interface CachedSigil {
+	code: string;
+	bits: number;
+	cells: readonly SigilCell[];
+}
+
+const sigilCache = new Map<string, CachedSigil>();
+
+/** Build the precomputed SVG rect cells for a 9-bit 3×3 sigil mask. */
+export function sigilCells(bits: number): SigilCell[] {
+	const cells: SigilCell[] = [];
+	for (let i = 0; i < 9; i++) {
+		if (((bits >>> i) & 1) === 0) continue;
+		const row = Math.floor(i / 3);
+		const col = i % 3;
+		const isEdge = (row === 1) !== (col === 1);
+		cells.push({ x: 1 + col * 3.5, y: 1 + row * 3.5, opacity: isEdge ? 0.58 : 1 });
+	}
+	return cells;
+}
+
 /**
- * Generates a deterministic 3×3 symmetric geometric sigil bitmask + short 4-character ID
- * for any `(agent, session)` so every card has a unique, calm visual marker.
+ * Lazily computes and caches the deterministic 3×3 geometric sigil + 4-character ID
+ * the first time a session is displayed, so unshown pages pay zero hashing/layout cost.
  */
-export function sessionIdentity(
-	agent: string,
-	session: string,
-	opts?: { tone?: SessionSigilTone; kindLabel?: string },
-): SessionIdentity {
-	const h = hashSession(`${agent}:${session}`);
+export function getCachedSigil(agent: string, session: string): CachedSigil {
+	const key = `${agent}:${session}`;
+	const cached = sigilCache.get(key);
+	if (cached) return cached;
+
+	const h = hashSession(key);
 	const alnum = session.replace(/[^a-z0-9]/gi, "").toUpperCase();
 	let code: string;
 	if (session !== "main" && alnum.length >= 6) {
@@ -228,6 +258,22 @@ export function sessionIdentity(
 	// Guarantee a distinct silhouette (never empty or a solid 3×3 block).
 	if (lit < 3) bits |= (1 << 0) | (1 << 2) | (1 << 4);
 	if (lit >= 8) bits &= ~(1 << 4);
+
+	const entry: CachedSigil = { code, bits, cells: sigilCells(bits) };
+	sigilCache.set(key, entry);
+	return entry;
+}
+
+/**
+ * Generates a deterministic 3×3 symmetric geometric sigil bitmask + short 4-character ID
+ * for any `(agent, session)` so every card has a unique, calm visual marker.
+ */
+export function sessionIdentity(
+	agent: string,
+	session: string,
+	opts?: { tone?: SessionSigilTone; kindLabel?: string },
+): SessionIdentity {
+	const { code, bits } = getCachedSigil(agent, session);
 	return {
 		code,
 		bits,
@@ -1201,7 +1247,7 @@ export interface BuildSessionsInput {
  * Builds the sorted list of session cards and header stats from live world state + conversations + snapshots.
  */
 export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCardData[]; stats: SessionsStats } {
-	const { world, now, agents, colorOf, conversations, titleOf, tabs, todosByKey, goalsByKey, swarmsByKey, daemonSurfacesByKey, gitWorktrees, gitFolders, snapshots, isSharedOf, liveShareCountOf, backgroundCountOf, maxDone = 16 } = input;
+	const { world, now, agents, colorOf, conversations, titleOf, tabs, todosByKey, goalsByKey, swarmsByKey, daemonSurfacesByKey, gitWorktrees, gitFolders, snapshots, isSharedOf, liveShareCountOf, backgroundCountOf, maxDone = Infinity } = input;
 	const agentMap = new Map(agents.map((a) => [a.id, a]));
 	const tabMap = new Map<string, Tab>();
 	for (const t of tabs) if (t.kind === "chat") tabMap.set(`${t.agent}:${t.session}`, t);
@@ -1360,7 +1406,11 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 		});
 		const hasOpenSteps = Boolean(todos?.some((t) => t.status !== "done") || (board && board.tasks.some((t) => t.state !== "done")) || goal?.status === "active" || swarm?.status === "active");
 		const showSegments = Boolean(running || needsAttention || hasOpenSteps);
-		const identity = sessionIdentity(agent, session, { tone: sigilTone, kindLabel });
+		// Reuse already-cached sigil if this session was shown before; otherwise defer generation until first render.
+		const cachedSigil = sigilCache.get(key);
+		const identity: SessionIdentity | undefined = cachedSigil
+			? { code: cachedSigil.code, bits: cachedSigil.bits, tone: sigilTone, ...(kindLabel ? { kindLabel } : {}) }
+			: undefined;
 
 		let badge = previewBadge;
 		if (!badge && checking && running && !surfaces.length) badge = { label: "Checking", tone: "info" };
@@ -1405,6 +1455,8 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 			segments,
 			showSegments,
 			identity,
+			sigilTone,
+			kindLabel,
 			badge,
 			preview,
 			surfaces,
@@ -1466,7 +1518,7 @@ export function buildSessionCards(input: BuildSessionsInput): { cards: SessionCa
 
 // ---- Persistent bounded LRU cache with rolling cleanup ----------------------------------------
 
-export const SESSION_CACHE_MAX_ENTRIES = 64;
+export const SESSION_CACHE_MAX_ENTRIES = 128;
 export const SESSION_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export type SessionStampKind = "transcript" | "preview" | "impressions" | "browser" | "computer";
@@ -1736,25 +1788,60 @@ function previewSearchFields(preview: SessionPreview): Array<string | undefined>
 	}
 }
 
-/** Case-insensitive multi-word match across a session card's metadata, surfaces, steps, and preview text. */
-export function matchesSessionCard(card: SessionCardData, query: string): boolean {
-	if (!query.trim()) return true;
-	return matchesAllWords(
-		query,
+/**
+ * Unified relevance score for a session card combining metadata/preview ranking (`scoreText` + `matchesAllWords`)
+ * with full-history SQLite FTS5/BM25 content matches (`contentHit`). Returns 0 when nothing matches.
+ */
+export function scoreSessionCard(
+	card: SessionCardData,
+	query: string,
+	contentHit?: { score: number; snippet?: string; match?: string },
+): number {
+	const q = query.trim();
+	if (!q) return 1;
+	const metaScore = scoreText(
+		q,
 		card.title,
 		card.agent,
 		card.session,
 		card.statusText,
 		card.worktreeBranch,
 		card.folder,
-		card.badge?.label,
-		card.ask?.summary,
-		card.lastTool?.name,
-		card.lastTool?.subject,
+		card.kindLabel ?? card.identity?.kindLabel,
 		card.identity?.code,
-		card.identity?.kindLabel,
-		...(card.surfaces?.map((s) => s.label) ?? []),
-		...(card.steps?.map((s) => s.text) ?? []),
-		...previewSearchFields(card.preview),
 	);
+	const detailHit =
+		metaScore > 0
+			? false
+			: matchesAllWords(
+					q,
+					card.title,
+					card.agent,
+					card.session,
+					card.statusText,
+					card.worktreeBranch,
+					card.folder,
+					card.badge?.label,
+					card.ask?.summary,
+					card.lastTool?.name,
+					card.lastTool?.subject,
+					card.identity?.code,
+					card.kindLabel ?? card.identity?.kindLabel,
+					...(card.surfaces?.map((s) => s.label) ?? []),
+					...(card.steps?.map((s) => s.text) ?? []),
+					...previewSearchFields(card.preview),
+				);
+	if (metaScore === 0 && !detailHit && !contentHit) return 0;
+	const contentScore = contentHit ? 35 + Math.min(45, Math.max(0, contentHit.score) * 2) : 0;
+	const base = Math.max(metaScore, detailHit ? 32 : 0, contentScore);
+	return base + (metaScore > 0 && contentHit ? 15 : 0);
+}
+
+/** Case-insensitive multi-word + BM25 content match across a session card and its conversation history. */
+export function matchesSessionCard(
+	card: SessionCardData,
+	query: string,
+	contentHit?: { score: number; snippet?: string; match?: string },
+): boolean {
+	return scoreSessionCard(card, query, contentHit) > 0;
 }

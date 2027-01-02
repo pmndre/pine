@@ -6,6 +6,8 @@ import {
 	AppWindowIcon,
 	ArrowUpRightIcon,
 	CheckIcon,
+	ChevronLeftIcon,
+	ChevronRightIcon,
 	FrameIcon,
 	GitBranchIcon,
 	GitMergeIcon,
@@ -22,7 +24,7 @@ import {
 	SquareTerminalIcon,
 	XIcon,
 } from "lucide-react";
-import { memo, type RefObject, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { instrumentHtml } from "../../src/design.ts";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { DesignFrameThumbnail } from "@/components/design-chip";
@@ -36,13 +38,16 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { api, media, mediaSrcSet, mediaVariant } from "./api.ts";
+import { type ConversationSearchHit, useConversationSearch } from "./hooks/use-task-search.ts";
 import { PREVIEWS, store, useModel } from "./model.ts";
 import { highlightSegments } from "./search.ts";
 import {
 	buildSessionCards,
+	type CachedSigil,
 	formatElapsed,
+	getCachedSigil,
 	type ImpressionTile,
-	matchesSessionCard,
+	scoreSessionCard,
 	type SessionCardData,
 	type SessionFilter,
 	type SessionIdentity,
@@ -52,11 +57,13 @@ import {
 	type SessionSurface,
 	SessionsCache,
 	type SessionsStats,
+	type SigilCell,
+	sigilCells,
 } from "./sessions-view.ts";
 import { ago } from "./text.ts";
 import type { World } from "./view-world.ts";
 
-const MAX_FETCH_CARDS = 16;
+const DEFAULT_PAGE_SIZE = 24;
 
 // ---- Stage preview renderers ------------------------------------------------------------------
 
@@ -240,27 +247,12 @@ const SIGIL_TONE_CLASS: Record<SessionSigilTone, string> = {
 };
 
 /** Deterministic 3×3 geometric micro-sigil rendered inline in the card footer and subtly watermarked on text cards. */
-function SessionSigil({ bits, tone, size = 12, className }: { bits: number; tone: SessionSigilTone; size?: number; className?: string }) {
+function SessionSigil({ cells, tone, size = 12, className }: { cells: readonly SigilCell[]; tone: SessionSigilTone; size?: number; className?: string }) {
 	return (
 		<svg aria-hidden width={size} height={size} viewBox="0 0 12 12" className={cn("shrink-0", SIGIL_TONE_CLASS[tone], className)}>
-			{Array.from({ length: 9 }, (_, i) => {
-				if (((bits >>> i) & 1) === 0) return null;
-				const row = Math.floor(i / 3);
-				const col = i % 3;
-				const isEdge = (row === 1) !== (col === 1);
-				return (
-					<rect
-						key={i}
-						x={1 + col * 3.5}
-						y={1 + row * 3.5}
-						width="3"
-						height="3"
-						rx="0.7"
-						fill="currentColor"
-						opacity={isEdge ? 0.58 : 1}
-					/>
-				);
-			})}
+			{cells.map((cell, i) => (
+				<rect key={i} x={cell.x} y={cell.y} width="3" height="3" rx="0.7" fill="currentColor" opacity={cell.opacity} />
+			))}
 		</svg>
 	);
 }
@@ -739,11 +731,11 @@ function OpsStage({ preview, hasChips }: { preview: Extract<SessionPreview, { ki
 	);
 }
 
-function ChatStage({ preview, hasChips, identity }: { preview: Extract<SessionPreview, { kind: "chat" }>; hasChips?: boolean; identity?: SessionIdentity }) {
+function ChatStage({ preview, hasChips, sigil, tone }: { preview: Extract<SessionPreview, { kind: "chat" }>; hasChips?: boolean; sigil?: CachedSigil; tone?: SessionSigilTone }) {
 	return (
 		<div className={cn("relative flex size-full flex-col justify-between gap-1.5 overflow-hidden bg-muted/65 px-2.5 py-2", hasChips && "pt-7")}>
-			{!preview.live && identity ? (
-				<SessionSigil bits={identity.bits} tone={identity.tone} size={76} className="pointer-events-none absolute -right-2 -bottom-2.5 opacity-[0.07]" />
+			{!preview.live && sigil ? (
+				<SessionSigil cells={sigil.cells} tone={tone ?? "muted"} size={76} className="pointer-events-none absolute -right-2 -bottom-2.5 opacity-[0.07]" />
 			) : null}
 			<p className={cn("relative line-clamp-4 text-[10.5px] leading-snug", preview.live ? "text-foreground" : "text-muted-foreground")}>{preview.text}</p>
 			{preview.footer ? (
@@ -888,6 +880,7 @@ const SessionCard = memo(function SessionCard({
 	now,
 	frameTick,
 	highlight,
+	contentMatch,
 	staticPreviewSrc,
 	onSelect,
 	onOpen,
@@ -898,6 +891,7 @@ const SessionCard = memo(function SessionCard({
 	now: number;
 	frameTick: number;
 	highlight?: string;
+	contentMatch?: ConversationSearchHit;
 	staticPreviewSrc?: string;
 	onSelect: () => void;
 	onOpen: () => void;
@@ -905,6 +899,13 @@ const SessionCard = memo(function SessionCard({
 }) {
 	const elapsed = card.startedAt !== undefined ? Math.max(0, now - card.startedAt) : card.elapsedMs;
 	const hasChips = Boolean(card.badge || card.surfaces?.length);
+	// Lazily compute and cache the geometric sigil the first time this session is rendered on a page.
+	const sigil = useMemo<CachedSigil>(
+		() => (card.identity ? { code: card.identity.code, bits: card.identity.bits, cells: sigilCells(card.identity.bits) } : getCachedSigil(card.agent, card.session)),
+		[card.agent, card.session, card.identity],
+	);
+	const sigilTone = card.identity?.tone ?? card.sigilTone ?? "muted";
+	const kindLabel = card.identity?.kindLabel ?? card.kindLabel;
 
 	return (
 		<article
@@ -965,7 +966,7 @@ const SessionCard = memo(function SessionCard({
 				) : card.preview.kind === "activity" ? (
 					<ActivityStage preview={card.preview} hasChips={hasChips} />
 				) : (
-					<ChatStage preview={card.preview} hasChips={hasChips} identity={card.identity} />
+					<ChatStage preview={card.preview} hasChips={hasChips} sigil={sigil} tone={sigilTone} />
 				)}
 
 				<StageChips badge={card.badge} surfaces={card.surfaces} />
@@ -1030,28 +1031,34 @@ const SessionCard = memo(function SessionCard({
 						<span className="shrink-0 text-[11px] text-faint tabular-nums">{ago(card.lastAt, now)}</span>
 					) : null}
 				</div>
+				{contentMatch ? (
+					<div data-slot="session-content-match" className="truncate text-[11px] text-muted-foreground" title={`${contentMatch.who}: ${contentMatch.snippet}`}>
+						<span className="text-faint">{contentMatch.who}: </span>
+						<MatchText text={contentMatch.snippet} query={contentMatch.match || highlight} />
+					</div>
+				) : null}
 			</div>
 
-			{/* Active/multi-step cards show the segmented completion bar; settled idle cards show their unique sigil + short ID */}
+			{/* Active/multi-step cards show the segmented completion bar; settled idle cards show their cached sigil + short ID */}
 			{card.showSegments !== false ? (
 				<div data-slot="session-segments" aria-hidden className="flex h-1 w-full gap-0.5 px-0.5">
 					{card.segments.map((tone, i) => (
 						<span key={i} className={cn("flex-1 rounded-full transition-colors", SEGMENT_CLASS[tone])} />
 					))}
 				</div>
-			) : card.identity ? (
+			) : (
 				<div data-slot="session-identity" className="flex items-center justify-between gap-2 border-t border-line-soft px-0.5 pt-1 text-[10px] text-faint">
 					<span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[9.5px] tracking-wider">
-						<SessionSigil bits={card.identity.bits} tone={card.identity.tone} />
-						<span><MatchText text={card.identity.code} query={highlight} /></span>
+						<SessionSigil cells={sigil.cells} tone={sigilTone} />
+						<span><MatchText text={sigil.code} query={highlight} /></span>
 					</span>
-					{card.identity.kindLabel ? (
+					{kindLabel ? (
 						<span className="min-w-0 truncate">
-							<MatchText text={card.identity.kindLabel} query={highlight} />
+							<MatchText text={kindLabel} query={highlight} />
 						</span>
 					) : null}
 				</div>
-			) : null}
+			)}
 		</article>
 	);
 });
@@ -1077,6 +1084,19 @@ function loadAgentFilter(): string {
 	}
 }
 
+/** Compact page list with ellipsis markers, always keeping first, last, and current ± 1. */
+function pageWindow(current: number, total: number): Array<number | "…"> {
+	if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+	const out: Array<number | "…"> = [1];
+	const start = Math.max(2, current - 1);
+	const end = Math.min(total - 1, current + 1);
+	if (start > 2) out.push("…");
+	for (let p = start; p <= end; p++) out.push(p);
+	if (end < total - 1) out.push("…");
+	out.push(total);
+	return out;
+}
+
 export interface SessionsGridProps {
 	cards: ReadonlyArray<SessionCardData>;
 	stats: SessionsStats;
@@ -1088,6 +1108,10 @@ export interface SessionsGridProps {
 	searchQuery?: string;
 	onSearchQueryChange?: (query: string) => void;
 	onMatchSummary?: (summary: { shown: number; total: number }) => void;
+	contentMatches?: ReadonlyMap<string, ConversationSearchHit>;
+	searchLoading?: boolean;
+	pageSize?: number;
+	onVisibleKeysChange?: (keys: readonly string[]) => void;
 	selectedKey?: string;
 	loading?: boolean;
 	now?: number;
@@ -1110,6 +1134,10 @@ export function SessionsGrid({
 	searchQuery: controlledSearchQuery,
 	onSearchQueryChange,
 	onMatchSummary,
+	contentMatches,
+	searchLoading = false,
+	pageSize = DEFAULT_PAGE_SIZE,
+	onVisibleKeysChange,
 	selectedKey,
 	loading = false,
 	now = Date.now(),
@@ -1122,6 +1150,8 @@ export function SessionsGrid({
 	const [localFilter, setLocalFilter] = useState<SessionFilter>("all");
 	const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
 	const [localSearchQuery, setLocalSearchQuery] = useState("");
+	const [page, setPage] = useState(1);
+	const scrollRootRef = useRef<HTMLDivElement>(null);
 	const filter = controlledFilter ?? localFilter;
 	const rawAgentFilter = controlledAgentFilter ?? localAgentFilter;
 	const agentFilter = rawAgentFilter !== "all" && agents.length > 0 && !agents.some((a) => a.id === rawAgentFilter) ? "all" : rawAgentFilter;
@@ -1146,10 +1176,16 @@ export function SessionsGrid({
 		[cards, agentFilter],
 	);
 
-	const queryScoped = useMemo(
-		() => (searching ? agentScoped.filter((c) => matchesSessionCard(c, trimmedQuery)) : agentScoped),
-		[agentScoped, searching, trimmedQuery],
-	);
+	const queryScoped = useMemo(() => {
+		if (!searching) return agentScoped;
+		const scored: Array<{ card: SessionCardData; score: number }> = [];
+		for (const c of agentScoped) {
+			const s = scoreSessionCard(c, trimmedQuery, contentMatches?.get(c.key));
+			if (s > 0) scored.push({ card: c, score: s });
+		}
+		scored.sort((a, b) => b.score - a.score || b.card.lastAt - a.card.lastAt);
+		return scored.map((x) => x.card);
+	}, [agentScoped, searching, trimmedQuery, contentMatches]);
 
 	const matchesFilter = (c: SessionCardData) => {
 		if (filter === "active") return c.running;
@@ -1160,6 +1196,29 @@ export function SessionsGrid({
 
 	const visible = useMemo(() => queryScoped.filter(matchesFilter), [queryScoped, filter]);
 	const filterScopedTotal = useMemo(() => agentScoped.filter(matchesFilter).length, [agentScoped, filter]);
+
+	// Reset to page 1 when filters or search change so the owner always lands at the top of the new result set.
+	useEffect(() => {
+		setPage(1);
+	}, [filter, agentFilter, trimmedQuery]);
+
+	const totalPages = Math.max(1, Math.ceil(visible.length / Math.max(1, pageSize)));
+	const safePage = Math.min(page, totalPages);
+	const pageStart = (safePage - 1) * pageSize;
+	const pageCards = useMemo(() => visible.slice(pageStart, pageStart + pageSize), [visible, pageStart, pageSize]);
+
+	const goToPage = (next: number) => {
+		const clamped = Math.max(1, Math.min(totalPages, next));
+		setPage(clamped);
+		const viewport = scrollRootRef.current?.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]");
+		if (viewport) viewport.scrollTop = 0;
+	};
+
+	const pageKeysSig = pageCards.map((c) => c.key).join("\0");
+	useEffect(() => {
+		if (!onVisibleKeysChange) return;
+		onVisibleKeysChange(pageKeysSig ? pageKeysSig.split("\0") : []);
+	}, [onVisibleKeysChange, pageKeysSig]);
 
 	const tabCounts = useMemo(() => {
 		if (!searching && agentFilter === "all") return stats;
@@ -1175,9 +1234,9 @@ export function SessionsGrid({
 		onMatchSummary?.({ shown: visible.length, total: filterScopedTotal });
 	}, [onMatchSummary, visible.length, filterScopedTotal]);
 
-	const activeCards = useMemo(() => visible.filter((c) => c.category !== "done"), [visible]);
-	const recentCards = useMemo(() => visible.filter((c) => c.category === "done"), [visible]);
-	const splitGroups = filter === "all" && activeCards.length > 0 && recentCards.length > 0;
+	const activeCards = useMemo(() => pageCards.filter((c) => c.category !== "done"), [pageCards]);
+	const recentCards = useMemo(() => pageCards.filter((c) => c.category === "done"), [pageCards]);
+	const splitGroups = !searching && filter === "all" && activeCards.length > 0 && recentCards.length > 0;
 	const hasNarrowFilter = filter !== "all" || agentFilter !== "all";
 
 	const agentOptions = useMemo(
@@ -1268,9 +1327,9 @@ export function SessionsGrid({
 			</div>
 
 			{/* Scrollable grid */}
-			<ScrollArea className="min-h-0 flex-1 *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollArea ref={scrollRootRef} className="min-h-0 flex-1 *:data-[slot=scroll-area-viewport]:scroll-fade">
 				<div className="flex flex-col gap-4 p-3">
-					{loading && !cards.length ? (
+					{(loading && !cards.length) || (searching && searchLoading && !pageCards.length) ? (
 						<div data-slot="sessions-view-skeleton" className="grid grid-cols-1 gap-3 @[430px]:grid-cols-2 @[700px]:grid-cols-3 @[1000px]:grid-cols-4">
 							{[0, 1, 2, 3, 4, 5].map((i) => (
 								<div key={i} className="flex flex-col gap-2 rounded-lg border border-line-soft bg-card p-2">
@@ -1281,7 +1340,7 @@ export function SessionsGrid({
 								</div>
 							))}
 						</div>
-					) : !visible.length ? (
+					) : !pageCards.length ? (
 						<Empty className="py-10">
 							<EmptyHeader>
 								<EmptyMedia variant="icon">
@@ -1345,6 +1404,7 @@ export function SessionsGrid({
 											now={now}
 											frameTick={frameTick}
 											highlight={trimmedQuery || undefined}
+											contentMatch={searching ? contentMatches?.get(card.key) : undefined}
 											staticPreviewSrc={staticPreviewSrcs?.[card.key]}
 											onSelect={() => onSelect(card)}
 											onOpen={() => onOpen(card)}
@@ -1366,6 +1426,7 @@ export function SessionsGrid({
 											now={now}
 											frameTick={frameTick}
 											highlight={trimmedQuery || undefined}
+											contentMatch={searching ? contentMatches?.get(card.key) : undefined}
 											staticPreviewSrc={staticPreviewSrcs?.[card.key]}
 											onSelect={() => onSelect(card)}
 											onOpen={() => onOpen(card)}
@@ -1377,7 +1438,7 @@ export function SessionsGrid({
 						</>
 					) : (
 						<div className="grid grid-cols-1 gap-3 @[430px]:grid-cols-2 @[700px]:grid-cols-3 @[1000px]:grid-cols-4">
-							{visible.map((card) => (
+							{pageCards.map((card) => (
 								<SessionCard
 									key={card.key}
 									card={card}
@@ -1385,6 +1446,7 @@ export function SessionsGrid({
 									now={now}
 									frameTick={frameTick}
 									highlight={trimmedQuery || undefined}
+									contentMatch={searching ? contentMatches?.get(card.key) : undefined}
 									staticPreviewSrc={staticPreviewSrcs?.[card.key]}
 									onSelect={() => onSelect(card)}
 									onOpen={() => onOpen(card)}
@@ -1395,6 +1457,67 @@ export function SessionsGrid({
 					)}
 				</div>
 			</ScrollArea>
+
+			{totalPages > 1 ? (
+				<nav
+					data-slot="sessions-pagination"
+					aria-label="Sessions pages"
+					className="flex min-h-9 shrink-0 items-center justify-between gap-2 border-t border-line-soft px-3 py-1.5 text-xs text-muted-foreground"
+				>
+					<span className="truncate tabular-nums">
+						{pageStart + 1}–{Math.min(pageStart + pageCards.length, visible.length)} of {visible.length}
+					</span>
+					<div className="flex shrink-0 items-center gap-1">
+						<Button
+							variant="outline"
+							size="xs"
+							data-page-action="prev"
+							disabled={safePage <= 1}
+							aria-label="Previous page"
+							className="h-6 px-1.5"
+							onClick={() => goToPage(safePage - 1)}
+						>
+							<ChevronLeftIcon data-icon="inline-start" />
+							<span className="hidden @[400px]:inline">Prev</span>
+						</Button>
+						<div className="hidden items-center gap-0.5 @[480px]:flex">
+							{pageWindow(safePage, totalPages).map((item, idx) =>
+								item === "…" ? (
+									<span key={`e-${idx}`} aria-hidden className="px-1 text-faint">
+										…
+									</span>
+								) : (
+									<Button
+										key={item}
+										variant={item === safePage ? "secondary" : "ghost"}
+										size="xs"
+										aria-current={item === safePage ? "page" : undefined}
+										className="h-6 min-w-6 px-1.5 tabular-nums"
+										onClick={() => goToPage(item)}
+									>
+										{item}
+									</Button>
+								),
+							)}
+						</div>
+						<span className="px-1.5 text-xs tabular-nums @[480px]:hidden">
+							{safePage} / {totalPages}
+						</span>
+						<Button
+							variant="outline"
+							size="xs"
+							data-page-action="next"
+							disabled={safePage >= totalPages}
+							aria-label="Next page"
+							className="h-6 px-1.5"
+							onClick={() => goToPage(safePage + 1)}
+						>
+							<span className="hidden @[400px]:inline">Next</span>
+							<ChevronRightIcon data-icon="inline-end" />
+						</Button>
+					</div>
+				</nav>
+			) : null}
 		</div>
 	);
 }
@@ -1440,6 +1563,17 @@ export function SessionsView({
 	const [filter, setFilterState] = useState<SessionFilter>(loadSessionFilter);
 	const [agentFilter, setAgentFilterState] = useState<string>(loadAgentFilter);
 	const [selectedKey, setSelectedKey] = useState<string>();
+	const [pageKeys, setPageKeys] = useState<readonly string[]>([]);
+
+	// Unified full-history BM25 + live-tab conversation content search (shared with Palette).
+	const convSearch = useConversationSearch(searchQuery, {
+		delay: 120,
+		limit: 100,
+		agent: agentFilter !== "all" ? agentFilter : undefined,
+	});
+	const handleVisibleKeysChange = useCallback((keys: readonly string[]) => {
+		setPageKeys((prev) => (prev.length === keys.length && prev.every((k, i) => k === keys[i]) ? prev : keys));
+	}, []);
 
 	const setFilter = (next: SessionFilter) => {
 		setFilterState(next);
@@ -1553,12 +1687,17 @@ export function SessionsView({
 		return () => window.clearInterval(id);
 	}, [anyLiveVisual, s.focused]);
 
-	// Hydrate either the active search matches (so older sessions found via search load previews) or the top recent cards.
+	// Hydrate only the sessions currently displayed on the active page so off-page sessions never fetch or crawl.
 	const hydrateTargets = useMemo(() => {
-		const trimmed = searchQuery.trim();
-		const base = trimmed ? cards.filter((c) => matchesSessionCard(c, trimmed)) : cards;
-		return base.slice(0, MAX_FETCH_CARDS);
-	}, [cards, searchQuery]);
+		if (!pageKeys.length) return cards.slice(0, DEFAULT_PAGE_SIZE);
+		const byKey = new Map(cards.map((c) => [c.key, c]));
+		const list: SessionCardData[] = [];
+		for (const k of pageKeys) {
+			const c = byKey.get(k);
+			if (c) list.push(c);
+		}
+		return list;
+	}, [cards, pageKeys]);
 
 	// Rolling cleanup while Overview stays open: evict expired/LRU cache entries outside the active card set.
 	const visibleKeysRef = useRef<Set<string>>(new Set());
@@ -1710,6 +1849,9 @@ export function SessionsView({
 			searchQuery={searchQuery}
 			onSearchQueryChange={onSearchQueryChange}
 			onMatchSummary={onMatchSummary}
+			contentMatches={convSearch.matches}
+			searchLoading={convSearch.loading}
+			onVisibleKeysChange={handleVisibleKeysChange}
 			selectedKey={activeSelectedKey}
 			loading={!seeded}
 			now={now}
@@ -1720,7 +1862,10 @@ export function SessionsView({
 				else onSelectAgent(card.agent);
 			}}
 			onOpen={(card) => {
-				void store.openTab(card.agent, card.session, true, true, undefined, false, true);
+				const q = searchQuery.trim();
+				const hit = q ? convSearch.matches.get(card.key) : undefined;
+				if (hit) void store.openFound(card.agent, card.session, hit.match || q);
+				else void store.openTab(card.agent, card.session, true, true, undefined, false, true);
 			}}
 			onApprove={(card) => {
 				if (card.ask) store.ask(card.ask.id);
