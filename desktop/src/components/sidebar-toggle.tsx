@@ -94,21 +94,26 @@ export function SidebarCycleButton({
 	const s = useModel(store);
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
 	const state = s.sidebarCycleState(isMobile ? openMobile : undefined);
-	const next = nextSidebarCycleState(state, isMobile);
+	const next: SidebarCycleState = s.guestShareMode ? (state === 0 ? 1 : 0) : nextSidebarCycleState(state, isMobile);
 	// In mobile rail-only mode the rail is already visible and tapping simply reopens the sidebar Sheet,
 	// so show the single-division "Show sidebar" icon rather than the desktop three-panel icon.
 	const iconNext: SidebarCycleState = isMobile && state === 3 ? 1 : next;
-	const label = (isMobile ? MOBILE_NEXT_LABEL : DESKTOP_NEXT_LABEL)[state];
+	const label = s.guestShareMode ? (state === 0 ? "Show sidebar" : "Hide sidebar") : (isMobile ? MOBILE_NEXT_LABEL : DESKTOP_NEXT_LABEL)[state];
 
 	const onClick = () => {
 		if (!isMobile) {
 			s.cycleSidebar();
 			return;
 		}
+		if (s.guestShareMode) {
+			setOpenMobile(next === 1);
+			return;
+		}
 		applyMobileSidebarState(next, (open) => s.setFavoritesRail(open), setOpenMobile);
 	};
 
 	const onContextMenu = async (e: React.MouseEvent<HTMLButtonElement>) => {
+		if (s.guestShareMode) return;
 		e.preventDefault();
 		const picked = await contextMenu(
 			[

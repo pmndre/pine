@@ -666,7 +666,7 @@ export function checkAgentId(cfg: PineConfig, id: string): void {
 }
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
-const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "name", "title", "model", "thinking", "mode", "chrome", "refgrant"];
+const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "todos-at", "design", "design-guest-pins", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "name", "title", "model", "thinking", "mode", "chrome", "refgrant"];
 const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`, remindersKey];
 
 /** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */

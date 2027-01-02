@@ -125,7 +125,6 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 
 	const canvas = fs.readFileSync(path.join(root, "src/Canvas.tsx"), "utf8");
 	assert.match(canvas, /<iframe[\s\S]*?src="canvas\.html"[\s\S]*?sandbox="allow-scripts allow-modals allow-pointer-lock"/, "canvas iframe must stay opaque-origin sandboxed without allow-same-origin");
-	assert.match(canvas, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "shared design iframe in Canvas.tsx must stay sandboxed with allow-scripts only");
 	assert.doesNotMatch(canvas, /sandbox="[^"]*allow-same-origin/, "canvas iframe must never allow-same-origin");
 	assert.doesNotMatch(canvas, /<iframe[\s\S]*?src="(?:design|canvas)\.html"[\s\S]*?allow=/, "canvas iframe must not delegate browser features");
 

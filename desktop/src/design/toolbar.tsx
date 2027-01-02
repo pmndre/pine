@@ -25,7 +25,7 @@ import {
 	ZoomInIcon,
 	ZoomOutIcon,
 } from "lucide-react";
-import { memo, type RefObject, useMemo, useState } from "react";
+import { memo, type ReactNode, type RefObject, useMemo, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { matchesAllWords } from "../search.ts";
 import { Badge } from "@/components/ui/badge";
@@ -55,42 +55,45 @@ import type { DesignFrameLayout, DesignPreset, DesignScope, DesignWorkspaceInfo 
 import type { ToolMode } from "./types.ts";
 
 export interface DesignToolbarProps {
-	agent: string;
+	agent?: string;
 	workspace?: DesignWorkspaceInfo;
-	workspaceScope: DesignScope;
-	workspaces: DesignWorkspaceInfo[];
+	workspaceScope?: DesignScope;
+	workspaces?: DesignWorkspaceInfo[];
 	activeFrame?: DesignFrameLayout;
 	mode: ToolMode;
 	inspectorOpen: boolean;
 	inspectorWide: boolean;
-	fullscreen: boolean;
-	canUndo: boolean;
-	canRedo: boolean;
-	saving: boolean;
+	fullscreen?: boolean;
+	canUndo?: boolean;
+	canRedo?: boolean;
+	saving?: boolean;
 	exporting?: string;
 	pinCount: number;
+	shareControl?: ReactNode;
+	readOnly?: boolean;
+	canPin?: boolean;
 	zoomReadoutRef: RefObject<HTMLSpanElement | null>;
-	onPickerOpen: () => void;
-	onOpenWorkspace: (slug: string, scope: DesignScope, firstFile?: string) => void;
-	onCloseWorkspace: () => void;
-	onCreateWorkspace: (preset: DesignPreset, scope?: DesignScope) => void;
-	onAddFrame: (preset: DesignPreset) => void;
-	onTriggerFilePicker: (target: "current" | "new", scope?: DesignScope) => void;
-	onOpenFolder: (scope?: DesignScope) => void;
-	onRenameWorkspace: () => void;
-	onMoveWorkspaceScope: (toScope: DesignScope) => void;
+	onPickerOpen?: () => void;
+	onOpenWorkspace?: (slug: string, scope: DesignScope, firstFile?: string) => void;
+	onCloseWorkspace?: () => void;
+	onCreateWorkspace?: (preset: DesignPreset, scope?: DesignScope) => void;
+	onAddFrame?: (preset: DesignPreset) => void;
+	onTriggerFilePicker?: (target: "current" | "new", scope?: DesignScope) => void;
+	onOpenFolder?: (scope?: DesignScope) => void;
+	onRenameWorkspace?: () => void;
+	onMoveWorkspaceScope?: (toScope: DesignScope) => void;
 	onRefreshWorkspace: () => void;
 	onFitAll: () => void;
-	onDeleteWorkspace: () => void;
+	onDeleteWorkspace?: () => void;
 	onModeChange: (mode: ToolMode) => void;
 	onZoomStep: (delta: number) => void;
-	onUndo: () => void;
-	onRedo: () => void;
+	onUndo?: () => void;
+	onRedo?: () => void;
 	onOpenNotes: () => void;
-	onExportFile: (file: string, format: "pdf" | "png", scale?: number) => void;
-	onExportHtml: (file: string) => void;
+	onExportFile?: (file: string, format: "pdf" | "png", scale?: number) => void;
+	onExportHtml?: (file: string) => void;
 	onToggleInspector: () => void;
-	onToggleFullscreen: () => void;
+	onToggleFullscreen?: () => void;
 }
 
 const FRAME_PRESETS: ReadonlyArray<{ preset: DesignPreset; addLabel: string; newLabel: string }> = [
@@ -101,20 +104,23 @@ const FRAME_PRESETS: ReadonlyArray<{ preset: DesignPreset; addLabel: string; new
 ];
 
 export const DesignToolbar = memo(function DesignToolbar({
-	agent,
+	agent = "",
 	workspace,
-	workspaceScope,
-	workspaces,
+	workspaceScope = "agent",
+	workspaces = [],
 	activeFrame,
 	mode,
 	inspectorOpen,
 	inspectorWide,
-	fullscreen,
-	canUndo,
-	canRedo,
-	saving,
+	fullscreen = false,
+	canUndo = false,
+	canRedo = false,
+	saving = false,
 	exporting,
 	pinCount,
+	shareControl,
+	readOnly = false,
+	canPin = true,
 	zoomReadoutRef,
 	onPickerOpen,
 	onOpenWorkspace,
@@ -152,7 +158,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 	}, [workspaces]);
 	const activeValue = workspace ? `${workspaceScope}:${workspace.slug}` : undefined;
 
-	const fullscreenButton = (
+	const fullscreenButton = onToggleFullscreen ? (
 		<HoverTooltip>
 			<TooltipTrigger
 				render={
@@ -179,7 +185,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 				)}
 			</TooltipContent>
 		</HoverTooltip>
-	);
+	) : null;
 
 	return (
 		<div
@@ -194,10 +200,11 @@ export const DesignToolbar = memo(function DesignToolbar({
 		>
 			{/* Searchable Workspace Switcher */}
 			<Popover
-				open={pickerOpen}
+				open={readOnly ? false : pickerOpen}
 				onOpenChange={(open) => {
+					if (readOnly) return;
 					setPickerOpen(open);
-					if (open) onPickerOpen();
+					if (open) onPickerOpen?.();
 				}}
 			>
 				<PopoverTrigger
@@ -205,6 +212,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 						<Button
 							variant="outline"
 							size="sm"
+							disabled={readOnly}
 							data-slot="design-workspace-picker"
 							className={cn("min-w-0 max-w-52 justify-between", workspace && "max-w-[min(13rem,calc(100%-9.75rem))] shrink")}
 						/>
@@ -246,7 +254,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 												aria-current={checked || undefined}
 												onSelect={() => {
 													setPickerOpen(false);
-													onOpenWorkspace(w.slug, "session", w.frames[0]?.file);
+													onOpenWorkspace?.(w.slug, "session", w.frames[0]?.file);
 												}}
 											>
 												<span className="min-w-0 flex-1 wrap-anywhere">{w.name}</span>
@@ -274,7 +282,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 												aria-current={checked || undefined}
 												onSelect={() => {
 													setPickerOpen(false);
-													onOpenWorkspace(w.slug, "agent", w.frames[0]?.file);
+													onOpenWorkspace?.(w.slug, "agent", w.frames[0]?.file);
 												}}
 											>
 												<span className="min-w-0 flex-1 wrap-anywhere">{w.name}</span>
@@ -296,7 +304,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 							className="flex-1 justify-start"
 							onClick={() => {
 								setPickerOpen(false);
-								onCreateWorkspace("flyer-a4", "session");
+								onCreateWorkspace?.("flyer-a4", "session");
 							}}
 						>
 							<PlusIcon data-icon="inline-start" />
@@ -308,7 +316,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 								variant="ghost"
 								onClick={() => {
 									setPickerOpen(false);
-									onCloseWorkspace();
+									onCloseWorkspace?.();
 								}}
 							>
 								Close
@@ -321,7 +329,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 			{/* + Add / Load Menu */}
 			<DropdownMenu>
 				<DropdownMenuTrigger
-					render={<Button variant="ghost" size="icon-xs" data-action="design-add" aria-label="New design, load file, or open folder" />}
+					render={<Button variant="ghost" size="icon-xs" disabled={readOnly} data-action="design-add" aria-label="New design, load file, or open folder" />}
 				>
 					<PlusIcon />
 				</DropdownMenuTrigger>
@@ -331,12 +339,12 @@ export const DesignToolbar = memo(function DesignToolbar({
 							<DropdownMenuGroup>
 								<DropdownMenuLabel className="truncate">Add to {workspace.name}</DropdownMenuLabel>
 								{FRAME_PRESETS.map((p) => (
-									<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onAddFrame(p.preset)}>
+									<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onAddFrame?.(p.preset)}>
 										<FilePlus2Icon />
 										{p.addLabel}
 									</DropdownMenuItem>
 								))}
-								<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker("current")}>
+								<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker?.("current")}>
 									<UploadIcon />
 									Load file (HTML or image)…
 								</DropdownMenuItem>
@@ -347,17 +355,17 @@ export const DesignToolbar = memo(function DesignToolbar({
 					<DropdownMenuGroup>
 						<DropdownMenuLabel>New in this session</DropdownMenuLabel>
 						{FRAME_PRESETS.map((p) => (
-							<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onCreateWorkspace(p.preset, "session")}>
+							<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onCreateWorkspace?.(p.preset, "session")}>
 								<FilePlus2Icon />
 								{p.newLabel}
 							</DropdownMenuItem>
 						))}
 						<DropdownMenuSeparator />
-						<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker("new", "session")}>
+						<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker?.("new", "session")}>
 							<UploadIcon />
 							{workspace ? "Load file as new workspace…" : "Load file (HTML or image)…"}
 						</DropdownMenuItem>
-						<DropdownMenuItem className="whitespace-nowrap" onClick={() => onOpenFolder("session")}>
+						<DropdownMenuItem className="whitespace-nowrap" onClick={() => onOpenFolder?.("session")}>
 							<FolderOpenIcon />
 							Open folder…
 						</DropdownMenuItem>
@@ -372,17 +380,17 @@ export const DesignToolbar = memo(function DesignToolbar({
 							<DropdownMenuSubContent className="w-fit min-w-56">
 								<DropdownMenuGroup>
 									{FRAME_PRESETS.map((p) => (
-										<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onCreateWorkspace(p.preset, "agent")}>
+										<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onCreateWorkspace?.(p.preset, "agent")}>
 											<FilePlus2Icon />
 											{p.newLabel}
 										</DropdownMenuItem>
 									))}
 									<DropdownMenuSeparator />
-									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker("new", "agent")}>
+									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker?.("new", "agent")}>
 										<UploadIcon />
 										Load file (HTML or image)…
 									</DropdownMenuItem>
-									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onOpenFolder("agent")}>
+									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onOpenFolder?.("agent")}>
 										<FolderOpenIcon />
 										Open folder…
 									</DropdownMenuItem>
@@ -398,20 +406,20 @@ export const DesignToolbar = memo(function DesignToolbar({
 					{/* Workspace actions menu */}
 					<DropdownMenu>
 						<DropdownMenuTrigger
-							render={<Button variant="ghost" size="icon-xs" data-action="design-workspace-menu" aria-label="Workspace actions" />}
+							render={<Button variant="ghost" size="icon-xs" disabled={readOnly} data-action="design-workspace-menu" aria-label="Workspace actions" />}
 						>
 							<EllipsisIcon />
 						</DropdownMenuTrigger>
 						<DropdownMenuContent align="start" className="w-fit min-w-56">
 							<DropdownMenuGroup>
-								<DropdownMenuItem className="whitespace-nowrap" onClick={onRenameWorkspace}>
+								<DropdownMenuItem className="whitespace-nowrap" onClick={() => onRenameWorkspace?.()}>
 									<PencilIcon />
 									Rename workspace…
 								</DropdownMenuItem>
 								<DropdownMenuItem
 									className="whitespace-nowrap"
 									data-action="design-move-scope"
-									onClick={() => onMoveWorkspaceScope(workspaceScope === "session" ? "agent" : "session")}
+									onClick={() => onMoveWorkspaceScope?.(workspaceScope === "session" ? "agent" : "session")}
 								>
 									<ArrowLeftRightIcon />
 									{workspaceScope === "session" ? `Move to ${agent} (all sessions)` : "Move to this session"}
@@ -428,7 +436,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 							</DropdownMenuGroup>
 							<DropdownMenuSeparator />
 							<DropdownMenuGroup>
-								<DropdownMenuItem variant="destructive" className="whitespace-nowrap" onClick={onDeleteWorkspace}>
+								<DropdownMenuItem variant="destructive" className="whitespace-nowrap" onClick={() => onDeleteWorkspace?.()}>
 									<Trash2Icon />
 									Delete workspace…
 								</DropdownMenuItem>
@@ -439,19 +447,37 @@ export const DesignToolbar = memo(function DesignToolbar({
 					<Separator orientation="vertical" className="hidden h-4 data-vertical:self-center @2xl:block" />
 
 					{/* Tool Mode */}
-					<Tabs data-slot="design-mode" data-mode={mode} value={mode} onValueChange={(v) => onModeChange(v as ToolMode)}>
+					<Tabs
+						data-slot="design-mode"
+						data-mode={mode}
+						value={mode}
+						onValueChange={(v) => {
+							if (readOnly && !canPin && v === "annotate") return;
+							onModeChange(v as ToolMode);
+						}}
+					>
 						<TabsList aria-label="Canvas mode">
 							<HoverTooltip>
-								<TooltipTrigger render={<TabsTrigger value="select" aria-label="Select & Edit" className="min-w-7 px-1.5 [&_svg:not([class*='size-'])]:size-3.5" />}>
+								<TooltipTrigger render={<TabsTrigger value="select" aria-label={readOnly ? "Inspect & Pan" : "Select & Edit"} className="min-w-7 px-1.5 [&_svg:not([class*='size-'])]:size-3.5" />}>
 									<MousePointer2Icon />
 								</TooltipTrigger>
-								<TooltipContent>Select & edit — click elements to style, double-click text</TooltipContent>
+								<TooltipContent>
+									{readOnly
+										? "Inspect & pan — click elements to inspect, drag to pan"
+										: "Select & edit — click elements to style, double-click text"}
+								</TooltipContent>
 							</HoverTooltip>
 							<HoverTooltip>
-								<TooltipTrigger render={<TabsTrigger value="annotate" aria-label="Annotate" className="min-w-7 px-1.5 [&_svg:not([class*='size-'])]:size-3.5" />}>
+								<TooltipTrigger render={<TabsTrigger value="annotate" disabled={readOnly && !canPin} aria-label="Annotate" className="min-w-7 px-1.5 [&_svg:not([class*='size-'])]:size-3.5" />}>
 									<MessageSquarePlusIcon />
 								</TooltipTrigger>
-								<TooltipContent>Annotate — click anywhere to pin feedback for the agent</TooltipContent>
+								<TooltipContent>
+									{readOnly
+										? canPin
+											? "Annotate — click anywhere to drop a review pin"
+											: "Annotate (view-only link)"
+										: "Annotate — click anywhere to pin feedback for the agent"}
+								</TooltipContent>
 							</HoverTooltip>
 							<HoverTooltip>
 								<TooltipTrigger render={<TabsTrigger value="preview" aria-label="Interactive Preview" className="min-w-7 px-1.5 [&_svg:not([class*='size-'])]:size-3.5" />}>
@@ -486,11 +512,11 @@ export const DesignToolbar = memo(function DesignToolbar({
 					{/* Undo / Redo for focused HTML frame */}
 					<ButtonGroup>
 						<HoverTooltip>
-							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Undo" disabled={!canUndo} onClick={onUndo} />}><Undo2Icon /></TooltipTrigger>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Undo" disabled={readOnly || !canUndo} onClick={onUndo} />}><Undo2Icon /></TooltipTrigger>
 							<TooltipContent>Undo edit</TooltipContent>
 						</HoverTooltip>
 						<HoverTooltip>
-							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Redo" disabled={!canRedo} onClick={onRedo} />}><Redo2Icon /></TooltipTrigger>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Redo" disabled={readOnly || !canRedo} onClick={onRedo} />}><Redo2Icon /></TooltipTrigger>
 							<TooltipContent>Redo edit</TooltipContent>
 						</HoverTooltip>
 					</ButtonGroup>
@@ -517,7 +543,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 										data-action="design-export"
 										title={`Export ${activeFrame.label || activeFrame.file} (PDF, PNG, HTML)`}
 										aria-label={`Export ${activeFrame.label || activeFrame.file}`}
-										disabled={Boolean(exporting)}
+										disabled={readOnly || Boolean(exporting) || !onExportFile || !onExportHtml}
 									/>
 								}
 							>
@@ -526,19 +552,19 @@ export const DesignToolbar = memo(function DesignToolbar({
 							<DropdownMenuContent align="end" className="w-fit min-w-52 max-w-[min(20rem,var(--available-width))]">
 								<DropdownMenuGroup>
 									<DropdownMenuLabel className="wrap-anywhere">Export {activeFrame.label || activeFrame.file}</DropdownMenuLabel>
-									<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => onExportFile(activeFrame.file, "pdf")}>
+									<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => onExportFile?.(activeFrame.file, "pdf")}>
 										<FileTextIcon />
 										Export PDF
 									</DropdownMenuItem>
-									<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => onExportFile(activeFrame.file, "png", 2)}>
+									<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => onExportFile?.(activeFrame.file, "png", 2)}>
 										<ImageIcon />
 										Export PNG (2×)
 									</DropdownMenuItem>
-									<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => onExportFile(activeFrame.file, "png", 1)}>
+									<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => onExportFile?.(activeFrame.file, "png", 1)}>
 										<ImageIcon />
 										Export PNG (1×)
 									</DropdownMenuItem>
-									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onExportHtml(activeFrame.file)}>
+									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onExportHtml?.(activeFrame.file)}>
 										<DownloadIcon />
 										Export standalone HTML
 									</DropdownMenuItem>
@@ -547,6 +573,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</DropdownMenu>
 					) : null}
 
+					{shareControl}
 					{fullscreenButton}
 					{activeFrame ? (
 						<HoverTooltip>

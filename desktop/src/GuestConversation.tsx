@@ -49,7 +49,8 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
 import { bridge, type GuestShareEntry, type GuestShareSnapshot, type GuestShareState, type GuestShareTurn } from "./bridge.ts";
-import { CanvasSurface, createWebGuestCanvasTransport, SharedDesignView } from "./Canvas.tsx";
+import { CanvasSurface, createWebGuestCanvasTransport } from "./Canvas.tsx";
+import { SharedDesignPanel } from "./Design.tsx";
 import type { CanvasSessionState, CanvasUpdateEvent, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import { OwnerTurn } from "./Conversation.tsx";
 import { formatJoinNotice } from "./event-format.ts";
@@ -1597,7 +1598,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 									externalCursors={cursors}
 								/>
 							) : (
-								<SharedDesignView
+								<SharedDesignPanel
 									fetchDesign={fetchWebDesign}
 									sendCursor={sendWebDesignCursor}
 									externalSnapshot={designSnapshot}

@@ -1154,6 +1154,7 @@ function CodeTabItem({
 	end,
 	meta,
 	draggable,
+	disabled = false,
 	onDragStart,
 	onDragEnd,
 	onSplit,
@@ -1166,6 +1167,7 @@ function CodeTabItem({
 	end?: boolean;
 	meta: CodeTabMeta;
 	draggable: boolean;
+	disabled?: boolean;
 	onDragStart?: (item: CodeTabName) => void;
 	onDragEnd?: () => void;
 	onSplit?: (item: CodeTabName, groupId: string, edge: dock.Edge) => void;
@@ -1174,25 +1176,28 @@ function CodeTabItem({
 	const drop = over || (end ? "after" : false);
 	const count = meta.counts[item];
 	const dataCount = item in meta.explicitCount ? meta.explicitCount[item] : count || undefined;
-	const canSplit = Boolean(draggable && groupId && row.length > 1);
-	const isSplit = Boolean(draggable && groupId && groupCount > 1);
+	const canDrag = draggable && !disabled;
+	const canSplit = Boolean(canDrag && groupId && row.length > 1);
+	const isSplit = Boolean(canDrag && groupId && groupCount > 1);
 
 	const trigger = (
 		<TabsTrigger
 			value={item}
+			disabled={disabled}
 			data-view={item}
 			data-count={dataCount}
 			data-drop={drop || undefined}
-			draggable={draggable}
+			draggable={canDrag}
 			className={cn(
 				over && !end && "before:absolute before:inset-y-1 before:w-0.5 before:rounded-full before:bg-primary",
 				over && (over === "after" ? (index === row.length - 1 ? "before:right-0" : "before:-right-1") : index === 0 ? "before:left-0" : "before:-left-1"),
 			)}
 			onClick={() => {
+				if (disabled) return;
 				if (groupId) store.focusCodeGroup(groupId, item);
 			}}
 			onDragStart={
-				draggable
+				canDrag
 					? (e) => {
 						e.stopPropagation();
 						e.dataTransfer.setData(codeDragType(), item);
@@ -1202,7 +1207,7 @@ function CodeTabItem({
 					: undefined
 			}
 			onDragEnd={
-				draggable
+				canDrag
 					? (e) => {
 						e.stopPropagation();
 						onDragEnd?.();
@@ -1210,7 +1215,7 @@ function CodeTabItem({
 					: undefined
 			}
 			onDragOver={
-				draggable && groupId
+				canDrag && groupId
 					? (e) => {
 						if (!isCodeDrag(e)) return;
 						e.preventDefault();
@@ -1220,9 +1225,9 @@ function CodeTabItem({
 					}
 					: undefined
 			}
-			onDragLeave={draggable ? () => setOver(false) : undefined}
+			onDragLeave={canDrag ? () => setOver(false) : undefined}
 			onDrop={
-				draggable && groupId
+				canDrag && groupId
 					? (e) => {
 						const after = tabHalfOf(e) === "after";
 						setOver(false);
@@ -1319,6 +1324,8 @@ function CodeGroupBar({
 	focused,
 	dragging,
 	meta,
+	disabledItems,
+	splitDisabled = false,
 	onDragStart,
 	onDragEnd,
 	onSplit,
@@ -1330,6 +1337,8 @@ function CodeGroupBar({
 	focused: boolean;
 	dragging: boolean;
 	meta: CodeTabMeta;
+	disabledItems?: ReadonlySet<CodeTabName>;
+	splitDisabled?: boolean;
 	onDragStart: (item: CodeTabName) => void;
 	onDragEnd: () => void;
 	onSplit: (item: CodeTabName, groupId: string, edge: dock.Edge) => void;
@@ -1345,6 +1354,7 @@ function CodeGroupBar({
 			data-focus={focused || undefined}
 			className="flex h-10 flex-none items-center gap-1.5 border-b border-line-soft bg-background px-2"
 			onPointerDownCapture={() => {
+				if (splitDisabled) return;
 				if (store.codeFocus !== groupId || codeTabOf(store.codeView) !== front) {
 					store.focusCodeGroup(groupId, front);
 				}
@@ -1352,7 +1362,13 @@ function CodeGroupBar({
 		>
 			<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
 				<ScrollContent className="min-w-fit pb-1.5">
-					<Tabs value={front} onValueChange={(v) => v && store.setCodeView(store.codeViewForTab(v as CodeTabName))}>
+					<Tabs
+						value={front}
+						onValueChange={(v) => {
+							if (!v || disabledItems?.has(v as CodeTabName)) return;
+							store.setCodeView(store.codeViewForTab(v as CodeTabName));
+						}}
+					>
 						<TabsList ref={strip} variant="line" activateOnFocus>
 							{items.map((item, i) => (
 								<CodeTabItem
@@ -1360,11 +1376,12 @@ function CodeGroupBar({
 									item={item}
 									row={items}
 									index={i}
-									groupId={groupId}
+									groupId={splitDisabled ? undefined : groupId}
 									groupCount={groupCount}
 									end={end && i === items.length - 1}
 									meta={meta}
-									draggable
+									draggable={!splitDisabled}
+									disabled={disabledItems?.has(item)}
 									onDragStart={onDragStart}
 									onDragEnd={onDragEnd}
 									onSplit={onSplit}
@@ -1407,7 +1424,7 @@ function CodeGroupBar({
 								<TooltipTrigger
 									render={
 										<DropdownMenuTrigger
-											render={<Button variant="ghost" size="icon-xs" data-action="code-split" aria-label="Split pane" />}
+											render={<Button variant="ghost" size="icon-xs" disabled={splitDisabled} data-action="code-split" aria-label="Split pane" />}
 										/>
 									}
 								>
@@ -1744,7 +1761,7 @@ const sameCodeMetrics = (a: CodeMetrics | undefined, b: CodeMetrics | undefined)
 	return a.mode === "px" && b.mode === "px" && a.width === b.width && a.height === b.height;
 };
 
-export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: Tab; active?: boolean }) {
+export const CodePanel = memo(function CodePanel({ tab, active = true, standalone = false, borderless = false }: { tab: Tab; active?: boolean; standalone?: boolean; borderless?: boolean }) {
 	useModel(tab);
 	useModel(store);
 	useModel(BROWSER_AUDIO);
@@ -1758,22 +1775,29 @@ export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: 
 	const isPeer = tab.kind === "peer-chat";
 	const isLiveShare = tab.kind === "live-share";
 	const liveShare = isLiveShare && tab.liveShareId ? store.remoteShareOf(tab.liveShareId) : undefined;
+	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
+	const standaloneTarget = standalone && isLiveShare ? (liveShare?.target ?? liveShareSnap?.target) : undefined;
 	const canLiveShareBoard = Boolean(isLiveShare && store.canLiveShareBoard(liveShare));
 	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
-	const view: CodeView = isLiveShare
-		? rawView === "canvas" || rawView === "design" || rawView === "files" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
-			? rawView
-			: "participants"
-		: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board" || rawView === "artifacts" || rawView === "simulator")
-			? "files"
-			: rawView;
-	const liveShareSnap = isLiveShare && tab.liveShareId ? store.liveShareSnapshotOf(tab.liveShareId) : undefined;
+	const view: CodeView = standaloneTarget
+		? standaloneTarget.kind
+		: isLiveShare
+			? rawView === "canvas" || rawView === "design" || rawView === "files" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
+				? rawView
+				: "participants"
+			: isPeer && (rawView === "design" || rawView === "canvas" || rawView === "running" || rawView === "board" || rawView === "artifacts" || rawView === "simulator")
+				? "files"
+				: rawView;
 	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
-	const artifacts = isPeer ? [] : store.artifactsOf(tab);
+	const liveShareDesignPins = isLiveShare && tab.liveShareId ? (store.liveShareDesignOf(tab.liveShareId)?.pins?.length ?? 0) : 0;
+	const artifacts = isPeer || standaloneTarget ? [] : store.artifactsOf(tab);
 	const artifactsCount = artifacts.length;
 	const artifactsBytes = useMemo(() => artifacts.reduce((sum, a) => sum + a.bytes, 0), [artifacts]);
-	const setView = (v: CodeView) => store.setCodeView(v);
+	const setView = (v: CodeView) => {
+		if (standaloneTarget) return;
+		store.setCodeView(v);
+	};
 	const activeTab = codeTabOf(view);
 	const sheetStrip = useFileTabStrip(activeTab, true);
 	const openFile = store.codeFile(tab.key);
@@ -1783,7 +1807,7 @@ export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: 
 	const liveUnsettled = liveShareBoards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	useEffect(() => {
-		if (!canLiveShareBoard || !tab.liveShareId) return;
+		if (!canLiveShareBoard || !tab.liveShareId || store.guestShareMode) return;
 		if (!store.hasLiveShareBoards(tab.liveShareId)) {
 			void store.refreshLiveShareBoards(tab.liveShareId);
 		}
@@ -1792,10 +1816,16 @@ export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: 
 	const participantsCount = participantsCountForTab(tab);
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
 	// from the right, and putting it away is closing the panel. The owner's choice (open or not) is the same either way.
-	const sheet = !useMediaQuery(ROOM);
+	const narrowWindow = !useMediaQuery(ROOM);
+	const sheet = standaloneTarget ? false : narrowWindow;
 	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
 
 	const available = useMemo<CodeTabName[]>(() => {
+		if (standaloneTarget) {
+			const list: CodeTabName[] = ["changes", "files", "terminal", "browser", "design", "canvas", "agent"];
+			if (standaloneTarget.kind === "board") list.push("board");
+			return list;
+		}
 		if (isLiveShare) {
 			const list: CodeTabName[] = ["participants"];
 			if (artifactsCount > 0 || activeTab === "files") list.push("files");
@@ -1813,21 +1843,32 @@ export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: 
 		if (!isPeer && (tab.programs.length > 0 || activeTab === "running")) list.push("running");
 		if (!isPeer && (tab.boards.length > 0 || activeTab === "board")) list.push("board");
 		return list;
-	}, [isLiveShare, isPeer, remoteHost, artifactsCount, canLiveShareBoard, hasParticipants, tab.simulatorActive, tab.programs.length, tab.boards.length, activeTab]);
+	}, [standaloneTarget, isLiveShare, isPeer, remoteHost, artifactsCount, canLiveShareBoard, hasParticipants, tab.simulatorActive, tab.programs.length, tab.boards.length, activeTab]);
+
+	const disabledItems = useMemo<ReadonlySet<CodeTabName> | undefined>(() => {
+		if (!standaloneTarget) return undefined;
+		return new Set(available.filter((item) => item !== standaloneTarget.kind));
+	}, [standaloneTarget, available]);
 
 	const meta: CodeTabMeta = {
 		tab,
 		isLiveShare,
 		isPeer,
 		browserAudio,
-		counts: {
-			participants: participantsCount || undefined,
-			files: isLiveShare ? artifactsCount || undefined : undefined,
-			design: !isLiveShare && !isPeer ? tab.design.pins.length || undefined : undefined,
-			canvas: canvasCount || undefined,
-			running: tab.programs.length || undefined,
-			board: (isLiveShare ? liveUnsettled : unsettled) || undefined,
-		},
+		counts: standaloneTarget
+			? {
+				design: standaloneTarget.kind === "design" ? liveShareDesignPins || undefined : undefined,
+				canvas: standaloneTarget.kind === "canvas" ? canvasCount || undefined : undefined,
+				board: standaloneTarget.kind === "board" ? liveUnsettled || undefined : undefined,
+			}
+			: {
+				participants: participantsCount || undefined,
+				files: isLiveShare ? artifactsCount || undefined : undefined,
+				design: !isLiveShare && !isPeer ? tab.design.pins.length || undefined : undefined,
+				canvas: canvasCount || undefined,
+				running: tab.programs.length || undefined,
+				board: (isLiveShare ? liveUnsettled : unsettled) || undefined,
+			},
 		explicitCount: !isLiveShare && !isPeer ? { running: tab.programs.length, board: unsettled } : {},
 	};
 
@@ -1848,7 +1889,9 @@ export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: 
 		[available],
 	);
 
-	const resolved = resolveCodeDock(store.codeDock, available, activeTab);
+	const resolved: dock.Node = standaloneTarget
+		? { kind: "group", id: "standalone", items: available, front: activeTab }
+		: resolveCodeDock(store.codeDock, available, activeTab);
 	const groups = dock.groupsOf(resolved);
 	const isSplit = groups.length > 1;
 	const loneGroup = groups.length === 1;
@@ -2012,7 +2055,10 @@ export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: 
 	return (
 		<div
 			data-slot="code-panel"
-			className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm"
+			className={cn(
+				"flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background text-sm",
+				!borderless && "rounded-xl border",
+			)}
 		>
 			<div
 				ref={dockRef}
@@ -2047,6 +2093,8 @@ export const CodePanel = memo(function CodePanel({ tab, active = true }: { tab: 
 								focused={focusedGroupId === g.id}
 								dragging={Boolean(dragging)}
 								meta={meta}
+								disabledItems={disabledItems}
+								splitDisabled={Boolean(standaloneTarget)}
 								onDragStart={(item) => setDragging(item)}
 								onDragEnd={() => setDragging(undefined)}
 								onSplit={onSplit}

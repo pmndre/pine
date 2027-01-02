@@ -62,6 +62,14 @@ export function AllBody() {
 	useProjectReveal(list);
 	useDragScroll(list);
 	const mainDrop = useMainListDrop();
+	if (s.guestShareMode) {
+		const liveRooms = s.liveRooms();
+		return (
+			<div ref={list} data-slot="lens-list" data-lens="all" data-sidebar-layout={s.sidebarLayout} className="flex min-h-full flex-col">
+				{liveRooms.length > 0 ? <LiveRoomsSection rooms={liveRooms} /> : null}
+			</div>
+		);
+	}
 	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
 	const groups = s.groupBys("all");
 	const sole = s.soleAgent();
@@ -1029,7 +1037,16 @@ function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 				<SidebarMenu>
 					{rooms.map((r) => {
 						const active = activeId === r.id;
-						const roleText = r.role === "collaborator" ? "Collab" : r.role === "chat" ? "Chat" : "Read";
+						const roleText =
+							r.role === "collaborator"
+								? "Collab"
+								: r.role === "chat"
+									? "Chat"
+									: r.role === "interact"
+										? r.target?.kind === "design"
+											? "Review"
+											: "Interact"
+										: "Read";
 						return (
 							<SidebarMenuItem key={r.id} data-live-share={r.id}>
 								<SidebarMenuButton
@@ -1059,10 +1076,12 @@ function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 										render={
 											<SidebarMenuAction
 												showOnHover
+												disabled={s.guestShareMode}
 												className={cn("top-1/2! right-1 size-6 -translate-y-1/2 after:hidden", REVEAL_ACTION)}
 												aria-label={`Leave ${r.title}`}
 												onClick={(e) => {
 													e.stopPropagation();
+													if (s.guestShareMode) return;
 													if (r.revoked) void s.leaveLiveShare(r.id);
 													else setLeaving(r);
 												}}

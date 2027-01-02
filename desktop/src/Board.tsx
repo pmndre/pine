@@ -7,6 +7,7 @@ import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, CircleHelpIcon, Cir
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ConfirmButton } from "@/components/confirm-dialog";
+import { SurfaceShareControl } from "@/components/surface-share-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -22,8 +23,9 @@ import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type BoardOverallTask, boardOverallProgress, sortBoardTasks } from "../../src/boards.ts";
 import { boardMentionToken } from "../../src/board-mentions.ts";
-import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView, media } from "./api.ts";
+import { api, type BoardArtifactRef, type BoardBrief, type BoardItem, type BoardProgress, type BoardView, media, type RemoteBoardReadResult } from "./api.ts";
 import { BoardItemArtifacts } from "./ArtifactsView.tsx";
+import { bridge } from "./bridge.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { ago, plural } from "./text.ts";
 import { useLoad } from "./use-load.ts";
@@ -205,6 +207,7 @@ export interface BoardActions {
 	act(item: number, action: "reopen" | "answer" | "done" | "remove", text?: string): Promise<unknown> | void;
 	mention?: (token: string) => void;
 	resolveArtifactUrl?: (artifactId: string, inline: boolean) => string;
+	downloadArtifact?: (artifact: BoardArtifactRef) => void;
 	openArtifacts?: () => void;
 }
 
@@ -259,6 +262,7 @@ export function BoardList({
 											<BoardItemArtifacts
 												artifacts={t.artifacts}
 												resolveUrl={actions.resolveArtifactUrl}
+												onDownload={actions.downloadArtifact}
 												expanded={shown}
 												onExpand={t.state !== "blocked" ? () => !shown && toggle(t.id) : undefined}
 												onOpenPanel={actions.openArtifacts}
@@ -267,7 +271,7 @@ export function BoardList({
 										<CollapsibleContent className="flex flex-col gap-1">
 											<Fields data={t.data} />
 											{t.state !== "failed" ? result : null}
-											{about.map((n) => <Note note={n} key={n.id} resolveArtifactUrl={actions.resolveArtifactUrl} openArtifacts={actions.openArtifacts} />)}
+											{about.map((n) => <Note note={n} key={n.id} resolveArtifactUrl={actions.resolveArtifactUrl} downloadArtifact={actions.downloadArtifact} openArtifacts={actions.openArtifacts} />)}
 										</CollapsibleContent>
 										{t.state === "failed" ? result : null}
 										{t.state === "blocked" && !offline ? <Entry entry="answer" label={`Answer task ${t.id}`} placeholder="Your answer" icon={SendIcon} send={(text) => actions.act(t.id, "answer", text)} /> : null}
@@ -316,6 +320,7 @@ export function BoardList({
 								key={n.id}
 								remove={allowAdmin ? () => void actions.act(n.id, "remove") : undefined}
 								resolveArtifactUrl={actions.resolveArtifactUrl}
+								downloadArtifact={actions.downloadArtifact}
 								openArtifacts={actions.openArtifacts}
 							/>
 						))}
@@ -331,11 +336,13 @@ function Note({
 	note,
 	remove,
 	resolveArtifactUrl,
+	downloadArtifact,
 	openArtifacts,
 }: {
 	note: BoardItem;
 	remove?: () => void;
 	resolveArtifactUrl?: (artifactId: string, inline: boolean) => string;
+	downloadArtifact?: (artifact: BoardArtifactRef) => void;
 	openArtifacts?: () => void;
 }) {
 	return (
@@ -358,12 +365,68 @@ function Note({
 				<BoardItemArtifacts
 					artifacts={note.artifacts}
 					resolveUrl={resolveArtifactUrl}
+					onDownload={downloadArtifact}
 					expanded
 					onOpenPanel={openArtifacts}
 				/>
 			) : null}
 		</div>
 	);
+}
+
+/** Normalize a remote/web board read payload into Pine's `BoardView`. */
+function mapRemoteBoardView(
+	res: Partial<RemoteBoardReadResult>,
+	fallback: { id: number; name: string; scope: "local" | "agent" | "global"; counts?: BoardBrief["counts"] },
+): BoardView {
+	const rawItems = Array.isArray(res?.items) ? res.items : [];
+	const doneIds = new Set(rawItems.filter((i) => i.kind === "task" && i.state === "done").map((i) => i.id));
+	const mapped: BoardItem[] = rawItems.map((it) => {
+		const after = Array.isArray(it.after) ? it.after : [];
+		const state = (it.state ?? "") as BoardItem["state"];
+		return {
+			id: it.id,
+			kind: it.kind,
+			text: it.text,
+			...(it.data ? { data: it.data } : {}),
+			state,
+			by: it.by ?? "",
+			...(it.holder ? { holder: it.holder } : {}),
+			...(it.run !== undefined ? { run: it.run } : {}),
+			sub: false,
+			...(it.result !== undefined ? { result: it.result } : {}),
+			...(it.progress ? { progress: { ...it.progress, updatedAt: it.progress.updatedAt ?? 0 } } : {}),
+			...(it.artifacts?.length ? { artifacts: it.artifacts } : {}),
+			after,
+			waits: state === "open" ? after.filter((dep) => !doneIds.has(dep)) : [],
+			...(it.about !== undefined ? { about: it.about } : {}),
+			outside: Boolean(it.tainted || it.trust === "untrusted"),
+			created: it.created ?? it.createdAt ?? 0,
+			updated: it.updated ?? it.updatedAt ?? 0,
+		};
+	});
+	const tasks = mapped.filter((i) => i.kind === "task");
+	const notes = mapped.filter((i) => i.kind === "note");
+	const counts: BoardBrief["counts"] = res.counts ?? fallback.counts ?? {
+		open: tasks.filter((t) => t.state === "open").length,
+		taken: tasks.filter((t) => t.state === "taken").length,
+		blocked: tasks.filter((t) => t.state === "blocked").length,
+		done: tasks.filter((t) => t.state === "done").length,
+		failed: tasks.filter((t) => t.state === "failed").length,
+		notes: notes.length,
+	};
+	return {
+		board: {
+			id: res.boardId ?? fallback.id,
+			scope: res.boardScope === "agent" ? "agent" : fallback.scope,
+			agent: "",
+			session: "",
+			name: res.boardName ?? fallback.name,
+			counts,
+		},
+		tasks,
+		notes,
+	};
 }
 
 /** How a board stands, in a line. */
@@ -377,76 +440,51 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	useModel(tab);
 	useModel(store);
 	const isLiveShare = tab.kind === "live-share";
+	const isWebGuest = isLiveShare && store.guestShareMode;
 	const liveShareId = isLiveShare ? (tab.liveShareId ?? tab.session) : undefined;
 	const liveShare = liveShareId ? store.remoteShareOf(liveShareId) : undefined;
 	const canBoard = isLiveShare ? store.canLiveShareBoard(liveShare) : true;
 	const boardAccess = isLiveShare ? store.liveShareBoardAccessOf(liveShare) : "owner";
-	const isCollaboratorOnly = isLiveShare && boardAccess === "collaborator";
+	const isViewerOnly = isLiveShare && boardAccess === "viewer";
+	const isCollaboratorOnly = isLiveShare && (boardAccess === "collaborator" || boardAccess === "viewer");
 	const boards = isLiveShare && liveShareId ? store.liveShareBoardsOf(liveShareId) : tab.boards;
 	const boardTick = isLiveShare && liveShareId ? store.liveShareBoardTickOf(liveShareId) : tab.boardTick;
 	const [picked, setPicked] = useState<number | undefined>(tab.boardPicked);
 	const [takingOver, setTakingOver] = useState(false);
 	useEffect(() => setPicked(tab.boardPicked), [tab.key, tab.boardPicked]);
 	useEffect(() => {
-		if (isLiveShare && liveShareId && canBoard && !store.hasLiveShareBoards(liveShareId)) {
+		if (isLiveShare && !isWebGuest && liveShareId && canBoard && !store.hasLiveShareBoards(liveShareId)) {
 			void store.refreshLiveShareBoards(liveShareId);
 		}
-	}, [isLiveShare, liveShareId, canBoard, liveShare?.online]);
+	}, [isLiveShare, isWebGuest, liveShareId, canBoard, liveShare?.online]);
 	const board = boards.find((b) => b.id === picked) ?? boards[0];
 	const view = useLoad(async (): Promise<(BoardView & { cached?: boolean; cachedAt?: number }) | undefined> => {
 		if (!board) return undefined;
+		if (isWebGuest && bridge.guestShareBoardRead) {
+			const res = await bridge.guestShareBoardRead({
+				board: board.name,
+				...(board.scope === "agent" ? { scope: "agent" as const } : {}),
+			});
+			return mapRemoteBoardView(res, board);
+		}
 		if (isLiveShare && liveShareId) {
 			const res = await api.remoteShareBoardRead(liveShareId, {
 				board: board.name,
 				...(board.scope === "agent" ? { scope: "agent" as const } : {}),
 			});
-			const rawItems = Array.isArray(res?.items) ? res.items : [];
-			const doneIds = new Set(rawItems.filter((i) => i.kind === "task" && i.state === "done").map((i) => i.id));
-			const toBoardItem = (it: (typeof rawItems)[number]): BoardItem => {
-				const after = Array.isArray(it.after) ? it.after : [];
-				const state = (it.state ?? "") as BoardItem["state"];
-				return {
-					id: it.id,
-					kind: it.kind,
-					text: it.text,
-					...(it.data ? { data: it.data } : {}),
-					state,
-					by: it.by,
-					...(it.holder ? { holder: it.holder } : {}),
-					...(it.run !== undefined ? { run: it.run } : {}),
-					sub: false,
-					...(it.result !== undefined ? { result: it.result } : {}),
-					...(it.progress ? { progress: it.progress } : {}),
-					...(it.artifacts?.length ? { artifacts: it.artifacts } : {}),
-					after,
-					waits: state === "open" ? after.filter((dep) => !doneIds.has(dep)) : [],
-					...(it.about !== undefined ? { about: it.about } : {}),
-					outside: Boolean(it.tainted || it.trust === "untrusted"),
-					created: it.created ?? 0,
-					updated: it.updated ?? 0,
-				};
-			};
-			const mapped = rawItems.map(toBoardItem);
+			const mapped = mapRemoteBoardView(res, board);
 			return {
-				board: {
-					id: res.boardId ?? board.id,
-					scope: res.boardScope === "agent" ? "agent" : "local",
-					agent: "",
-					session: "",
-					name: res.boardName ?? board.name,
-					counts: res.counts ?? board.counts,
-				},
-				tasks: mapped.filter((i) => i.kind === "task"),
-				notes: mapped.filter((i) => i.kind === "note"),
+				...mapped,
 				...(res.cached ? { cached: true, cachedAt: res.cachedAt } : {}),
 			};
 		}
 		return await api.board(board.id);
-	}, [tab.key, isLiveShare, liveShareId, board?.id, board?.name, board?.scope, boardTick, liveShare?.online]);
-	const current = view.data?.board.id === board?.id ? view.data : undefined;
-	const isOfflineCached = Boolean(isLiveShare && current?.cached);
+	}, [tab.key, isLiveShare, isWebGuest, liveShareId, board?.id, board?.name, board?.scope, boardTick, liveShare?.online]);
+	const current = view.data && (view.data.board.id === board?.id || (isWebGuest && board?.id === 0)) ? view.data : undefined;
+	const effectiveBoard = current?.board ?? board;
+	const isOfflineCached = Boolean(isLiveShare && (current?.cached || (isWebGuest && !liveShare?.online)));
 	const takeOver = async () => {
-		if (!isLiveShare || !liveShareId || !board || takingOver) return;
+		if (!isLiveShare || isWebGuest || !liveShareId || !board || takingOver) return;
 		setTakingOver(true);
 		try {
 			await store.takeOverRemoteBoard(liveShareId, {
@@ -458,35 +496,63 @@ export function BoardTab({ tab }: { tab: Tab }) {
 		}
 	};
 	const done = () => (isLiveShare && liveShareId ? store.refreshLiveShareBoards(liveShareId) : store.refreshBoards(tab));
-	const actions: BoardActions = isLiveShare && liveShareId
+	const actions: BoardActions = isWebGuest && liveShareId
 		? {
 				post: (text) =>
 					store
-						.attempt(() =>
-							api.remoteShareBoardPost(liveShareId, {
+						.attempt(async () => {
+							if (!bridge.guestShareBoardPost) return;
+							await bridge.guestShareBoardPost({
 								...(board ? { board: board.name } : {}),
 								...(board?.scope === "agent" ? { scope: "agent" as const } : {}),
 								kind: "task",
 								text,
-							}),
-						)
+							});
+						})
 						.then(done),
 				act: (item, action, text) =>
-					store.attempt(() => api.remoteShareBoardAct(liveShareId, { id: item, action, ...(text !== undefined ? { text } : {}) })).then(done),
-				mention: (token) => window.dispatchEvent(new CustomEvent("pine:room-mention", { detail: { shareId: liveShareId, token } })),
-				resolveArtifactUrl: (artifactId, inline) => media.remoteShareArtifact(liveShareId, artifactId, inline),
-				openArtifacts: () => store.openArtifacts(),
+					store
+						.attempt(async () => {
+							if (action !== "answer" || text === undefined || !bridge.guestShareBoardAnswer) return;
+							await bridge.guestShareBoardAnswer(item, text);
+						})
+						.then(done),
+				downloadArtifact: (artifact) => {
+					if (!bridge.guestShareBoardArtifact) return;
+					void store.attempt(() => bridge.guestShareBoardArtifact!(artifact.id, true));
+				},
 			}
-		: {
-				post: (text) => store.attempt(() => api.boardPost(board ? board.id : { agent: tab.agent, session: tab.session }, text)).then(done),
-				act: (item, action, text) => store.attempt(() => api.boardAct(item, action, text)).then(done),
-				mention: (token) => tab.insertMention(token),
-				resolveArtifactUrl: (artifactId, inline) => media.artifact(artifactId, inline),
-				openArtifacts: () => store.openArtifacts(),
-			};
-	const add = isOfflineCached ? null : (
+		: isLiveShare && liveShareId
+			? {
+					post: (text) =>
+						store
+							.attempt(() =>
+								api.remoteShareBoardPost(liveShareId, {
+									...(board ? { board: board.name } : {}),
+									...(board?.scope === "agent" ? { scope: "agent" as const } : {}),
+									kind: "task",
+									text,
+								}),
+							)
+							.then(done),
+					act: (item, action, text) =>
+						store.attempt(() => api.remoteShareBoardAct(liveShareId, { id: item, action, ...(text !== undefined ? { text } : {}) })).then(done),
+					mention: (token) => window.dispatchEvent(new CustomEvent("pine:room-mention", { detail: { shareId: liveShareId, token } })),
+					resolveArtifactUrl: (artifactId, inline) => media.remoteShareArtifact(liveShareId, artifactId, inline),
+					openArtifacts: () => store.openArtifacts(),
+				}
+			: {
+					post: (text) => store.attempt(() => api.boardPost(board ? board.id : { agent: tab.agent, session: tab.session }, text)).then(done),
+					act: (item, action, text) => store.attempt(() => api.boardAct(item, action, text)).then(done),
+					mention: (token) => tab.insertMention(token),
+					resolveArtifactUrl: (artifactId, inline) => media.artifact(artifactId, inline),
+					openArtifacts: () => store.openArtifacts(),
+				};
+	const add = (
 		<div className="flex-none border-t border-line-soft p-2">
-			<Entry entry="add" label="Add a task" placeholder="Add a task for whoever takes it next" icon={PlusIcon} send={actions.post} />
+			<fieldset disabled={isOfflineCached || isViewerOnly} className="contents">
+				<Entry entry="add" label="Add a task" placeholder="Add a task for whoever takes it next" icon={PlusIcon} send={actions.post} />
+			</fieldset>
 		</div>
 	);
 	if (!board)
@@ -528,28 +594,34 @@ export function BoardTab({ tab }: { tab: Tab }) {
 								</SelectContent>
 							</Select>
 						) : (
-							<span className="wrap-anywhere text-foreground">{boardLabel(board)}</span>
+							<span className="wrap-anywhere text-foreground">{boardLabel(effectiveBoard ?? board)}</span>
 						)}
-						<span className="min-w-0 truncate" title={countsLine(board)}>{countsLine(board)}</span>
+						<span className="min-w-0 truncate" title={countsLine(effectiveBoard ?? board)}>{countsLine(effectiveBoard ?? board)}</span>
 					</div>
-					{!isCollaboratorOnly && !isOfflineCached ? (
-						<ConfirmButton
-							key={board.id}
-							disabled={!current}
-							label="Clear"
-							size="xs"
-							action="clear"
-							title={`Remove the board “${boardLabel(board)}”?`}
-							description="This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board."
-							confirmLabel="Remove"
-							onConfirm={() =>
-								store
-									.attempt(() => (isLiveShare && liveShareId ? api.remoteShareBoardRemove(liveShareId, { board: board.name }) : api.boardRemove(board.id)))
-									.then(done)
-							}
+					{!isLiveShare && board.scope !== "global" ? (
+						<SurfaceShareControl
+							agent={tab.agent}
+							session={tab.session}
+							target={{ kind: "board", board: board.name, scope: board.scope === "agent" ? "agent" : "local" }}
+							label={boardLabel(board)}
 						/>
 					) : null}
-					{isLiveShare && liveShareId && !isOfflineCached ? (
+					<ConfirmButton
+						key={board.id}
+						disabled={!current || isCollaboratorOnly || isOfflineCached}
+						label="Clear"
+						size="xs"
+						action="clear"
+						title={`Remove the board “${boardLabel(board)}”?`}
+						description="This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board."
+						confirmLabel="Remove"
+						onConfirm={() =>
+							store
+								.attempt(() => (isLiveShare && liveShareId ? api.remoteShareBoardRemove(liveShareId, { board: board.name }) : api.boardRemove(board.id)))
+								.then(done)
+						}
+					/>
+					{isLiveShare && !isWebGuest && liveShareId && !isOfflineCached ? (
 						<DropdownMenu>
 							<DropdownMenuTrigger
 								render={<Button variant="ghost" size="icon-xs" aria-label="Shared board actions" disabled={!current || takingOver} />}
@@ -569,7 +641,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 				</div>
 				{current ? <BoardProgressBar tasks={current.tasks} /> : null}
 			</div>
-			{isOfflineCached ? (
+			{isOfflineCached && !isWebGuest ? (
 				<div
 					data-slot="board-offline-banner"
 					className="flex flex-none flex-wrap items-center gap-2 border-b border-line-soft bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
@@ -584,7 +656,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 					</Button>
 				</div>
 			) : null}
-			{current ? <BoardList key={board.id} view={current} actions={actions} readOnlyAdmin={isCollaboratorOnly} offline={isOfflineCached} /> : view.error && !view.loading ? (
+			{current ? <BoardList key={board.id} view={current} actions={actions} readOnlyAdmin={isCollaboratorOnly} offline={isOfflineCached || isViewerOnly} /> : view.error && !view.loading ? (
 				<Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Could not load the board</EmptyTitle><EmptyDescription>{view.error}</EmptyDescription></EmptyHeader></Empty>
 			) : (
 				<ItemGroup aria-busy="true" aria-label="Loading the board" className="min-h-0 flex-1 overflow-hidden p-2 has-data-[size=sm]:gap-3">
