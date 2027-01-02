@@ -1,8 +1,12 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
-import { expect } from "storybook/test";
+import { BotIcon, SearchIcon } from "lucide-react";
+import { useCallback, useState } from "react";
+import { expect, userEvent } from "storybook/test";
+import { SideSheet } from "@/components/side-sheet";
+import { Button } from "@/components/ui/button";
 import { AgentsBoard } from "./AgentsView.tsx";
 import type { AgentOpCard, AgentsStats, BoardOpCard, FleetResourceItem, TriggerScheduleItem, TriggerSourceItem } from "./agents-view.ts";
+import { ViewSearchField } from "./View.tsx";
 
 const NOW = 1_770_000_000_000;
 
@@ -236,5 +240,95 @@ export const OperationsBoard: Story = {
 	play: async ({ canvasElement }) => {
 		await expect(canvasElement.querySelectorAll("[data-slot=agent-op-card]")).toHaveLength(AGENTS.length);
 		await expect(canvasElement.querySelector("[data-slot=agents-boards]")).not.toBeNull();
+	},
+};
+
+export const WithTopBarSearch: Story = {
+	args: {
+		agents: AGENTS,
+		sources: SOURCES,
+		schedules: SCHEDULES,
+		boards: BOARDS,
+		resources: RESOURCES,
+		stats: STATS,
+		now: NOW,
+		onSelectAgent: () => undefined,
+		onSelectJob: () => undefined,
+		onSelectBoard: () => undefined,
+		onOpenConversation: () => undefined,
+		onApprove: () => undefined,
+	},
+	render: (args) => {
+		const [query, setQuery] = useState("");
+		const [narrowOpen, setNarrowOpen] = useState(false);
+		const [counts, setCounts] = useState<{ shown: number; total: number }>();
+		const onMatchSummary = useCallback((next: { shown: number; total: number }) => {
+			setCounts((prev) => (prev && prev.shown === next.shown && prev.total === next.total ? prev : next));
+		}, []);
+		const narrowVisible = narrowOpen || query.length > 0;
+		return (
+			<div className="flex h-screen w-full p-2">
+				<SideSheet
+					slot="view-aside"
+					title="Views"
+					sheet={false}
+					className="@container/view-aside"
+					barClassName="pl-3 text-sm font-medium"
+					onClose={() => undefined}
+					bar={
+						<>
+							<BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+							<span className="truncate font-medium">agents</span>
+							<span className="min-w-0 flex-1" />
+							<ViewSearchField
+								label="Search agents"
+								placeholder="Search agents…"
+								query={query}
+								onChange={setQuery}
+								onClear={() => setQuery("")}
+								counts={counts}
+								className="hidden h-8 w-56 max-w-64 shrink md:h-7 @[420px]/view-aside:flex"
+							/>
+							<Button
+								variant={narrowVisible ? "secondary" : "ghost"}
+								size="icon-xs"
+								data-slot="view-search-trigger"
+								aria-label="Search agents"
+								className="size-7 shrink-0 @[420px]/view-aside:hidden"
+								onClick={() => setNarrowOpen((o) => !o)}
+							>
+								<SearchIcon />
+							</Button>
+						</>
+					}
+				>
+					{narrowVisible ? (
+						<div data-slot="view-search-strip" className="flex-none border-b border-line-soft px-3 py-1.5 @[420px]/view-aside:hidden">
+							<ViewSearchField
+								label="Search agents"
+								placeholder="Search agents…"
+								query={query}
+								onChange={setQuery}
+								onClear={() => (setQuery(""), setNarrowOpen(false))}
+								counts={counts}
+								inputSlot="view-search-narrow"
+								closeMode
+								className="w-full"
+							/>
+						</div>
+					) : null}
+					<AgentsBoard {...args} searchQuery={query} onSearchQueryChange={setQuery} onMatchSummary={onMatchSummary} />
+				</SideSheet>
+			</div>
+		);
+	},
+	play: async ({ canvasElement }) => {
+		const input = canvasElement.querySelector<HTMLInputElement>("[data-slot=view-search]");
+		if (input && input.offsetParent) {
+			await userEvent.type(input, "github");
+			await expect(canvasElement.querySelectorAll("[data-slot=agent-op-card]")).toHaveLength(1);
+			await userEvent.clear(input);
+			await expect(canvasElement.querySelectorAll("[data-slot=agent-op-card]")).toHaveLength(AGENTS.length);
+		}
 	},
 };

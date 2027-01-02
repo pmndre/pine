@@ -14,6 +14,7 @@ import {
 	GitBranchIcon,
 	PlugIcon,
 	RadioIcon,
+	SearchIcon,
 	ShieldAlertIcon,
 	SparklesIcon,
 	WrenchIcon,
@@ -23,7 +24,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -39,10 +40,12 @@ import {
 	buildAgentsView,
 	type FleetResourceItem,
 	inTime,
+	matchesAgentCard,
 	type TriggerScheduleItem,
 	type TriggerSourceItem,
 } from "./agents-view.ts";
 import { store, useModel } from "./model.ts";
+import { highlightSegments, matchesAllWords } from "./search.ts";
 import { formatElapsed, type SessionSegmentTone } from "./sessions-view.ts";
 import type { Holdings } from "./view-state.ts";
 import type { World } from "./view-world.ts";
@@ -248,6 +251,25 @@ function WorkBlock({
 	);
 }
 
+function MatchText({ text, query }: { text: string; query?: string }) {
+	if (!query) return <>{text}</>;
+	const parts = highlightSegments(text, query);
+	if (parts.length === 1 && !parts[0].hit) return <>{text}</>;
+	return (
+		<>
+			{parts.map((p, i) =>
+				p.hit ? (
+					<mark key={i} className="rounded-[2px] bg-(--find-match) px-0.5 text-(--find-match-ink)">
+						{p.text}
+					</mark>
+				) : (
+					<span key={i}>{p.text}</span>
+				),
+			)}
+		</>
+	);
+}
+
 // ---- Deep Agent Card --------------------------------------------------------------------------
 
 const AgentCard = memo(function AgentCard({
@@ -256,6 +278,7 @@ const AgentCard = memo(function AgentCard({
 	selected,
 	highlighted,
 	dimmed,
+	highlight,
 	selectedJobId,
 	onHover,
 	onSelectAgent,
@@ -268,6 +291,7 @@ const AgentCard = memo(function AgentCard({
 	selected: boolean;
 	highlighted: boolean;
 	dimmed: boolean;
+	highlight?: string;
 	selectedJobId?: number;
 	onHover: (hover: HoverLink) => void;
 	onSelectAgent: () => void;
@@ -312,7 +336,9 @@ const AgentCard = memo(function AgentCard({
 
 				<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 					<div className="flex min-w-0 flex-wrap items-center gap-1.5">
-						<span className="truncate text-xs font-semibold text-foreground">{agent.id}</span>
+						<span className="truncate text-xs font-semibold text-foreground">
+							<MatchText text={agent.id} query={highlight} />
+						</span>
 						{agent.main ? (
 							<Badge variant="secondary" className="h-4 px-1.5 text-[10px] font-normal">
 								main
@@ -329,14 +355,14 @@ const AgentCard = memo(function AgentCard({
 						) : null}
 						{agent.modelLabel ? (
 							<span className="truncate font-mono text-[10px] text-faint">
-								{agent.modelLabel}
+								<MatchText text={agent.modelLabel} query={highlight} />
 								{agent.thinking ? ` · ${agent.thinking}` : ""}
 							</span>
 						) : null}
 					</div>
 					{agent.description ? (
 						<p className="truncate text-[11.5px] text-muted-foreground" title={agent.description}>
-							{agent.description}
+							<MatchText text={agent.description} query={highlight} />
 						</p>
 					) : null}
 				</div>
@@ -700,6 +726,9 @@ export interface AgentsBoardProps {
 	selectedAgentId?: string;
 	selectedJobId?: number;
 	selectedBoard?: { id: number; task?: number };
+	searchQuery?: string;
+	onSearchQueryChange?: (query: string) => void;
+	onMatchSummary?: (summary: { shown: number; total: number }) => void;
 	onSelectAgent: (id: string) => void;
 	onSelectJob: (jobId: number) => void;
 	onSelectBoard: (boardId: number, taskId?: number) => void;
@@ -716,6 +745,9 @@ export function AgentsBoard({
 	stats,
 	filter: controlledFilter,
 	onFilterChange,
+	searchQuery: controlledSearchQuery,
+	onSearchQueryChange,
+	onMatchSummary,
 	loading = false,
 	now = Date.now(),
 	selectedAgentId,
@@ -728,24 +760,85 @@ export function AgentsBoard({
 	onApprove,
 }: AgentsBoardProps) {
 	const [localFilter, setLocalFilter] = useState<AgentsFilter>("all");
+	const [localSearchQuery, setLocalSearchQuery] = useState("");
 	const filter = controlledFilter ?? localFilter;
+	const searchQuery = controlledSearchQuery ?? localSearchQuery;
+	const trimmedQuery = searchQuery.trim();
+	const searching = trimmedQuery.length > 0;
 	const setFilter = (next: AgentsFilter) => {
 		if (onFilterChange) onFilterChange(next);
 		else setLocalFilter(next);
 	};
+	const setSearchQuery = (next: string) => {
+		if (onSearchQueryChange) onSearchQueryChange(next);
+		else setLocalSearchQuery(next);
+	};
 	const [hover, setHover] = useState<HoverLink>();
 
-	const visibleAgents = useMemo(() => {
-		return agents.filter((a) => {
-			if (filter === "working") return a.status === "working" || a.status === "swarm";
-			if (filter === "attention") return a.status === "asking" || a.status === "error";
-			if (filter === "idle") return a.status === "idle";
-			return true;
-		});
-	}, [agents, filter]);
+	const boardsById = useMemo(() => new Map(boards.map((b) => [b.id, b])), [boards]);
 
-	const hasTriggers = sources.length > 0 || schedules.length > 0;
-	const hasRightRail = boards.length > 0 || resources.length > 0;
+	const queryMatchedAgents = useMemo(
+		() => (searching ? agents.filter((a) => matchesAgentCard(a, trimmedQuery, boardsById)) : agents),
+		[agents, searching, trimmedQuery, boardsById],
+	);
+
+	const matchesFilter = (a: AgentOpCard) => {
+		if (filter === "working") return a.status === "working" || a.status === "swarm";
+		if (filter === "attention") return a.status === "asking" || a.status === "error";
+		if (filter === "idle") return a.status === "idle";
+		return true;
+	};
+
+	const visibleAgents = useMemo(() => queryMatchedAgents.filter(matchesFilter), [queryMatchedAgents, filter]);
+	const filterScopedTotal = useMemo(() => agents.filter(matchesFilter).length, [agents, filter]);
+
+	const tabCounts = useMemo(() => {
+		if (!searching) return stats;
+		return {
+			total: queryMatchedAgents.length,
+			working: queryMatchedAgents.filter((a) => a.status === "working" || a.status === "swarm").length,
+			attention: queryMatchedAgents.filter((a) => a.status === "asking" || a.status === "error").length,
+			idle: queryMatchedAgents.filter((a) => a.status === "idle").length,
+		};
+	}, [searching, queryMatchedAgents, stats]);
+
+	useEffect(() => {
+		onMatchSummary?.({ shown: visibleAgents.length, total: filterScopedTotal });
+	}, [onMatchSummary, visibleAgents.length, filterScopedTotal]);
+
+	const visibleAgentIds = useMemo(() => new Set(visibleAgents.map((a) => a.id)), [visibleAgents]);
+
+	const visibleSources = useMemo(
+		() =>
+			!searching
+				? sources
+				: sources.filter((src) => matchesAllWords(trimmedQuery, src.name, src.type, ...src.agents) || src.agents.some((id) => visibleAgentIds.has(id))),
+		[sources, searching, trimmedQuery, visibleAgentIds],
+	);
+	const visibleSchedules = useMemo(
+		() =>
+			!searching
+				? schedules
+				: schedules.filter((sc) => matchesAllWords(trimmedQuery, sc.name, sc.agent, sc.when) || (sc.agent ? visibleAgentIds.has(sc.agent) : false)),
+		[schedules, searching, trimmedQuery, visibleAgentIds],
+	);
+	const visibleBoards = useMemo(
+		() =>
+			!searching
+				? boards
+				: boards.filter((b) => matchesAllWords(trimmedQuery, b.label, b.agent, b.session, ...b.tasks.map((t) => t.text)) || visibleAgentIds.has(b.agent)),
+		[boards, searching, trimmedQuery, visibleAgentIds],
+	);
+	const visibleResources = useMemo(
+		() =>
+			!searching
+				? resources
+				: resources.filter((r) => matchesAllWords(trimmedQuery, r.name, r.kind, ...r.agents) || r.agents.some((id) => visibleAgentIds.has(id))),
+		[resources, searching, trimmedQuery, visibleAgentIds],
+	);
+
+	const hasTriggers = visibleSources.length > 0 || visibleSchedules.length > 0;
+	const hasRightRail = visibleBoards.length > 0 || visibleResources.length > 0;
 	const hoveredAgent = hover?.k === "agent" ? hover.id : undefined;
 	const highlightedAgents = hover?.k === "agents" ? hover.ids : undefined;
 
@@ -762,18 +855,18 @@ export function AgentsBoard({
 					onValueChange={(next) => next[0] && setFilter(next[0] as AgentsFilter)}
 				>
 					<ToggleGroupItem value="all" className="h-6 gap-1 px-2 text-xs">
-						All <span className="text-[10.5px] text-faint tabular-nums">{stats.total}</span>
+						All <span className="text-[10.5px] text-faint tabular-nums">{tabCounts.total}</span>
 					</ToggleGroupItem>
 					<ToggleGroupItem value="working" className="h-6 gap-1 px-2 text-xs">
-						Working <span className="text-[10.5px] text-faint tabular-nums">{stats.working}</span>
+						Working <span className="text-[10.5px] text-faint tabular-nums">{tabCounts.working}</span>
 					</ToggleGroupItem>
-					{stats.attention > 0 || filter === "attention" ? (
+					{tabCounts.attention > 0 || filter === "attention" ? (
 						<ToggleGroupItem value="attention" className="h-6 gap-1 px-2 text-xs">
-							Attention <span className="text-[10.5px] text-warn-ink tabular-nums">{stats.attention}</span>
+							Attention <span className="text-[10.5px] text-warn-ink tabular-nums">{tabCounts.attention}</span>
 						</ToggleGroupItem>
 					) : null}
 					<ToggleGroupItem value="idle" className="h-6 gap-1 px-2 text-xs">
-						Idle <span className="text-[10.5px] text-faint tabular-nums">{stats.idle}</span>
+						Idle <span className="text-[10.5px] text-faint tabular-nums">{tabCounts.idle}</span>
 					</ToggleGroupItem>
 				</ToggleGroup>
 
@@ -823,13 +916,39 @@ export function AgentsBoard({
 						<Empty className="py-10">
 							<EmptyHeader>
 								<EmptyMedia variant="icon">
-									<BotIcon />
+									{searching ? <SearchIcon /> : <BotIcon />}
 								</EmptyMedia>
-								<EmptyTitle>{filter === "all" ? "No agents configured" : `No ${filter} agents`}</EmptyTitle>
+								<EmptyTitle>{searching ? "No matching agents" : filter === "all" ? "No agents configured" : `No ${filter} agents`}</EmptyTitle>
 								<EmptyDescription>
-									{filter === "all" ? "Create an agent in Settings to see its live status and wiring here." : "Switch back to All to see every agent."}
+									{searching
+										? `No ${filter === "all" ? "agents" : `${filter} agents`} match “${trimmedQuery}”.`
+										: filter === "all"
+											? "Create an agent in Settings to see its live status and wiring here."
+											: "Switch back to All to see every agent."}
 								</EmptyDescription>
 							</EmptyHeader>
+							{searching || filter !== "all" ? (
+								<EmptyContent className="flex-row justify-center gap-2">
+									{searching ? (
+										<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => setSearchQuery("")}>
+											Clear search
+										</Button>
+									) : null}
+									{filter !== "all" ? (
+										<Button
+											variant={searching ? "ghost" : "outline"}
+											size="sm"
+											data-empty-action="reset-filters"
+											onClick={() => {
+												if (searching) setSearchQuery("");
+												setFilter("all");
+											}}
+										>
+											{searching ? "Reset filters" : "Show all"}
+										</Button>
+									) : null}
+								</EmptyContent>
+							) : null}
 						</Empty>
 					) : (
 						<div
@@ -846,7 +965,7 @@ export function AgentsBoard({
 						>
 							{hasTriggers ? (
 								<div className="order-2 @[820px]:order-1">
-									<TriggersRail sources={sources} schedules={schedules} now={now} hoveredAgent={hoveredAgent} onHover={setHover} />
+									<TriggersRail sources={visibleSources} schedules={visibleSchedules} now={now} hoveredAgent={hoveredAgent} onHover={setHover} />
 								</div>
 							) : null}
 
@@ -860,6 +979,7 @@ export function AgentsBoard({
 											selected={selectedAgentId === agent.id && selectedJobId === undefined}
 											highlighted={Boolean(highlightedAgents?.has(agent.id))}
 											dimmed={Boolean(highlightedAgents && !highlightedAgents.has(agent.id))}
+											highlight={trimmedQuery || undefined}
 											selectedJobId={selectedJobId}
 											onHover={setHover}
 											onSelectAgent={() => onSelectAgent(agent.id)}
@@ -874,8 +994,8 @@ export function AgentsBoard({
 							{hasRightRail ? (
 								<div className="order-3">
 									<BoardsAndResourcesRail
-										boards={boards}
-										resources={resources}
+										boards={visibleBoards}
+										resources={visibleResources}
 										hoveredAgent={hoveredAgent}
 										selectedBoard={selectedBoard}
 										onHover={setHover}
@@ -902,6 +1022,9 @@ export function AgentsView({
 	selectedAgentId,
 	selectedJobId,
 	selectedBoard,
+	searchQuery = "",
+	onSearchQueryChange,
+	onMatchSummary,
 	onSelectAgent,
 	onSelectJob,
 	onSelectBoard,
@@ -914,6 +1037,9 @@ export function AgentsView({
 	selectedAgentId?: string;
 	selectedJobId?: number;
 	selectedBoard?: { id: number; task?: number };
+	searchQuery?: string;
+	onSearchQueryChange?: (query: string) => void;
+	onMatchSummary?: (summary: { shown: number; total: number }) => void;
 	onSelectAgent: (id: string) => void;
 	onSelectJob: (jobId: number) => void;
 	onSelectBoard: (boardId: number, taskId?: number) => void;
@@ -1031,6 +1157,9 @@ export function AgentsView({
 			stats={model.stats}
 			filter={filter}
 			onFilterChange={setFilter}
+			searchQuery={searchQuery}
+			onSearchQueryChange={onSearchQueryChange}
+			onMatchSummary={onMatchSummary}
 			loading={!seeded}
 			now={now}
 			selectedAgentId={selectedAgentId}
