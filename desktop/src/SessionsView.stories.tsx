@@ -5,6 +5,7 @@ import { expect, userEvent } from "storybook/test";
 import { SideSheet } from "@/components/side-sheet";
 import { Button } from "@/components/ui/button";
 import { SessionsGrid } from "./SessionsView.tsx";
+import type { ConversationSearchHit } from "./hooks/use-task-search.ts";
 import { sessionIdentity, type SessionCardData, type SessionsStats } from "./sessions-view.ts";
 import { ViewSearchField } from "./View.tsx";
 
@@ -631,6 +632,134 @@ export const WithTopBarSearch: Story = {
 			await expect(canvasElement.querySelector("[data-empty-action=clear-search]")).not.toBeNull();
 			await userEvent.click(canvasElement.querySelector<HTMLElement>("[data-empty-action=clear-search]")!);
 			await expect(canvasElement.querySelectorAll("[data-slot=session-card]")).toHaveLength(SAMPLE_CARDS.length);
+		}
+	},
+};
+
+const MANY_CARDS: SessionCardData[] = [
+	...SAMPLE_CARDS,
+	...Array.from({ length: 42 }, (_, i): SessionCardData => {
+		const agent = AGENTS[i % AGENTS.length];
+		const n = i + 1;
+		return {
+			key: `${agent.id}:hist-${n}`,
+			agent: agent.id,
+			session: `hist-${n}`,
+			title: `Archived rollout note #${n}`,
+			agentColor: agent.color,
+			agentInitials: agent.initials,
+			agentMain: agent.main,
+			category: "done",
+			statusText: "Done",
+			statusTone: "default",
+			lastAt: NOW - (n + 2) * 3_600_000,
+			running: false,
+			checking: false,
+			needsApproval: false,
+			needsQuestion: false,
+			failed: false,
+			outside: false,
+			subagents: 0,
+			segments: ["done", "done", "done", "done"],
+			showSegments: false,
+			sigilTone: n % 3 === 0 ? "info" : n % 2 === 0 ? "brand" : "muted",
+			kindLabel: n % 2 === 0 ? "Code" : "Chat",
+			preview: {
+				kind: "chat",
+				text: `Completed follow-up task #${n} and verified outputs before closing.`,
+			},
+			hints: { wantsBrowser: false, wantsComputer: false },
+		};
+	}),
+];
+
+const MANY_STATS: SessionsStats = {
+	all: MANY_CARDS.length,
+	active: MANY_CARDS.filter((c) => c.running).length,
+	checking: MANY_CARDS.filter((c) => c.checking).length,
+	needs: MANY_CARDS.filter((c) => c.category === "needs").length,
+	done: MANY_CARDS.filter((c) => c.category === "done").length,
+	finishedToday: 14,
+};
+
+const SAMPLE_CONTENT_HITS = new Map<string, ConversationSearchHit>([
+	[
+		"dev:hist-36",
+		{
+			agent: "dev",
+			session: "hist-36",
+			who: "you",
+			snippet: "…configured SQLite FTS5 BM25 ranking for older sessions…",
+			match: "bm25",
+			ts: NOW - 38 * 3_600_000,
+			score: 18.4,
+		},
+	],
+]);
+
+export const PaginatedAndContentSearch: Story = {
+	args: {
+		cards: MANY_CARDS,
+		stats: MANY_STATS,
+		agents: AGENTS,
+		now: NOW,
+		onSelect: () => undefined,
+		onOpen: () => undefined,
+	},
+	render: (args) => {
+		const [query, setQuery] = useState("");
+		const [counts, setCounts] = useState<{ shown: number; total: number }>();
+		const onMatchSummary = useCallback((next: { shown: number; total: number }) => {
+			setCounts((prev) => (prev && prev.shown === next.shown && prev.total === next.total ? prev : next));
+		}, []);
+		const matches = query.trim().toLowerCase().includes("bm25") ? SAMPLE_CONTENT_HITS : undefined;
+		return (
+			<div className="flex h-screen w-full p-2">
+				<SideSheet
+					slot="view-aside"
+					title="Views"
+					sheet={false}
+					className="@container/view-aside"
+					barClassName="pl-3 text-sm font-medium"
+					onClose={() => undefined}
+					bar={
+						<>
+							<LayoutGridIcon className="size-3.5 shrink-0 text-muted-foreground" />
+							<span className="truncate font-medium">overview</span>
+							<span className="min-w-0 flex-1" />
+							<ViewSearchField
+								label="Search sessions"
+								placeholder="Search sessions…"
+								query={query}
+								onChange={setQuery}
+								onClear={() => setQuery("")}
+								counts={counts}
+								className="hidden h-8 w-56 max-w-64 shrink md:h-7 @[420px]/view-aside:flex"
+							/>
+						</>
+					}
+				>
+					<SessionsGrid
+						{...args}
+						searchQuery={query}
+						onSearchQueryChange={setQuery}
+						onMatchSummary={onMatchSummary}
+						contentMatches={matches}
+					/>
+				</SideSheet>
+			</div>
+		);
+	},
+	play: async ({ canvasElement }) => {
+		await expect(canvasElement.querySelectorAll("[data-slot=session-card]")).toHaveLength(24);
+		await expect(canvasElement.querySelector("[data-slot=sessions-pagination]")).not.toBeNull();
+		await userEvent.click(canvasElement.querySelector<HTMLElement>("[data-page-action=next]")!);
+		await expect(canvasElement.querySelectorAll("[data-slot=session-card]")).toHaveLength(24);
+		const input = canvasElement.querySelector<HTMLInputElement>("[data-slot=view-search]");
+		if (input && input.offsetParent) {
+			await userEvent.type(input, "bm25");
+			await expect(canvasElement.querySelectorAll("[data-slot=session-card]")).toHaveLength(1);
+			await expect(canvasElement.querySelector("[data-slot=session-content-match]")).not.toBeNull();
 		}
 	},
 };

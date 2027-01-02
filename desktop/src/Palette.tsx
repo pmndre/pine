@@ -3,7 +3,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { useManualSearch } from "./hooks/use-manual-search.ts";
-import { useTaskSearch } from "./hooks/use-task-search.ts";
+import { useConversationSearch } from "./hooks/use-task-search.ts";
 import { COMMANDS } from "./commands.ts";
 import { projects } from "./lenses.ts";
 import { bridge } from "./bridge.ts";
@@ -49,10 +49,10 @@ export function Palette() {
 	}, [s, s.local]);
 	const term = query.trim();
 	const manual = useManualSearch(term.length >= 3 ? term : "", 200);
-	const remoteTasks = useTaskSearch(term.length >= 2 ? term : "", 120, 30);
+	const convSearch = useConversationSearch(term, { delay: 120, limit: 30 });
 	const failed = manual.error !== undefined;
 	// The first selectable row may arrive with the FTS or manual response, including Try again.
-	const line = useNamedLine(`${query}:${manual.loading}:${remoteTasks.loading}:${failed}`);
+	const line = useNamedLine(`${query}:${manual.loading}:${convSearch.loading}:${failed}`);
 	const input = useRef<HTMLInputElement>(null);
 	const list = useRef<HTMLDivElement>(null);
 	const retry = () => {
@@ -105,21 +105,8 @@ export function Palette() {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [s.active, s.tabs.length, s.canGoBack, s.canGoForward, s.agents, s.titles, s.titled, s.localDaemons, s.prefs.hosts, s.peersStatus?.peers, s.service.host, [...s.conversations.values()].reduce((n, c) => n + c.length, s.conversations.size)]);
 	// Wait for conversations, FTS, and the manual before showing “No matches.”
-	const loading = !s.titled || s.agents.some((a) => !s.conversations.has(a.id)) || manual.loading || remoteTasks.loading;
-	// Combine daemon FTS5 results (full history, BM25-ranked) with local live/in-memory hits so newly arrived
-	// messages and older daemons without `/tasks/search` work seamlessly.
-	const matches = useMemo(() => {
-		const map = new Map<string, { agent: string; session: string; snippet: string; match: string; who: string; ts: number }>();
-		for (const m of remoteTasks.hits ?? []) {
-			if (!s.agent(m.agent)) continue;
-			map.set(`${m.agent}:${m.session}`, { agent: m.agent, session: m.session, snippet: m.snippet, match: m.match, who: m.who, ts: m.ts });
-		}
-		for (const m of s.searchSaid(term)) {
-			const key = `${m.agent}:${m.session}`;
-			if (!map.has(key)) map.set(key, m);
-		}
-		return map;
-	}, [term, remoteTasks.hits, s.said, s.agents]);
+	const loading = !s.titled || s.agents.some((a) => !s.conversations.has(a.id)) || manual.loading || convSearch.loading;
+	const matches = convSearch.matches;
 	const shown = useMemo(() => {
 		if (!term) return all;
 		const named: Array<{ r: Row; score: number }> = [];

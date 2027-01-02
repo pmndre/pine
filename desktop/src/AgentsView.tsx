@@ -45,6 +45,7 @@ import {
 	type TriggerSourceItem,
 } from "./agents-view.ts";
 import { store, useModel } from "./model.ts";
+import { useConversationSearch } from "./hooks/use-task-search.ts";
 import { highlightSegments, matchesAllWords } from "./search.ts";
 import { formatElapsed, type SessionSegmentTone } from "./sessions-view.ts";
 import type { Holdings } from "./view-state.ts";
@@ -729,6 +730,8 @@ export interface AgentsBoardProps {
 	searchQuery?: string;
 	onSearchQueryChange?: (query: string) => void;
 	onMatchSummary?: (summary: { shown: number; total: number }) => void;
+	contentMatchedAgents?: ReadonlySet<string>;
+	searchLoading?: boolean;
 	onSelectAgent: (id: string) => void;
 	onSelectJob: (jobId: number) => void;
 	onSelectBoard: (boardId: number, taskId?: number) => void;
@@ -748,6 +751,8 @@ export function AgentsBoard({
 	searchQuery: controlledSearchQuery,
 	onSearchQueryChange,
 	onMatchSummary,
+	contentMatchedAgents,
+	searchLoading = false,
 	loading = false,
 	now = Date.now(),
 	selectedAgentId,
@@ -778,8 +783,8 @@ export function AgentsBoard({
 	const boardsById = useMemo(() => new Map(boards.map((b) => [b.id, b])), [boards]);
 
 	const queryMatchedAgents = useMemo(
-		() => (searching ? agents.filter((a) => matchesAgentCard(a, trimmedQuery, boardsById)) : agents),
-		[agents, searching, trimmedQuery, boardsById],
+		() => (searching ? agents.filter((a) => matchesAgentCard(a, trimmedQuery, boardsById) || Boolean(contentMatchedAgents?.has(a.id))) : agents),
+		[agents, searching, trimmedQuery, boardsById, contentMatchedAgents],
 	);
 
 	const matchesFilter = (a: AgentOpCard) => {
@@ -899,7 +904,7 @@ export function AgentsBoard({
 			{/* Main scrollable topology & operations grid */}
 			<ScrollArea className="min-h-0 flex-1 *:data-[slot=scroll-area-viewport]:scroll-fade">
 				<div className="p-3">
-					{loading && !agents.length ? (
+					{(loading && !agents.length) || (searching && searchLoading && !visibleAgents.length) ? (
 						<div data-slot="agents-view-skeleton" className="grid grid-cols-1 gap-3 @[680px]:grid-cols-2">
 							{[0, 1, 2, 3].map((i) => (
 								<div key={i} className="flex flex-col gap-2 rounded-lg border border-line-soft bg-card p-3">
@@ -1047,6 +1052,12 @@ export function AgentsView({
 	const s = useModel(store);
 	const [filter, setFilterState] = useState<AgentsFilter>(loadAgentsFilter);
 	const [todosByKey, setTodosByKey] = useState<Map<string, readonly Todo[]>>(() => new Map());
+	const convSearch = useConversationSearch(searchQuery, { delay: 120, limit: 100 });
+	const contentMatchedAgents = useMemo(() => {
+		const ids = new Set<string>();
+		for (const hit of convSearch.matches.values()) ids.add(hit.agent);
+		return ids;
+	}, [convSearch.matches]);
 
 	const setFilter = (next: AgentsFilter) => {
 		setFilterState(next);
@@ -1160,6 +1171,8 @@ export function AgentsView({
 			searchQuery={searchQuery}
 			onSearchQueryChange={onSearchQueryChange}
 			onMatchSummary={onMatchSummary}
+			contentMatchedAgents={contentMatchedAgents}
+			searchLoading={convSearch.loading}
 			loading={!seeded}
 			now={now}
 			selectedAgentId={selectedAgentId}
