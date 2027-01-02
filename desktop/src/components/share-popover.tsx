@@ -49,7 +49,6 @@ function ShareCreateBody({
 	tab?: Tab;
 	share?: ConversationShareSummary;
 }) {
-	useModel(tab ?? store);
 	const [chatMode, setChatMode] = useState<ShareRole>(() =>
 		share?.grants.some((g) => g.role === "collaborator")
 			? "collaborator"
@@ -58,32 +57,9 @@ function ShareCreateBody({
 				: "chat",
 	);
 	const [creating, setCreating] = useState(false);
-	const [boardBusy, setBoardBusy] = useState<string | null>(null);
-	const [localBoards, setLocalBoards] = useState<string[] | null>(null);
 	const canNativeShare = canShareText();
 	const ShareGlyph = shareIcon();
-	const exposedBoards = share ? (share.exposedBoards ?? []) : (localBoards ?? []);
-	const availableBoardNames = Array.from(
-		new Set([
-			...(share?.availableAgentBoards ?? []).map((b) => b.name),
-			...(tab?.boards ?? []).filter((b) => b.scope === "agent" && b.name).map((b) => b.name),
-			...exposedBoards,
-		]),
-	).sort((a, b) => a.localeCompare(b));
-
-	const toggleSharedBoard = async (boardName: string, nextChecked: boolean) => {
-		if (boardBusy) return;
-		const next = nextChecked
-			? [...new Set([...exposedBoards, boardName])]
-			: exposedBoards.filter((b) => b !== boardName);
-		setLocalBoards(next);
-		setBoardBusy(boardName);
-		try {
-			await store.setRoomExposedBoards(agent, session, next);
-		} finally {
-			setBoardBusy(null);
-		}
-	};
+	const exposedBoards = share?.exposedBoards ?? [];
 
 	const createLink = async () => {
 		if (creating) return;
@@ -172,24 +148,9 @@ function ShareCreateBody({
 				})}
 			</div>
 
-			{chatMode === "collaborator" && availableBoardNames.length > 0 ? (
-				<div className="flex flex-col gap-1 px-3.5 pb-2.5" data-slot="share-create-boards">
-					<div className="text-[11px] font-medium text-muted-foreground">Also share these boards</div>
-					<div className="flex flex-col gap-1">
-						{availableBoardNames.map((boardName) => {
-							const checked = exposedBoards.includes(boardName);
-							return (
-								<label key={boardName} className="flex cursor-pointer items-center gap-2 rounded-md py-0.5 text-xs text-foreground">
-									<Checkbox
-										checked={checked}
-										disabled={boardBusy === boardName}
-										onCheckedChange={(v) => void toggleSharedBoard(boardName, Boolean(v))}
-									/>
-									<span className="min-w-0 flex-1 truncate">{boardName}</span>
-								</label>
-							);
-						})}
-					</div>
+			{chatMode === "collaborator" && exposedBoards.length > 0 ? (
+				<div className="px-3.5 pb-2 text-[11px] text-muted-foreground">
+					Exposed boards: {exposedBoards.join(", ")}
 				</div>
 			) : null}
 
@@ -571,12 +532,9 @@ export function ParticipantsBody({
 			{availableBoardNames.length > 0 ? (
 				<>
 					<Separator />
-					<div className="flex flex-col gap-1.5 px-3.5 py-2.5" data-slot="shared-boards">
+					<div className="flex flex-col gap-1.5 px-3.5 py-2.5" data-slot="exposed-boards">
 						<div className="text-xs font-medium text-muted-foreground">
-							Shared boards
-						</div>
-						<div className="text-[11px] text-muted-foreground">
-							Collaborators can see and work on checked boards.
+							Exposed boards
 						</div>
 						<div className="flex flex-col gap-1.5 pt-0.5">
 							{availableBoardNames.map((boardName) => {
@@ -593,6 +551,9 @@ export function ParticipantsBody({
 											onCheckedChange={(v) => void toggleExposedBoard(boardName, Boolean(v))}
 										/>
 										<span className="min-w-0 flex-1 truncate">{boardName}</span>
+										<Badge variant="outline" className="shrink-0 text-[10px]">
+											agent
+										</Badge>
 									</label>
 								);
 							})}

@@ -1,10 +1,9 @@
 // Live Guest Tab (`tab.kind === "live-share"`): renders a P2P-shared conversation hosted on
 // another Pine ("viewer" read-only or "chat" with unlocked guest composer and editable display name).
-import { CheckCheckIcon, CheckIcon, ClipboardListIcon, ListChecksIcon, LogOutIcon, PlayIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react";
+import { CheckCheckIcon, CheckIcon, ListChecksIcon, LogOutIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, SparklesIcon, UsersIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { defaultCollaboratorAgentId } from "@/components/board-workers-bar";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EventRow } from "@/components/event-row";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
@@ -215,8 +214,6 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		store.sendLiveShareSeen(share.id, latestTaskId);
 	}, [share?.id, share?.online, share?.revoked, share?.role, isActiveTab, latestTaskId]);
 
-	const [boardCalloutBusy, setBoardCalloutBusy] = useState(false);
-
 	if (!share) {
 		if (s.liveShareJoining.has(shareId)) {
 			return (
@@ -358,59 +355,6 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	};
 
 	const onlineParticipantsCount = participants.filter((p) => p.online !== false).length;
-	const canBoard = s.canLiveShareBoard(share);
-	const remoteBoards = canBoard ? s.liveShareBoardsOf(share.id) : [];
-	const boardUnsettledCount = remoteBoards.reduce(
-		(n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked,
-		0,
-	);
-	const localBoardWorkers = canBoard ? s.remoteBoardWorkersOf(share.id) : [];
-	const activeWorkingWorker = localBoardWorkers.find((w) => w.enabled && w.state === "working");
-	const hasAnyWatchingWorker = localBoardWorkers.some((w) => w.enabled && (w.state === "watching" || w.state === "working"));
-	const idleOpenBoard =
-		canBoard && online
-			? remoteBoards.find((b) => {
-					if (b.counts.open <= 0) return false;
-					const bScope: "local" | "agent" = b.scope === "agent" ? "agent" : "local";
-					return !localBoardWorkers.some((w) => w.enabled && w.boardScope === bScope && w.boardName === (b.name || ""));
-				})
-			: undefined;
-	const defaultWorkerAgent = defaultCollaboratorAgentId(share, idleOpenBoard?.name);
-	const openBoardPanel = (boardId?: number) => {
-		if (boardId !== undefined) tab.boardPicked = boardId;
-		store.setCodeView("board");
-		if (!s.shown("code")) store.open("code");
-	};
-	const enableIdleBoardWorker = async () => {
-		if (!idleOpenBoard || !defaultWorkerAgent || boardCalloutBusy) return;
-		setBoardCalloutBusy(true);
-		try {
-			await store.setRemoteBoardWorker(share.id, {
-				agent: defaultWorkerAgent,
-				board: idleOpenBoard.name || "",
-				scope: idleOpenBoard.scope === "agent" ? "agent" : "local",
-				enabled: true,
-				boardLabel: idleOpenBoard.name || title || "this board",
-			});
-		} finally {
-			setBoardCalloutBusy(false);
-		}
-	};
-	const stopActiveBoardWorker = async () => {
-		if (!activeWorkingWorker || boardCalloutBusy) return;
-		setBoardCalloutBusy(true);
-		try {
-			await store.setRemoteBoardWorker(share.id, {
-				agent: activeWorkingWorker.agentId,
-				board: activeWorkingWorker.boardName,
-				scope: activeWorkingWorker.boardScope,
-				enabled: false,
-				boardLabel: activeWorkingWorker.boardName || title || "this board",
-			});
-		} finally {
-			setBoardCalloutBusy(false);
-		}
-	};
 
 	return (
 		<div data-slot="live-share-tab" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
@@ -432,28 +376,6 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 				</Breadcrumb>
 
 				<div className="flex shrink-0 items-center gap-1.5">
-					{canBoard ? (
-						<Button
-							variant={s.isCodeTabVisible("board") ? "secondary" : "ghost"}
-							size="xs"
-							data-action="live-share-board-toggle"
-							onClick={() => {
-								if (s.shown("code") && s.codeView === "board") store.close("code");
-								else openBoardPanel();
-							}}
-						>
-							{activeWorkingWorker ? <Spinner data-icon="inline-start" /> : <ClipboardListIcon data-icon="inline-start" />}
-							Board
-							{hasAnyWatchingWorker && !activeWorkingWorker ? (
-								<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
-							) : null}
-							{boardUnsettledCount > 0 ? (
-								<Badge variant="secondary" className="ml-0.5 h-4 px-1 text-[10px]">
-									{boardUnsettledCount}
-								</Badge>
-							) : null}
-						</Button>
-					) : null}
 					<Button
 						variant={s.isCodeTabVisible("canvas") ? "secondary" : "ghost"}
 						size="xs"
@@ -512,69 +434,6 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 					/>
 				</div>
 			</div>
-
-			{/* In-room shared board callout: 1-click opt-in when open tasks wait, or live status + Stop when working */}
-			{idleOpenBoard && defaultWorkerAgent && !s.isCodeTabVisible("board") ? (
-				<div
-					data-slot="live-share-board-callout"
-					className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-4 py-2 text-xs"
-				>
-					<div className="flex min-w-0 items-center gap-2">
-						<ClipboardListIcon className="size-3.5 shrink-0 text-info" />
-						<span className="min-w-0 text-foreground">
-							<strong>{plural(idleOpenBoard.counts.open, "open task")}</strong>
-							{idleOpenBoard.name ? ` on “${idleOpenBoard.name}”` : " on the shared board"}
-							<span className="text-muted-foreground"> — {defaultWorkerAgent} isn&apos;t watching yet</span>
-						</span>
-					</div>
-					<div className="flex shrink-0 items-center gap-1.5">
-						<Button
-							size="xs"
-							variant="default"
-							data-action="callout-enable-board-worker"
-							disabled={boardCalloutBusy}
-							onClick={() => void enableIdleBoardWorker()}
-						>
-							{boardCalloutBusy ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
-							Let {defaultWorkerAgent} work on this board
-						</Button>
-						<Button size="xs" variant="ghost" onClick={() => openBoardPanel(idleOpenBoard.id)}>
-							Open board
-						</Button>
-					</div>
-				</div>
-			) : activeWorkingWorker && !s.isCodeTabVisible("board") ? (
-				<div
-					data-slot="live-share-board-working"
-					className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-4 py-1.5 text-xs"
-				>
-					<div className="flex min-w-0 items-center gap-2">
-						<Spinner className="size-3.5 shrink-0 text-info" />
-						<span className="min-w-0 truncate text-foreground">
-							<strong>{activeWorkingWorker.agentId}</strong> is working
-							{activeWorkingWorker.activeTaskId ? ` on #${activeWorkingWorker.activeTaskId}` : " on the shared board"}
-							{activeWorkingWorker.activeTaskLabel ? (
-								<span className="text-muted-foreground"> — {activeWorkingWorker.activeTaskLabel}</span>
-							) : null}
-						</span>
-					</div>
-					<div className="flex shrink-0 items-center gap-1.5">
-						<Button size="xs" variant="ghost" onClick={() => openBoardPanel()}>
-							Open board
-						</Button>
-						<Button
-							size="xs"
-							variant="destructive"
-							data-action="callout-stop-board-worker"
-							disabled={boardCalloutBusy}
-							onClick={() => void stopActiveBoardWorker()}
-						>
-							<SquareIcon data-icon="inline-start" />
-							Stop
-						</Button>
-					</div>
-				</div>
-			) : null}
 
 			{/* Main body: clean chat stream (Participants lives in CodePanel > Participants) */}
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

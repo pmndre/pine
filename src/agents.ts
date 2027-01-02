@@ -977,8 +977,6 @@ export interface SubmitOptions {
 	designChips?: SentDesignChip[];
 	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
 	canvasTarget?: CanvasTargetRef;
-	/** Local-owner-consented autonomous worker scope: confines tools strictly to workspace + this one remote shared board. */
-	remoteBoardScope?: { shareId: string; boardName: string; boardScope: "local" | "agent" };
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -1056,18 +1054,6 @@ export function guestShareProfile(agent?: Pick<AgentConfig, "tools">, hasSandbox
 	let tools = [...new Set(configured.filter((t) => BUILTIN_TOOLS.includes(t)))];
 	if (!hasSandbox) tools = tools.filter((t) => t !== "bash");
 	return { tools, mcp: {}, delegates: [], subagents: false, publish: [], stateWrite: false, board: false, leaf: true };
-}
-
-/**
- * Capability profile for a local-owner-consented collaborator shared-board auto-work turn:
- * strictly workspace-confined built-in tools + scoped board tools for that single remote board,
- * zero MCP servers, zero delegates, zero subagents, zero bus publish, zero state writes.
- */
-export function remoteBoardWorkerProfile(agent?: Pick<AgentConfig, "tools">, hasSandbox = true): Profile {
-	const configured = agent?.tools ?? DEFAULT_TOOLS;
-	let tools = [...new Set(configured.filter((t) => BUILTIN_TOOLS.includes(t)))];
-	if (!hasSandbox) tools = tools.filter((t) => t !== "bash");
-	return { tools, mcp: {}, delegates: [], subagents: false, publish: [], stateWrite: false, board: true, leaf: false };
 }
 
 /**
@@ -1339,8 +1325,6 @@ export interface Live {
 	leaf?: boolean;
 	/** Isolated sandboxed guest-agent session (`share-<grantId>~u`): workspace-confined tools, no USER.md/MEMORY.md/shared files. */
 	guestShare?: boolean;
-	/** Local-owner-consented autonomous remote board worker scope: workspace-confined + strictly bound to one remote shared board. */
-	remoteBoardScope?: { shareId: string; boardName: string; boardScope: "local" | "agent" };
 	/** A sub-agent's own model ("provider/id") and reasoning level, where the conversation that started it chose them. Not set: the agent's. */
 	model?: string;
 	thinking?: string;
@@ -3578,7 +3562,6 @@ export class AgentManager {
 				references: references ?? (o.requeued ? o.preservedMeta?.references : undefined),
 				designChips: designChips ?? (o.requeued ? o.preservedMeta?.designChips : undefined),
 				...(o.canvasTarget ? { canvasTarget: o.canvasTarget } : {}),
-				...(o.remoteBoardScope ? { remoteBoardScope: o.remoteBoardScope } : {}),
 				body: body ?? (o.requeued ? o.preservedMeta?.body : undefined),
 				trust,
 				tainted: o.tainted,
@@ -7434,20 +7417,9 @@ export class AgentManager {
 	async cleanupRemoteShareSessions(shareId: string): Promise<number> {
 		if (!shareId) return 0;
 		const roomSess = sessionKey(`room-${shareId}`);
-		const boardPrefix = `${roomSess}--b-`;
 		let gone = 0;
 		for (const agent of Object.values(this.cfg.agents)) {
-			const extraBoardSessions = this.tasks
-				.sessions(agent.id)
-				.map((s) => s.session)
-				.filter((s) => s.startsWith(boardPrefix));
-			const targets = [
-				roomSess,
-				`${roomSess}~safe`,
-				`${roomSess}~manual`,
-				`share-${shareId}-${agent.id}~u`,
-				...extraBoardSessions,
-			];
+			const targets = [roomSess, `${roomSess}~safe`, `${roomSess}~manual`, `share-${shareId}-${agent.id}~u`];
 			for (const sess of targets) {
 				try {
 					if ((await this.removeSession(agent.id, sess)).removed) gone++;
@@ -7477,7 +7449,7 @@ export class AgentManager {
 	private isInternalRoomSessionActive(agentId: string, session: string): boolean {
 		const base = session.replace(/~[^~]+$/, "");
 		if (base.startsWith("room-live-")) {
-			const shareId = base.slice("room-".length).replace(/--b-[a-f0-9]+$/, "");
+			const shareId = base.slice("room-".length);
 			return Boolean(this.remoteShares?.hasShare(shareId));
 		}
 		if (isGuestShareSession(session)) {
@@ -8996,7 +8968,7 @@ export class AgentManager {
 			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; scope: DesignScope; root: string; args: any; tool: string }>();
 			const canvasWrites = new Map<string, { id: string; rel: string; session: string }>();
 			type InstructionTarget = { key: string; file: string; scope: InstructionScope; fullPath: string };
-			const trackInstructions = live.trust === "owner" && !live.leaf && !live.guestShare && !live.remoteBoardScope && !isA2ASession(live.key);
+			const trackInstructions = live.trust === "owner" && !live.leaf && !live.guestShare && !isA2ASession(live.key);
 			const instructionTargets: InstructionTarget[] = trackInstructions
 				? [
 						...WORKSPACE_FILES.map((file) => ({ key: instructionUpdateKey({ file, scope: "workspace" }), file, scope: "workspace" as const, fullPath: path.join(agent.workspace, file) })),
@@ -12202,100 +12174,6 @@ export class AgentManager {
 	}
 
 	/**
-	 * Run a local-owner-consented autonomous worker turn scoped strictly to one remote shared board
-	 * and the agent's own workspace (`level: "safe"`, pre-tainted, workspace-confined roots, zero private
-	 * MCPs/memory/other boards).
-	 */
-	async runRemoteBoardWorkerTurn(opts: {
-		shareId: string;
-		hostName: string;
-		boardName: string;
-		boardScope: "local" | "agent";
-		boardLabel: string;
-		agent: string;
-		prompt: string;
-		signal: AbortSignal;
-	}): Promise<{ taskId: number; runKey: string; answer: string; status: Task["status"]; error?: string }> {
-		const agent = this.cfg.agents[opts.agent];
-		if (!agent) throw new PeerError("bad_request", `unknown agent "${opts.agent}"`);
-		if (opts.signal.aborted) throw new PeerError("denied", "board worker cancelled");
-		const boardTag = createHash("sha256").update(`${opts.boardScope}:${opts.boardName}`).digest("hex").slice(0, 8);
-		const session = sessionKey(`room-${opts.shareId}--b-${boardTag}`);
-		this.nameSession(agent.id, session, `${opts.hostName} · ${opts.boardLabel}`);
-		const task = this.submit({
-			agent: agent.id,
-			session,
-			prompt: opts.prompt,
-			shown: `Work on shared board "${opts.boardLabel}" (${opts.hostName})`,
-			kind: "prompt",
-			trust: "owner",
-			level: "safe",
-			tainted: `collaborator shared board "${opts.boardLabel}" on ${opts.hostName}`,
-			canvasTarget: { kind: "remote", shareId: opts.shareId },
-			remoteBoardScope: {
-				shareId: opts.shareId,
-				boardName: opts.boardName,
-				boardScope: opts.boardScope,
-			},
-			label: truncate(`Board ${opts.boardLabel}: auto-work`, 80),
-		});
-		this.remoteShares?.registerBoardWorkerRun(opts.shareId, opts.boardScope, opts.boardName, agent.id, String(task.id));
-		const onAbort = () => this.cancel(task.id);
-		opts.signal.addEventListener("abort", onAbort, { once: true });
-		try {
-			const res = await this.wait(task.id);
-			return {
-				taskId: task.id,
-				runKey: String(task.id),
-				answer: res.text,
-				status: res.status,
-				...(res.error ? { error: res.error } : {}),
-			};
-		} finally {
-			opts.signal.removeEventListener("abort", onAbort);
-		}
-	}
-
-	/**
-	 * Run a host-owner-consented autonomous worker turn on a shared board in a shared room.
-	 */
-	async runHostBoardWorkerTurn(opts: {
-		agent: string;
-		session: string;
-		boardLabel: string;
-		prompt: string;
-		tainted?: string;
-		signal: AbortSignal;
-	}): Promise<{ taskId: number; answer: string; status: Task["status"]; error?: string }> {
-		const agent = this.cfg.agents[opts.agent];
-		if (!agent) throw new Error(`unknown agent "${opts.agent}"`);
-		if (opts.signal.aborted) throw new Error("board worker cancelled");
-		const task = this.submit({
-			agent: agent.id,
-			session: opts.session,
-			prompt: opts.prompt,
-			shown: `Work on shared board "${opts.boardLabel}"`,
-			kind: "prompt",
-			trust: "owner",
-			...(opts.tainted ? { tainted: opts.tainted } : {}),
-			label: truncate(`Board ${opts.boardLabel}: auto-work`, 80),
-		});
-		const onAbort = () => this.cancel(task.id);
-		opts.signal.addEventListener("abort", onAbort, { once: true });
-		try {
-			const res = await this.wait(task.id);
-			return {
-				taskId: task.id,
-				answer: res.text,
-				status: res.status,
-				...(res.error ? { error: res.error } : {}),
-			};
-		} finally {
-			opts.signal.removeEventListener("abort", onAbort);
-		}
-	}
-
-	/**
 	 * Fan out a human message in a shared `"chat"` room to other room agents:
 	 * - Any room agent explicitly `@`-mentioned anywhere in `text` runs with `directMention: true` (`ambient: false`, forced reply).
 	 * - Other room agents (when `!opts.onlyMentioned`) run with `ambient: true` (strict `NO_REPLY` default, zero phantom Working spinner).
@@ -13061,16 +12939,6 @@ export class AgentManager {
 			}
 			return guestShareProfile(agent, hasSandbox);
 		}
-		// Local-owner-consented remote shared-board worker turn: strictly workspace tools + scoped remote board tools.
-		if (task?.meta.remoteBoardScope) {
-			const hasSandbox = sandboxAvailable();
-			const configured = agent.tools ?? DEFAULT_TOOLS;
-			if (!hasSandbox && configured.includes("bash")) {
-				if (!this.warnedNoSandbox.has(agent.id)) this.log.warn(`agent ${agent.id}: no OS sandbox on this machine, so remote board worker runs get no shell`);
-				this.warnedNoSandbox.add(agent.id);
-			}
-			return remoteBoardWorkerProfile(agent, hasSandbox);
-		}
 		// Isolated P2P A2A v1.0 tasks (`a2a-<taskId>~u`): safe-by-default zero tools, explicit opt-in via `a2a.tools`,
 		// never inheriting `agent.untrusted.*` and never escalating beyond the agent's own configured tools.
 		if (task && isA2ASession(task.session)) {
@@ -13180,11 +13048,9 @@ export class AgentManager {
 		const sessionDir = ephemeral ? path.join(agent.dir, "sessions", "_tasks", String(task.id)) : path.join(agent.dir, "sessions", task.session);
 		fs.mkdirSync(sessionDir, { recursive: true });
 		const guestShare = Boolean(task.meta.guestShare || isGuestShareSession(task.session));
-		const remoteBoardScope = task.meta.remoteBoardScope;
-		const workspaceConfined = Boolean(guestShare || remoteBoardScope);
 		const isA2A = isA2ASession(task.session);
 		const profile = this.profileFor(agent, trust, task);
-		const roots = workspaceConfined ? guestShareRoots(cfg, agent) : rootsFor(cfg, agent);
+		const roots = guestShare ? guestShareRoots(cfg, agent) : rootsFor(cfg, agent);
 		// Isolated external A2A sessions (`a2a-<taskId>~u`) must never read owner-private USER.md,
 		// shared home instruction files, or workspace MEMORY.md (even when the main agent opts in).
 		if (isA2A) {
@@ -13201,7 +13067,7 @@ export class AgentManager {
 			}
 		}
 		// Session-scoped designs and canvases live under `conversations/<session>/` and are writable only by that conversation.
-		if (trust === "owner" && !workspaceConfined) {
+		if (trust === "owner" && !guestShare) {
 			const permSess = this.permSession(task);
 			const sessDesigns = realish(sessionDesignsDir(agent, permSess));
 			const sessCanvases = realish(sessionCanvasesDir(agent, permSess));
@@ -13214,7 +13080,7 @@ export class AgentManager {
 		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
 		// Open only the skill folders read-only in the sandbox, never the rest of packages/ or another agent's packages.
 		const installed = await loadedFor(cfg, agent);
-		if (!workspaceConfined) {
+		if (!guestShare) {
 			for (const dir of installed.skills.map(realish)) {
 				if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
 				if (!roots.read.includes(dir)) roots.read.push(dir);
@@ -13222,13 +13088,13 @@ export class AgentManager {
 		}
 		// Standard cross-tool skills (~/.agents/skills and opened folder .agents/skills, .claude/skills), read-only in the sandbox.
 		const standard = standardSkillPaths(cfg, agent, folder);
-		if (!workspaceConfined) {
+		if (!guestShare) {
 			for (const dir of standard.sandboxReadRoots) {
 				if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
 				if (!roots.read.includes(dir)) roots.read.push(dir);
 			}
 		}
-		if (folder && !workspaceConfined) {
+		if (folder && !guestShare) {
 			roots.cwd = roots.folder = folder;
 			roots.read.push(folder);
 			roots.write.push(folder);
@@ -13250,13 +13116,12 @@ export class AgentManager {
 			board: (ephemeral && trust === "owner" && task.meta.board) || `${agent.id}:${this.permSession(task)}`,
 			boardSeen: new Map(this.shownWith(task)),
 			steering: [],
-			folder: workspaceConfined ? undefined : folder,
+			folder: guestShare ? undefined : folder,
 			ephemeral,
 			unattended: this.isUnattendedTask(task),
 			headless: this.isHeadlessTask(task),
 			trust: guestShare ? "untrusted" : trust,
 			guestShare,
-			...(remoteBoardScope ? { remoteBoardScope } : {}),
 			cap: trust === "owner" ? task.meta.level : undefined,
 			runtime: undefined,
 			session: undefined,
@@ -13295,8 +13160,8 @@ export class AgentManager {
 		const acpModel = String(model?.provider ?? "").startsWith(ACP_PREFIX);
 		const core = this.coreExtension(agent, live, profile, roots, acpModel);
 		const hasMcp = Object.keys(profile.mcp).length > 0;
-		// Families (src/catalogue.ts): one declared tool per group of tools (omitted for workspace-confined remote board workers).
-		const fam = short(live.trust) && !remoteBoardScope ? families({ servers: Object.entries(profile.mcp).map(([name, server]) => ({ name, namespace: mcpNamespace(name), kind: server.pine, about: server.description })), leaf: profile.leaf }) : undefined;
+		// Families (src/catalogue.ts): one declared tool per group of tools.
+		const fam = short(live.trust) ? families({ servers: Object.entries(profile.mcp).map(([name, server]) => ({ name, namespace: mcpNamespace(name), kind: server.pine, about: server.description })), leaf: profile.leaf }) : undefined;
 		// Built-in internal pi patch extensions (src/patches/): bridge upstream pi gaps until pi ships them natively.
 		const patchExtensions = acpModel
 			? []
@@ -13350,7 +13215,7 @@ export class AgentManager {
 			: [];
 		const bundledSkills = bundledSkillDirsFor(cfg, agent);
 		// Precedence order (nearest wins): conversation -> project -> agent -> global -> installed extensions -> ~/.agents/skills -> trusted workspace -> bundled pine skills.
-		const orderedSkillPaths = workspaceConfined
+		const orderedSkillPaths = guestShare
 			? [...ownSkillsDir, ...agent.skills]
 			: [
 					...localDir,
@@ -13394,7 +13259,7 @@ export class AgentManager {
 					// prompt that defeats cache-preserving mid-session tool changes.
 					systemPromptOverride: (base: string | undefined) => `${base ?? basePrompt(this.cfg, agent, trust, guestShare, Boolean(live.headless))}\n\n${fixed}`,
 					extensionFactories,
-					additionalExtensionPaths: workspaceConfined || isA2A ? [] : [...cfg.extensions, ...agent.extensions, ...installed.extensions],
+					additionalExtensionPaths: guestShare || isA2A ? [] : [...cfg.extensions, ...agent.extensions, ...installed.extensions],
 					// Disable pi's ambient skill walking (parent dirs, ~/.pi, unconditional ~/.agents/skills)
 					// and supply pine's exact ordered, validated skill paths instead.
 					noSkills: true,
@@ -13403,7 +13268,7 @@ export class AgentManager {
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
 					// Exactly the files pine names, read safely with symlink containment: pi's own search would also take what lies in
 					// the folders above.
-					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder, workspaceConfined || isA2A).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
+					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder, guestShare || isA2A).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
 				},
 			});
 			const thinkingLevel = (live.thinking ?? (trust === "owner" ? this.sessionThinking(agent.id, this.permSession(task)) : undefined) ?? agent.thinking) as any;
@@ -14249,7 +14114,7 @@ export class AgentManager {
 		const base = session.replace(/~[^~]+$/, "");
 		const clean = sessionKey(base);
 		if (clean.startsWith("room-live-") || clean.startsWith("room-")) {
-			const shareId = clean.slice("room-".length).replace(/--b-[a-f0-9]+$/, "");
+			const shareId = clean.slice("room-".length);
 			if (shareId && this.remoteShares?.hasShare(shareId)) {
 				return { kind: "remote", shareId };
 			}
@@ -14263,11 +14128,6 @@ export class AgentManager {
 	 */
 	remoteBoardShareOf(agentId: string, session: string, task?: Task): string | undefined {
 		if (!task || task.meta.trust !== "owner" || task.meta.leaf) return undefined;
-		if (task.meta.remoteBoardScope) {
-			return this.remoteShares?.canCollaborateBoard(task.meta.remoteBoardScope.shareId, agentId)
-				? task.meta.remoteBoardScope.shareId
-				: undefined;
-		}
 		const target = this.canvasTargetOf(agentId, session, task);
 		if (target.kind !== "remote") return undefined;
 		return this.remoteShares?.canCollaborateBoard(target.shareId, agentId) ? target.shareId : undefined;
@@ -14491,18 +14351,17 @@ export class AgentManager {
 		// The sandbox of a session: made anew for each command, because access granted to the session
 		// is part of it, and so is the variant the run is in at that moment.
 		let network = false;
-		const confined = Boolean(live.guestShare || live.remoteBoardScope);
-		const sandboxAgent = confined ? guestShareSandboxAgent(agent) : agent;
+		const sandboxAgent = live.guestShare ? guestShareSandboxAgent(agent) : agent;
 		// Where the call works with the owner's account ("auto", "bypass") there is no sandbox: an empty prefix.
 		// What the agent's event sources received is its to read. Looked up for every call: a
 		// subscription made a moment ago counts, and one that has ended no longer does.
 		const sourceFiles = () => {
-			roots.sources = confined || isA2ASession(live.key) ? [] : received(cfg, roots, this.sources?.filesFor(agent.id) ?? []);
+			roots.sources = live.guestShare || isA2ASession(live.key) ? [] : received(cfg, roots, this.sources?.filesFor(agent.id) ?? []);
 			const pid = String(live.session?.model?.provider ?? "").startsWith(ACP_PREFIX) ? piSessionId(live.session) : undefined;
 			roots.acpRead = pid ? this.acp.readableDirs(pid) : [];
 		};
 		sourceFiles();
-		const jail = sandboxed ? (variant: SandboxVariant = live.variant(), tag?: string) => (isOpen(variant) ? [] : (sourceFiles(), sandboxArgv(cfg, sandboxAgent, roots, variant, confined ? false : network, tag))) : undefined;
+		const jail = sandboxed ? (variant: SandboxVariant = live.variant(), tag?: string) => (isOpen(variant) ? [] : (sourceFiles(), sandboxArgv(cfg, sandboxAgent, roots, variant, live.guestShare ? false : network, tag))) : undefined;
 		/** Whether the call that is about to run meets a sandbox. */
 		const boxed = () => Boolean(jail) && !isOpen(live.variant());
 		// Its own memory and instructions (MEMORY.md, AGENTS.md, SOUL.md, TOOLS.md; for the main agent the
@@ -14537,7 +14396,7 @@ export class AgentManager {
 		sync();
 		live.sandboxed = sandboxed;
 		live.syncGrants = sync;
-		live.network = () => !confined && (!sandboxed || agent.sandbox.network || network || live.wide());
+		live.network = () => !live.guestShare && (!sandboxed || agent.sandbox.network || network || live.wide());
 		live.readFile = async (given, max, signal) => {
 			// The same early word as the read tool gives; in a mode without a sandbox it is the check itself.
 			const why = checkPath(roots, "read", given, roots.cwd, live.variant());
@@ -15095,7 +14954,7 @@ export class AgentManager {
 			if (profile.tools.includes("bash")) {
 				// Replace pi's shell tool with one that runs every command inside the sandbox, with a clean environment.
 				const wrapCommand = (command: string, tag?: string) => `${this.programs.note(live.perm)}${boxed() ? `exec ${jail!(undefined, tag).map(shq).join(" ")} ${shq(bin("bash"))} -c ${shq(command)}` : command}`;
-				const runEnv = (env: NodeJS.ProcessEnv = {}) => this.programs.env(boxed() && !confined ? this.openerEnv(live, "your command", shellEnv(sandboxAgent, roots, env, live.wide())) : shellEnv(sandboxAgent, roots, env, live.wide()));
+				const runEnv = (env: NodeJS.ProcessEnv = {}) => this.programs.env(boxed() && !live.guestShare ? this.openerEnv(live, "your command", shellEnv(sandboxAgent, roots, env, live.wide())) : shellEnv(sandboxAgent, roots, env, live.wide()));
 				const bash = createBashTool(roots.cwd, {
 					spawnHook: ({ command, cwd, env }: any) => ({
 						// Before the sandbox, the shell notes its process group: what the command leaves running is found by it.
@@ -15830,7 +15689,7 @@ export class AgentManager {
 				const action = classify(tool, input, {
 					roots,
 					cwd: roots.cwd,
-					shellReaches: !confined && (!sandboxed || agent.sandbox.network || network || live.wide()),
+					shellReaches: !live.guestShare && (!sandboxed || agent.sandbox.network || network || live.wide()),
 					tainted: false,
 					router: live.routers?.has(tool),
 					mcp: server !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true || (simTool !== undefined && SIM_LOOK.includes(simTool)), watched: false } : undefined,
@@ -16151,7 +16010,7 @@ export class AgentManager {
 		// and <cwd> move to the opening message.
 		const own: string[] = [];
 		const stripped = stripSystemContext(topLevel ? payload.system : text(payload.messages[at].content));
-		const nowFiles = this.fileTexts(agent, live.folder, Boolean(live.guestShare || live.remoteBoardScope || isA2ASession(live.key)));
+		const nowFiles = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const files = Object.entries(nowFiles);
 		const ownMemory = topLevel ? realish(path.join(agent.workspace, "MEMORY.md")) : "";
 		const staticNow = topLevel ? formatContext(files.filter(([f]) => realish(f) !== ownMemory)) : "";
@@ -16633,7 +16492,7 @@ export class AgentManager {
 		if (!kept?.files) return;
 		const target = given.startsWith("~/") ? path.join(os.homedir(), given.slice(2)) : given;
 		const file = realish(path.isAbsolute(target) ? target : path.join(live.folder ?? agent.workspace, target));
-		for (const f of this.instructionFiles(agent, live.folder, Boolean(live.guestShare || live.remoteBoardScope || isA2ASession(live.key)))) {
+		for (const f of this.instructionFiles(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)))) {
 			if (realish(f) !== file) continue;
 			const content = this.readInstructionFile(agent, live.folder, f);
 			if (content !== undefined) this.kv.set(name, { ...kept, files: { ...kept.files, [f]: content } });
@@ -16689,7 +16548,7 @@ export class AgentManager {
 	private seedFiles(agent: AgentConfig, live: Live): void {
 		const name = `prefix:${agent.id}:${live.key}`;
 		if (this.kv.get<{ files?: Record<string, string> }>(name)?.files) return;
-		this.kv.set(name, { files: this.fileTexts(agent, live.folder, Boolean(live.guestShare || live.remoteBoardScope || isA2ASession(live.key))) });
+		this.kv.set(name, { files: this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key))) });
 	}
 
 	/** The conversation has been told what its instruction files gained: from here on, only what comes after that is news. */
@@ -16698,7 +16557,7 @@ export class AgentManager {
 		const name = `prefix:${agent.id}:${live.key}`;
 		const kept = this.kv.get<{ files: Record<string, string> }>(name);
 		if (!kept?.files) return;
-		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || live.remoteBoardScope || isA2ASession(live.key)));
+		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const acp = this.isAcp(live);
 		// What was told is what the conversation knows from now on: a file as it reads now, and one that is gone as gone.
 		// A file the instructions are taken anew for was not told: steady() sees to it (on ACP steady() never runs, so all changes are told).
@@ -16714,7 +16573,7 @@ export class AgentManager {
 		const acp = this.isAcp(live);
 		// On HTTP, a missing `head` (e.g. after setFolder or switching from ACP) means steady() will send fresh files anew.
 		if (!kept?.files || (!acp && typeof kept.head !== "string")) return [];
-		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || live.remoteBoardScope || isA2ASession(live.key)));
+		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const lines: string[] = [];
 		const shared = sharedFiles(this.cfg);
 		const ownDirs = [realish(agent.workspace), realish(agent.dir)];

@@ -47,26 +47,6 @@ import {
 } from "./a2a-webrtc.ts";
 import { type BoardItem, type BoardProgress, type Counts, normalizeBoardArtifacts } from "./boards.ts";
 import {
-	type BoardWorkerRuntime,
-	type BoardWorkerState,
-	boardWorkerKey,
-	canStartBoardWorkerTurn,
-	computeBoardWorkerState,
-	emptyBoardWorkerRuntime,
-	formatBoardWorkerPrompt,
-	isRemoteBoardWorkerAuthorized,
-	markBoardWorkerFailed,
-	markBoardWorkerFinished,
-	markBoardWorkerStarted,
-	normalizeBoardWorkerScope,
-	readyTasksForAgent,
-	readyTasksSignature,
-	type RemoteBoardWorkerConfig,
-	type RemoteBoardWorkerStatus,
-	resetBoardWorkerRuntime,
-	type RoomBoardWorkerInfo,
-} from "./remote-board-worker.ts";
-import {
 	extractMentionedHandles,
 	formatHotRoomInstruction,
 	isShareRole,
@@ -144,8 +124,6 @@ export interface RemoteShareRecord {
 	ownerPeer?: boolean;
 	/** Host-declared list of `scope: "agent"` boards explicitly exposed in this shared room. */
 	exposedBoards?: string[];
-	/** Local-only owner consent for local agents to work autonomously on specific shared boards in this room. */
-	boardWorkers?: RemoteBoardWorkerConfig[];
 	addedAt: number;
 	lastSeenAt: number;
 	revoked?: boolean;
@@ -171,8 +149,6 @@ export interface RemoteShareSummary {
 	boardAccess?: "owner" | "collaborator" | "none";
 	/** `scope: "agent"` boards exposed in this room by the host. */
 	exposedBoards?: string[];
-	/** Local agents configured to work autonomously on shared boards in this room. */
-	boardWorkers?: RemoteBoardWorkerStatus[];
 	addedAt: number;
 	lastSeenAt: number;
 	online: boolean;
@@ -238,17 +214,6 @@ export interface RemoteShareProvider {
 		ambient?: boolean;
 		onSpoke?: () => void;
 	}): Promise<{ answer: string; taskId: number; silent?: boolean; toolImages?: string[] }>;
-	/** Run a local-owner-consented autonomous worker turn scoped strictly to one remote shared board. */
-	runBoardWorkerTurn?(opts: {
-		shareId: string;
-		hostName: string;
-		boardName: string;
-		boardScope: "local" | "agent";
-		boardLabel: string;
-		agent: string;
-		prompt: string;
-		signal: AbortSignal;
-	}): Promise<{ taskId: number; runKey: string; answer: string; status: string; error?: string }>;
 	/** Called when the owner leaves a remote live room so internal backing sessions can be removed immediately. */
 	onLeft?(shareId: string): void;
 	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler for guest-brought room agents. */
@@ -332,11 +297,6 @@ export class RemoteShareManager {
 	private materializedArtifacts = new Set<string>();
 	private activeBoardRuns = new Map<string, Set<string>>();
 	private claimedItemShares = new Map<string, Map<number, string>>();
-	private boardWorkerRuntime = new Map<string, BoardWorkerRuntime>();
-	private boardWorkerAbort = new Map<string, AbortController>();
-	private boardWorkerTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	private boardWorkerRunKeys = new Map<string, string>();
-	private boardRunTracker = new Map<string, { claimedId?: number; settledOutcome?: "done" | "failed" | "blocked" | "open" }>();
 	private boardCacheDir: string;
 	private boardCache = new Map<string, Map<string, CachedRemoteBoard>>();
 	private boardCacheRefresh = new Map<string, ReturnType<typeof setTimeout>>();
@@ -397,30 +357,6 @@ export class RemoteShareManager {
 					const broughtAgents = Array.isArray(s.broughtAgents)
 						? s.broughtAgents.filter((a): a is string => typeof a === "string" && a.length > 0)
 						: undefined;
-					const boardWorkers = Array.isArray(s.boardWorkers)
-						? s.boardWorkers
-								.filter(
-									(w): w is RemoteBoardWorkerConfig =>
-										Boolean(
-											w &&
-												typeof w.agentId === "string" &&
-												w.agentId.length > 0 &&
-												typeof w.boardName === "string" &&
-												(w.boardScope === "local" || w.boardScope === "agent") &&
-												typeof w.enabled === "boolean",
-										),
-								)
-								.map((w) => {
-									const norm = normalizeBoardWorkerScope(w.boardName, w.boardScope);
-									return {
-										agentId: w.agentId,
-										boardName: norm.boardName,
-										boardScope: norm.boardScope,
-										enabled: w.enabled,
-										enabledAt: typeof w.enabledAt === "number" ? w.enabledAt : Date.now(),
-									};
-								})
-						: undefined;
 					this.shares.set(s.id, {
 						...s,
 						role: s.role,
@@ -428,7 +364,6 @@ export class RemoteShareManager {
 						remoteSession: typeof s.remoteSession === "string" ? s.remoteSession : "",
 						title: typeof s.title === "string" && s.title ? s.title : s.remoteAgent,
 						...(broughtAgents?.length ? { broughtAgents } : {}),
-						...(boardWorkers?.length ? { boardWorkers } : {}),
 					});
 				}
 			}
@@ -469,7 +404,6 @@ export class RemoteShareManager {
 
 	private toSummary(rec: RemoteShareRecord, includeSnapshot = false): RemoteShareSummary {
 		const boardAccess = this.boardAccessOf(rec.id);
-		const boardWorkers = this.boardWorkersOf(rec);
 		return {
 			id: rec.id,
 			role: rec.role,
@@ -485,7 +419,6 @@ export class RemoteShareManager {
 			...(this.isOwnerPeerBoardHost(rec.id) ? { ownerPeer: true } : {}),
 			...(boardAccess !== "none" ? { boardAccess } : {}),
 			...(rec.exposedBoards?.length ? { exposedBoards: rec.exposedBoards } : {}),
-			...(boardWorkers.length ? { boardWorkers } : {}),
 			addedAt: rec.addedAt,
 			lastSeenAt: rec.lastSeenAt,
 			online: this.isOnline(rec.id),
@@ -580,7 +513,6 @@ export class RemoteShareManager {
 				title: info?.title || snapshot.title || snapshot.agent.id,
 				agentMeta: info?.agent ?? snapshot.agent,
 				...(existing?.broughtAgents?.length ? { broughtAgents: existing.broughtAgents } : {}),
-				...(existing?.boardWorkers?.length ? { boardWorkers: existing.boardWorkers } : {}),
 				...(typeof info?.ownerRoom === "boolean" ? { ownerRoom: info.ownerRoom } : {}),
 				...(typeof info?.ownerPeer === "boolean" ? { ownerPeer: info.ownerPeer } : {}),
 				...(Array.isArray(info?.exposedBoards) && info.exposedBoards.length
@@ -608,7 +540,6 @@ export class RemoteShareManager {
 						.catch(() => {});
 				}
 			}
-			this.syncBoardWorkersOnConnect(id);
 			return this.toSummary(rec, true);
 		} catch (err) {
 			if (channel) channel.close();
@@ -710,7 +641,6 @@ export class RemoteShareManager {
 							.catch(() => {});
 					}
 				}
-				this.syncBoardWorkersOnConnect(rec.id);
 				return channel;
 			} catch (err) {
 				stream.destroy();
@@ -1096,7 +1026,6 @@ export class RemoteShareManager {
 					rec.revoked = true;
 					rec.ownerRoom = false;
 					rec.ownerPeer = false;
-					this.disarmBoardWorkers(id, { remove: true, notifyHost: false });
 					try {
 						this.provider?.a2a?.cancelGrant(`remote-share:${id}`);
 					} catch {}
@@ -1128,7 +1057,6 @@ export class RemoteShareManager {
 					if (exposedBoards !== undefined) {
 						rec.exposedBoards = exposedBoards.length ? exposedBoards : undefined;
 					}
-					const prevBrought = rec.broughtAgents ? [...rec.broughtAgents] : [];
 					if (!shareRoleCanChat(rec.role)) {
 						rec.broughtAgents = undefined;
 					} else if (agents && rec.broughtAgents?.length) {
@@ -1143,7 +1071,6 @@ export class RemoteShareManager {
 					if (!canBoard) {
 						this.activeBoardRuns.delete(id);
 					}
-					this.reconcileBoardWorkers(rec, prevBrought);
 					if (rec.lastSnapshot) {
 						const boardsPatch = !canBoard
 							? { boards: undefined }
@@ -1237,22 +1164,6 @@ export class RemoteShareManager {
 					} else {
 						this.scheduleBoardCacheRefresh(id, board.boardName, scope);
 					}
-					if (board.what === "posted" || board.what === "released" || board.what === "settled") {
-						this.wakeBoardWorkersForBoard(id, board.boardName, scope);
-					}
-					return;
-				}
-				if (method === "share.board_workers" && params && typeof params === "object") {
-					const p = params as { boardWorkers?: unknown };
-					const workers = Array.isArray(p.boardWorkers) ? (p.boardWorkers as RoomBoardWorkerInfo[]) : [];
-					if (rec.lastSnapshot) {
-						rec.lastSnapshot = { ...rec.lastSnapshot, boardWorkers: workers };
-					}
-					this.bus?.publish(
-						"pine/remote-share-event",
-						{ id, kind: "room_board_workers", boardWorkers: workers },
-						{ source: "shares", persist: false },
-					);
 					return;
 				}
 				if (method === "share.event" && params && typeof params === "object") {
@@ -1285,7 +1196,6 @@ export class RemoteShareManager {
 			const id = idOf();
 			if (this.live.get(id) === channel) {
 				this.live.delete(id);
-				this.emitBoardWorkers(id);
 				this.emitChanged(id);
 			}
 		});
@@ -2195,7 +2105,6 @@ export class RemoteShareManager {
 	leave(id: string): boolean {
 		const rec = this.shares.get(id);
 		if (!rec) return false;
-		this.disarmBoardWorkers(id, { remove: true, notifyHost: true });
 		try {
 			this.provider?.a2a?.cancelGrant(`remote-share:${id}`);
 		} catch {}
@@ -2525,19 +2434,11 @@ export class RemoteShareManager {
 	}
 
 	/** Atomically claim a ready task on one of the host's synchronized room boards (`share.board_mutate` op `"claim"`). */
-	async boardClaim(
-		shareId: string,
-		opts: { agentId: string; runKey: string; board?: string; scope?: "local" | "agent"; id?: number },
-	): Promise<RoomBoardClaimResponse> {
+	async boardClaim(shareId: string, opts: { agentId: string; runKey: string; board?: string; id?: number }): Promise<RoomBoardClaimResponse> {
 		const res = await this.boardMutate<RoomBoardClaimResponse>(
 			shareId,
 			"claim",
-			{
-				runKey: opts.runKey,
-				...(opts.board !== undefined ? { board: opts.board } : {}),
-				...(opts.scope ? { scope: opts.scope } : {}),
-				...(opts.id !== undefined ? { id: opts.id } : {}),
-			},
+			{ runKey: opts.runKey, ...(opts.board !== undefined ? { board: opts.board } : {}), ...(opts.id !== undefined ? { id: opts.id } : {}) },
 			opts.agentId,
 		);
 		this.rememberBoardItemArtifacts(shareId, [res.item, ...(res.about ?? [])]);
@@ -2554,20 +2455,6 @@ export class RemoteShareManager {
 				this.claimedItemShares.set(opts.runKey, claimed);
 			}
 			claimed.set(res.item.id, shareId);
-			const tracked = this.boardRunTracker.get(opts.runKey);
-			if (tracked) tracked.claimedId = res.item.id;
-			const wKey = this.boardWorkerRunKeys.get(opts.runKey);
-			if (wKey) {
-				const rt = this.boardWorkerRuntime.get(wKey);
-				const rec = this.shares.get(shareId);
-				const cfg = rec?.boardWorkers?.find((w) => boardWorkerKey(shareId, w.boardScope, w.boardName, w.agentId) === wKey);
-				if (rt && cfg) {
-					rt.activeTaskId = res.item.id;
-					rt.activeTaskLabel = res.item.text.replace(/\s+/g, " ").trim().slice(0, 80);
-					this.notifyHostBoardWorker(shareId, cfg, "working", res.item.id);
-					this.emitBoardWorkers(shareId);
-				}
-			}
 		}
 		return res;
 	}
@@ -2606,8 +2493,6 @@ export class RemoteShareManager {
 			claimed.delete(opts.id);
 			if (claimed.size === 0) this.claimedItemShares.delete(opts.runKey);
 		}
-		const tracked = this.boardRunTracker.get(opts.runKey);
-		if (tracked) tracked.settledOutcome = opts.outcome;
 		return res;
 	}
 
@@ -2785,467 +2670,13 @@ export class RemoteShareManager {
 		});
 	}
 
-	// ── Autonomous collaborator board workers (local-only owner consent) ────────
-
-	/** List local autonomous board workers configured across one or all remote shares. */
-	boardWorkers(shareId?: string): RemoteBoardWorkerStatus[] {
-		if (shareId) {
-			const rec = this.shares.get(shareId);
-			return rec ? this.boardWorkersOf(rec) : [];
-		}
-		const out: RemoteBoardWorkerStatus[] = [];
-		for (const rec of this.shares.values()) out.push(...this.boardWorkersOf(rec));
-		return out;
-	}
-
-	/**
-	 * Owner-only: enable, pause/disable, or retry a local agent's autonomous worker on one
-	 * specific shared board in a collaborator / owner-peer room.
-	 */
-	async setBoardWorker(
-		shareId: string,
-		opts: {
-			agentId: string;
-			boardName?: string;
-			boardScope?: "local" | "agent";
-			enabled: boolean;
-			retryNow?: boolean;
-		},
-	): Promise<RemoteBoardWorkerStatus> {
-		const rec = this.shares.get(shareId);
-		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		const agentId = opts.agentId.trim();
-		if (!agentId) throw new PeerError("bad_request", "agent is required");
-		const norm = normalizeBoardWorkerScope(opts.boardName, opts.boardScope);
-		const key = boardWorkerKey(shareId, norm.boardScope, norm.boardName, agentId);
-
-		if (opts.enabled) {
-			const authorized = isRemoteBoardWorkerAuthorized(
-				{ agentId, boardName: norm.boardName, boardScope: norm.boardScope },
-				{
-					revoked: rec.revoked,
-					role: rec.role,
-					boardAccess: this.boardAccessOf(shareId, agentId),
-					exposedBoards: rec.exposedBoards,
-					agentExists: this.provider ? this.provider.hasAgent(agentId) : true,
-				},
-			);
-			if (!authorized) {
-				if (rec.revoked) throw new PeerError("forbidden", "access to this shared room was revoked");
-				if (this.boardAccessOf(shareId, agentId) === "none") {
-					throw new PeerError("forbidden", "board collaboration is not enabled for this room");
-				}
-				if (this.provider && !this.provider.hasAgent(agentId)) {
-					throw new PeerError("bad_request", `unknown local agent "${agentId}"`);
-				}
-				throw new PeerError("forbidden", `board "${norm.boardName}" is not shared in this room`);
-			}
-			// Auto-join the local agent into the shared room if not already brought, so the host recognizes it in Participants & @mentions.
-			if (shareRoleCanChat(rec.role) && !rec.broughtAgents?.includes(agentId)) {
-				if (!rec.broughtAgents) rec.broughtAgents = [];
-				rec.broughtAgents.push(agentId);
-				const ch = this.live.get(shareId);
-				if (ch && !ch.isClosed) {
-					const meta = this.provider?.agentMeta?.(agentId);
-					try {
-						await ch.call("share.agent_join", {
-							agent: agentId,
-							...(meta?.color ? { color: meta.color } : {}),
-							...(meta?.initials ? { initials: meta.initials } : {}),
-							...(meta?.description ? { description: meta.description } : {}),
-						});
-					} catch {}
-				}
-			}
-		}
-
-		const list = rec.boardWorkers ? [...rec.boardWorkers] : [];
-		const idx = list.findIndex(
-			(w) => w.agentId === agentId && w.boardScope === norm.boardScope && w.boardName === norm.boardName,
-		);
-		const prev = idx >= 0 ? list[idx] : undefined;
-		const cfg: RemoteBoardWorkerConfig = {
-			agentId,
-			boardName: norm.boardName,
-			boardScope: norm.boardScope,
-			enabled: Boolean(opts.enabled),
-			enabledAt: opts.enabled ? (prev?.enabled ? prev.enabledAt : this.now()) : (prev?.enabledAt ?? this.now()),
-		};
-		if (idx >= 0) list[idx] = cfg;
-		else list.push(cfg);
-		rec.boardWorkers = list;
-
-		if (!opts.enabled) {
-			this.cancelBoardWorkerTimer(key);
-			this.boardWorkerAbort.get(key)?.abort();
-			const rt = this.boardWorkerRuntime.get(key);
-			if (rt) {
-				this.boardWorkerRuntime.set(key, {
-					...rt,
-					active: false,
-					activeTaskId: undefined,
-					activeTaskLabel: undefined,
-					cooldownUntil: undefined,
-					autoPaused: false,
-					pauseReason: undefined,
-				});
-			}
-		} else {
-			const prevRt = this.boardWorkerRuntime.get(key) ?? emptyBoardWorkerRuntime();
-			if (!prev?.enabled || opts.retryNow || prevRt.autoPaused || prevRt.cooldownUntil !== undefined) {
-				this.cancelBoardWorkerTimer(key);
-				this.boardWorkerRuntime.set(key, resetBoardWorkerRuntime(prevRt));
-			}
-		}
-
-		this.save();
-		const status = this.boardWorkerStatusOf(rec, cfg);
-		this.notifyHostBoardWorker(shareId, cfg, opts.enabled ? status.state : "off", status.activeTaskId);
-		this.emitBoardWorkers(shareId);
-		this.emitChanged(shareId);
-		if (opts.enabled) {
-			this.scheduleBoardWorkerCheck(shareId, cfg, 0);
-		}
-		return status;
-	}
-
-	private boardWorkerStatusOf(rec: RemoteShareRecord, cfg: RemoteBoardWorkerConfig): RemoteBoardWorkerStatus {
-		const key = boardWorkerKey(rec.id, cfg.boardScope, cfg.boardName, cfg.agentId);
-		const rt = this.boardWorkerRuntime.get(key) ?? emptyBoardWorkerRuntime();
-		const now = this.now();
-		const online = this.isOnline(rec.id) && !rec.revoked;
-		const state = computeBoardWorkerState(cfg, rt, now, online);
-		return {
-			shareId: rec.id,
-			agentId: cfg.agentId,
-			boardName: cfg.boardName,
-			boardScope: cfg.boardScope,
-			enabled: cfg.enabled,
-			state,
-			...(rt.activeTaskId !== undefined ? { activeTaskId: rt.activeTaskId } : {}),
-			...(rt.activeTaskLabel ? { activeTaskLabel: rt.activeTaskLabel } : {}),
-			...(state === "cooldown" && rt.cooldownUntil ? { cooldownUntil: rt.cooldownUntil } : {}),
-			...(rt.consecutiveFailures > 0 ? { consecutiveFailures: rt.consecutiveFailures } : {}),
-			...(rt.lastError ? { lastError: rt.lastError } : {}),
-			...(rt.pauseReason ? { pauseReason: rt.pauseReason } : {}),
-			...(rt.lastCompletedAt ? { lastCompletedAt: rt.lastCompletedAt } : {}),
-		};
-	}
-
-	private boardWorkersOf(rec: RemoteShareRecord): RemoteBoardWorkerStatus[] {
-		if (!rec.boardWorkers?.length) return [];
-		return rec.boardWorkers.map((cfg) => this.boardWorkerStatusOf(rec, cfg));
-	}
-
-	private emitBoardWorkers(shareId: string): void {
-		const rec = this.shares.get(shareId);
-		const boardWorkers = rec ? this.boardWorkersOf(rec) : [];
-		this.bus?.publish("pine/remote-share-event", { id: shareId, kind: "board_workers", boardWorkers }, { source: "shares", persist: false });
-	}
-
-	private notifyHostBoardWorker(
-		shareId: string,
-		cfg: Pick<RemoteBoardWorkerConfig, "agentId" | "boardName" | "boardScope">,
-		state: BoardWorkerState | "off",
-		activeTaskId?: number,
-	): void {
-		const ch = this.live.get(shareId);
-		if (!ch || ch.isClosed) return;
-		const meta = this.provider?.agentMeta?.(cfg.agentId);
-		try {
-			ch.notify("share.board_worker", {
-				agent: cfg.agentId,
-				boardName: cfg.boardName,
-				boardScope: cfg.boardScope,
-				state,
-				...(activeTaskId !== undefined ? { activeTaskId } : {}),
-				...(meta?.color ? { color: meta.color } : {}),
-				...(meta?.initials ? { initials: meta.initials } : {}),
-			});
-		} catch {}
-	}
-
-	private cancelBoardWorkerTimer(key: string): void {
-		const timer = this.boardWorkerTimers.get(key);
-		if (timer) {
-			clearTimeout(timer);
-			this.boardWorkerTimers.delete(key);
-		}
-	}
-
-	/** Immediately abort and disarm all (or matching) board workers on `shareId`. */
-	private disarmBoardWorkers(
-		shareId: string,
-		opts: { remove?: boolean; notifyHost?: boolean; predicate?: (cfg: RemoteBoardWorkerConfig) => boolean } = {},
-	): boolean {
-		const rec = this.shares.get(shareId);
-		if (!rec?.boardWorkers?.length) return false;
-		const kept: RemoteBoardWorkerConfig[] = [];
-		let changed = false;
-		for (const cfg of rec.boardWorkers) {
-			const match = opts.predicate ? opts.predicate(cfg) : true;
-			if (!match) {
-				kept.push(cfg);
-				continue;
-			}
-			changed = true;
-			const key = boardWorkerKey(shareId, cfg.boardScope, cfg.boardName, cfg.agentId);
-			this.cancelBoardWorkerTimer(key);
-			this.boardWorkerAbort.get(key)?.abort();
-			this.boardWorkerAbort.delete(key);
-			this.boardWorkerRuntime.delete(key);
-			if (opts.notifyHost) this.notifyHostBoardWorker(shareId, cfg, "off");
-			if (!opts.remove) kept.push({ ...cfg, enabled: false });
-		}
-		if (!changed) return false;
-		rec.boardWorkers = kept.length ? kept : undefined;
-		this.emitBoardWorkers(shareId);
-		return true;
-	}
-
-	/** Reconcile persisted workers against current share role, exposed boards, and host-removed brought agents. */
-	private reconcileBoardWorkers(rec: RemoteShareRecord, prevBrought: string[]): void {
-		if (!rec.boardWorkers?.length) return;
-		const currentBrought = new Set(rec.broughtAgents ?? []);
-		const removedByHost = new Set(prevBrought.filter((a) => !currentBrought.has(a)));
-		this.disarmBoardWorkers(rec.id, {
-			remove: true,
-			notifyHost: true,
-			predicate: (cfg) => {
-				if (removedByHost.has(cfg.agentId)) return true;
-				return !isRemoteBoardWorkerAuthorized(cfg, {
-					revoked: rec.revoked,
-					role: rec.role,
-					boardAccess: this.boardAccessOf(rec.id, cfg.agentId),
-					exposedBoards: rec.exposedBoards,
-					agentExists: this.provider ? this.provider.hasAgent(cfg.agentId) : true,
-				});
-			},
-		});
-	}
-
-	/** Re-announce enabled workers to host and trigger ready-task checks after connecting/reconnecting. */
-	private syncBoardWorkersOnConnect(shareId: string): void {
-		const rec = this.shares.get(shareId);
-		if (!rec?.boardWorkers?.length) return;
-		this.reconcileBoardWorkers(rec, rec.broughtAgents ?? []);
-		if (!rec.boardWorkers?.length) return;
-		for (const cfg of rec.boardWorkers) {
-			if (!cfg.enabled) continue;
-			const status = this.boardWorkerStatusOf(rec, cfg);
-			this.notifyHostBoardWorker(shareId, cfg, status.state, status.activeTaskId);
-			this.scheduleBoardWorkerCheck(shareId, cfg, 250);
-		}
-		this.emitBoardWorkers(shareId);
-	}
-
-	private wakeBoardWorkersForBoard(shareId: string, boardName: string, boardScope: "local" | "agent"): void {
-		const rec = this.shares.get(shareId);
-		if (!rec?.boardWorkers?.length) return;
-		const norm = normalizeBoardWorkerScope(boardName, boardScope);
-		for (const cfg of rec.boardWorkers) {
-			if (!cfg.enabled) continue;
-			if (cfg.boardScope !== norm.boardScope || cfg.boardName !== norm.boardName) continue;
-			const key = boardWorkerKey(shareId, cfg.boardScope, cfg.boardName, cfg.agentId);
-			const rt = this.boardWorkerRuntime.get(key);
-			if (rt?.declinedSig) {
-				// New board activity may have changed ready tasks; allow re-check.
-				rt.declinedSig = undefined;
-			}
-			this.scheduleBoardWorkerCheck(shareId, cfg, 150);
-		}
-	}
-
-	private scheduleBoardWorkerCheck(shareId: string, cfg: RemoteBoardWorkerConfig, delayMs = 0): void {
-		const key = boardWorkerKey(shareId, cfg.boardScope, cfg.boardName, cfg.agentId);
-		if (this.boardWorkerTimers.has(key)) {
-			if (delayMs > 0) return;
-			this.cancelBoardWorkerTimer(key);
-		}
-		const timer = setTimeout(() => {
-			this.boardWorkerTimers.delete(key);
-			void this.runBoardWorkerCheck(shareId, cfg);
-		}, Math.max(0, delayMs));
-		timer.unref();
-		this.boardWorkerTimers.set(key, timer);
-	}
-
-	private async runBoardWorkerCheck(shareId: string, cfg: RemoteBoardWorkerConfig): Promise<void> {
-		const rec = this.shares.get(shareId);
-		if (!rec || rec.revoked || !this.isOnline(shareId)) return;
-		const liveCfg = rec.boardWorkers?.find(
-			(w) => w.agentId === cfg.agentId && w.boardScope === cfg.boardScope && w.boardName === cfg.boardName,
-		);
-		if (!liveCfg?.enabled) return;
-		if (
-			!isRemoteBoardWorkerAuthorized(liveCfg, {
-				revoked: rec.revoked,
-				role: rec.role,
-				boardAccess: this.boardAccessOf(shareId, liveCfg.agentId),
-				exposedBoards: rec.exposedBoards,
-				agentExists: this.provider ? this.provider.hasAgent(liveCfg.agentId) : true,
-			})
-		) {
-			this.reconcileBoardWorkers(rec, rec.broughtAgents ?? []);
-			this.save();
-			return;
-		}
-		if (!this.provider?.runBoardWorkerTurn) return;
-
-		const key = boardWorkerKey(shareId, liveCfg.boardScope, liveCfg.boardName, liveCfg.agentId);
-		const rt0 = this.boardWorkerRuntime.get(key) ?? emptyBoardWorkerRuntime();
-		if (rt0.active) return;
-
-		let items: BoardItem[] = [];
-		try {
-			const readRes = await this.boardRead(shareId, {
-				agentId: liveCfg.agentId,
-				board: liveCfg.boardName || undefined,
-				scope: liveCfg.boardScope,
-				allowOffline: false,
-			});
-			items = readRes.items ?? [];
-		} catch {
-			return;
-		}
-
-		// Re-check enabled after async boardRead.
-		const stillEnabled = rec.boardWorkers?.some(
-			(w) => w.enabled && w.agentId === liveCfg.agentId && w.boardScope === liveCfg.boardScope && w.boardName === liveCfg.boardName,
-		);
-		if (!stillEnabled || rec.revoked || !this.isOnline(shareId)) return;
-
-		const otherHandles = (rec.lastSnapshot?.agents ?? [])
-			.filter((a) => !(a.owner === "guest" && a.grantId === rec.grantId && a.id === liveCfg.agentId))
-			.map((a) => a.handle || a.id);
-		const ready = readyTasksForAgent(items, liveCfg.agentId, otherHandles);
-		if (!ready.length) return;
-
-		const readySig = readyTasksSignature(ready);
-		const now = this.now();
-		const rt = this.boardWorkerRuntime.get(key) ?? emptyBoardWorkerRuntime();
-		const decision = canStartBoardWorkerTurn(rt, now, readySig);
-		if (!decision.ok) {
-			if ((decision.reason === "cooldown" || decision.reason === "min_gap" || decision.reason === "budget") && decision.waitMs) {
-				this.scheduleBoardWorkerCheck(shareId, liveCfg, decision.waitMs + 50);
-			}
-			return;
-		}
-
-		const startedRt = markBoardWorkerStarted(rt, now);
-		this.boardWorkerRuntime.set(key, startedRt);
-		const ac = new AbortController();
-		this.boardWorkerAbort.set(key, ac);
-		this.notifyHostBoardWorker(shareId, liveCfg, "working");
-		const liveCh = this.live.get(shareId);
-		if (liveCh && !liveCh.isClosed) {
-			try {
-				liveCh.notify("share.agent_working", { agent: liveCfg.agentId, active: true });
-			} catch {}
-		}
-		this.emitBoardWorkers(shareId);
-
-		const boardLabel = liveCfg.boardName || rec.title || "Shared board";
-		const prompt = formatBoardWorkerPrompt({
-			agentId: liveCfg.agentId,
-			boardName: liveCfg.boardName,
-			boardLabel,
-			hostName: rec.hostName,
-			readyTasks: ready,
-			isRemote: true,
-		});
-
-		let runKey: string | undefined;
-		let runError: string | undefined;
-		try {
-			const res = await this.provider.runBoardWorkerTurn({
-				shareId,
-				hostName: rec.hostName,
-				boardName: liveCfg.boardName,
-				boardScope: liveCfg.boardScope,
-				boardLabel,
-				agent: liveCfg.agentId,
-				prompt,
-				signal: ac.signal,
-			});
-			runKey = res.runKey;
-			if (res.status === "failed") runError = res.error || "worker turn failed";
-			else if (res.status === "cancelled" || ac.signal.aborted) runError = undefined;
-		} catch (err) {
-			if (!ac.signal.aborted) runError = errText(err);
-		} finally {
-			this.boardWorkerAbort.delete(key);
-			const endCh = this.live.get(shareId);
-			if (endCh && !endCh.isClosed) {
-				try {
-					endCh.notify("share.agent_working", { agent: liveCfg.agentId, active: false });
-				} catch {}
-			}
-		}
-
-		// If the worker was disabled/disarmed while running, don't overwrite its clean off state.
-		const curCfg = rec.boardWorkers?.find(
-			(w) => w.agentId === liveCfg.agentId && w.boardScope === liveCfg.boardScope && w.boardName === liveCfg.boardName,
-		);
-		const tracked = runKey ? this.boardRunTracker.get(runKey) : undefined;
-		if (runKey) {
-			this.boardRunTracker.delete(runKey);
-			this.boardWorkerRunKeys.delete(runKey);
-		}
-		if (!curCfg?.enabled || rec.revoked) {
-			this.boardWorkerRuntime.delete(key);
-			this.notifyHostBoardWorker(shareId, liveCfg, "off");
-			this.emitBoardWorkers(shareId);
-			return;
-		}
-
-		const curRt = this.boardWorkerRuntime.get(key) ?? startedRt;
-		const endNow = this.now();
-		let nextRt: BoardWorkerRuntime;
-		if (ac.signal.aborted && !runError) {
-			nextRt = { ...curRt, active: false, activeTaskId: undefined, activeTaskLabel: undefined, lastEndedAt: endNow };
-		} else if (runError) {
-			nextRt = markBoardWorkerFailed(curRt, endNow, runError);
-		} else {
-			const claimedAny = Boolean(tracked?.claimedId !== undefined || (runKey && this.hasBoardClaimsForRun(shareId, runKey)));
-			nextRt = markBoardWorkerFinished(curRt, endNow, {
-				claimedAny,
-				settledOutcome: tracked?.settledOutcome,
-				readySig,
-			});
-		}
-		this.boardWorkerRuntime.set(key, nextRt);
-		const nextStatus = this.boardWorkerStatusOf(rec, curCfg);
-		this.notifyHostBoardWorker(shareId, curCfg, nextStatus.state, nextStatus.activeTaskId);
-		this.emitBoardWorkers(shareId);
-
-		if (nextStatus.state === "cooldown" && nextRt.cooldownUntil) {
-			this.scheduleBoardWorkerCheck(shareId, curCfg, Math.max(500, nextRt.cooldownUntil - endNow + 50));
-		} else if (nextStatus.state === "watching" && tracked?.settledOutcome === "done") {
-			// A task just completed; check whether another task is ready after the min gap.
-			this.scheduleBoardWorkerCheck(shareId, curCfg, 1_600);
-		}
-	}
-
-	/** Register a `runKey` right when a worker task starts so `boardClaim` can attach live `#id` tracking. */
-	registerBoardWorkerRun(shareId: string, boardScope: "local" | "agent", boardName: string, agentId: string, runKey: string): void {
-		const norm = normalizeBoardWorkerScope(boardName, boardScope);
-		const key = boardWorkerKey(shareId, norm.boardScope, norm.boardName, agentId);
-		this.boardWorkerRunKeys.set(runKey, key);
-		this.boardRunTracker.set(runKey, {});
-	}
-
 	/** Lifecycle: drop a deleted local agent from any rooms it had joined. */
 	eraseAgent(agent: string): void {
 		let changed = false;
 		for (const rec of this.shares.values()) {
-			if (rec.broughtAgents?.includes(agent)) {
-				rec.broughtAgents = rec.broughtAgents.filter((a) => a !== agent);
-				changed = true;
-			}
-			if (this.disarmBoardWorkers(rec.id, { remove: true, notifyHost: true, predicate: (w) => w.agentId === agent })) {
-				changed = true;
-			}
+			if (!rec.broughtAgents?.includes(agent)) continue;
+			rec.broughtAgents = rec.broughtAgents.filter((a) => a !== agent);
+			changed = true;
 		}
 		if (changed) {
 			this.save();
@@ -3258,24 +2689,9 @@ export class RemoteShareManager {
 		if (from === to) return;
 		let changed = false;
 		for (const rec of this.shares.values()) {
-			if (rec.broughtAgents?.includes(from)) {
-				rec.broughtAgents = rec.broughtAgents.map((a) => (a === from ? to : a));
-				changed = true;
-			}
-			if (rec.boardWorkers?.some((w) => w.agentId === from)) {
-				for (const w of rec.boardWorkers) {
-					if (w.agentId !== from) continue;
-					const oldKey = boardWorkerKey(rec.id, w.boardScope, w.boardName, from);
-					this.cancelBoardWorkerTimer(oldKey);
-					this.boardWorkerAbort.get(oldKey)?.abort();
-					this.boardWorkerAbort.delete(oldKey);
-					this.boardWorkerRuntime.delete(oldKey);
-					this.notifyHostBoardWorker(rec.id, w, "off");
-					w.agentId = to;
-					if (w.enabled) this.notifyHostBoardWorker(rec.id, w, this.boardWorkerStatusOf(rec, w).state);
-				}
-				changed = true;
-			}
+			if (!rec.broughtAgents?.includes(from)) continue;
+			rec.broughtAgents = rec.broughtAgents.map((a) => (a === from ? to : a));
+			changed = true;
 		}
 		if (changed) {
 			this.save();
@@ -3288,13 +2704,6 @@ export class RemoteShareManager {
 		this.mediaInFlight.clear();
 		this.activeBoardRuns.clear();
 		this.claimedItemShares.clear();
-		for (const ac of this.boardWorkerAbort.values()) ac.abort();
-		this.boardWorkerAbort.clear();
-		for (const t of this.boardWorkerTimers.values()) clearTimeout(t);
-		this.boardWorkerTimers.clear();
-		this.boardWorkerRuntime.clear();
-		this.boardWorkerRunKeys.clear();
-		this.boardRunTracker.clear();
 		for (const t of this.boardCacheRefresh.values()) clearTimeout(t);
 		this.boardCacheRefresh.clear();
 		for (const ch of this.live.values()) ch.close();

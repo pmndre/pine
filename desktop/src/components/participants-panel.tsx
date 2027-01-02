@@ -96,12 +96,6 @@ export function buildLiveShareParticipants(opts: BuildLiveShareParticipantsOptio
 	}
 
 	const workingKeys = new Set(workingAgents.map((w) => `${w.grantId ?? "host"}:${w.agent}`));
-	const boardWorkerByAgent = new Map<string, NonNullable<GuestShareSnapshot["boardWorkers"]>[number]>();
-	for (const bw of snapshot?.boardWorkers ?? []) {
-		const k = `${bw.owner === "host" ? "host" : (bw.grantId ?? "guest")}:${bw.agentId}`;
-		const prev = boardWorkerByAgent.get(k);
-		if (!prev || bw.state === "working") boardWorkerByAgent.set(k, bw);
-	}
 	const agentProfileMap = new Map<string, ParticipantProfile>();
 	const agentProfiles: ParticipantProfile[] = roomAgents.map((a) => {
 		const isHostAgent = a.owner === "host";
@@ -110,23 +104,8 @@ export function buildLiveShareParticipants(opts: BuildLiveShareParticipantsOptio
 		const card = isHostAgent ? a2aCardByAgent.get(a.id) : undefined;
 		const cardFields = a2aCardToProfileFields(card);
 		const exportable = card ? a2aCardIsExportable(card) : false;
-		const agentKey = `${isHostAgent ? "host" : (a.grantId ?? "guest")}:${a.id}`;
-		const boardWorker = boardWorkerByAgent.get(agentKey);
-		const isWorking = workingKeys.has(agentKey) || boardWorker?.state === "working";
+		const isWorking = workingKeys.has(`${isHostAgent ? "host" : (a.grantId ?? "guest")}:${a.id}`);
 		const meta: string[] = [...(cardFields.meta ?? [])];
-		if (boardWorker) {
-			meta.push(
-				boardWorker.state === "working"
-					? boardWorker.activeTaskId
-						? `Working on #${boardWorker.activeTaskId}`
-						: "Working on board"
-					: boardWorker.state === "watching"
-						? "Watching board"
-						: boardWorker.state === "cooldown"
-							? "Retrying board"
-							: "Board paused",
-			);
-		}
 		if (!isMyAgent && !meta.includes("Sandboxed")) meta.push("Sandboxed");
 
 		const actions: ParticipantProfile["actions"] = [];
