@@ -547,7 +547,9 @@ export function viewScreen(json: string): ViewScreen | undefined {
 			for (let j = i - 1; j >= 0; j--) {
 				const l = kids[j];
 				const text = clean(l?.text) || clean(l?.desc);
-				if (!visible(l) || field(l) || l?.clickable === true) continue;
+				if (!visible(l)) continue;
+				// Another field or a button in between: the text above labels that, not this field.
+				if (field(l) || l?.clickable === true) break;
 				if (text && top(l) <= top(k) && !absorbed.has(l)) {
 					label.set(k, text);
 					absorbed.add(l);
@@ -781,6 +783,17 @@ export class ApksimController {
 		addOnly?: boolean;
 		group?: { name?: string; overlay?: Record<string, unknown> };
 	}): Promise<{ started: SimulatorDevice[]; failed: string[]; upgraded: boolean }> {
+		// Whatever it marked as restarting is unmarked however it ends: a mark left behind would keep a
+		// tile blurred and its frames refused.
+		const held: string[] = [];
+		try {
+			return await this.startSet(o, held);
+		} finally {
+			for (const n of held) this.down.delete(n);
+		}
+	}
+
+	private async startSet(o: Parameters<ApksimController["runSet"]>[0], held: string[]): Promise<{ started: SimulatorDevice[]; failed: string[]; upgraded: boolean }> {
 		this.inUse();
 		if (this.rootBroken || !(await this.available())) throw new Error(this.missing());
 		const apk = path.resolve(o.apk);
@@ -813,7 +826,6 @@ export class ApksimController {
 		// A new set has no data to copy yet: its followers install the APK themselves, started together with
 		// the primary instead of after it.
 		let brandNew = false;
-		const held: string[] = [];
 		if (!set || o.fresh) {
 			const d = o.devices[0];
 			const profile = argOf(d);
@@ -898,7 +910,10 @@ export class ApksimController {
 		if (fresh.length && !brandNew) {
 			// One consistent copy for all of them: the primary stops while they are cloned (copy-on-write, so
 			// all at once), and starts again with them below where it is shown.
-			if (showPrimary(primary)) this.down.add(app);
+			if (showPrimary(primary)) {
+				held.push(app);
+				this.down.add(app);
+			}
 			await this.shutdown(`${APKSIM_PREFIX}${app}`);
 			const copies = await Promise.allSettled(fresh.map((f) => cloneInstance(this.root, app, f.name)));
 			copies.forEach((r, j) => (r.status === "fulfilled" ? cloned.push(fresh[j]) : failed.push(r.reason instanceof Error ? r.reason.message : String(r.reason))));
@@ -930,7 +945,6 @@ export class ApksimController {
 				removeInstance(this.root, f.name);
 			}
 		});
-		this.down.delete(app);
 		for (const n of held) this.down.delete(n);
 		// A new set whose primary did not start has nothing to copy from later: say why instead of half a set.
 		if (brandNew && results[0]?.status === "rejected") {
