@@ -1,4 +1,4 @@
-// Standalone P2P guest surface view for Canvas, Design, and Board shares (zero chat chrome).
+// Standalone P2P guest surface view for Canvas, Design, Board, and Artifacts shares (zero chat chrome).
 // Rendered inside Pine's real `OwnerApp` -> `LiveShareTab` -> `CodePanel` for BOTH:
 // 1. Web browser guests (`store.guestShareMode === true`, inside opaque `sandbox="allow-scripts"` iframe)
 // 2. Pine Desktop live-share tabs (`tab.kind === "live-share"` when `share.target` is set)

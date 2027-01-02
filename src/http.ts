@@ -830,7 +830,8 @@ export class HttpServer {
 						};
 						res.once("close", onClose);
 						try {
-							const rec = await this.remoteShares.fetchArtifact(parts[2], artifactId, gone.signal);
+							const entry = q.get("entry") || undefined;
+							const rec = await this.remoteShares.fetchArtifact(parts[2], artifactId, gone.signal, entry);
 							res.off("close", onClose);
 							return await this.sendArtifactFile(req, res, rec, this.remoteShares.artifacts.blobPath(rec.id), q.get("inline") === "1");
 						} catch (err) {

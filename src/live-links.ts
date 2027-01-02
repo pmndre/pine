@@ -11,7 +11,8 @@ export type ShareRole = "viewer" | "interact" | "chat" | "collaborator";
 export type ShareTarget =
 	| { kind: "canvas"; canvasId: string }
 	| { kind: "design"; workspace: string; scope: "session" | "agent" }
-	| { kind: "board"; board: string; scope: "local" | "agent" };
+	| { kind: "board"; board: string; scope: "local" | "agent" }
+	| { kind: "artifacts"; artifactId?: string };
 
 export interface ParsedLiveShareLink {
 	service: string;
@@ -390,6 +391,7 @@ export function shareRoleCanBoard(role: ShareRole | undefined): boolean {
 
 const TARGET_CANVAS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const TARGET_BOARD_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const TARGET_ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 /** Validate and normalize an untrusted `ShareTarget` payload, or return `undefined` when omitted/invalid. */
 export function sanitizeShareTarget(raw: unknown): ShareTarget | undefined {
@@ -420,6 +422,14 @@ export function sanitizeShareTarget(raw: unknown): ShareTarget | undefined {
 		if (rawBoard && !TARGET_BOARD_NAME_RE.test(rawBoard)) return undefined;
 		return { kind: "board", board: rawBoard, scope: "local" };
 	}
+	if (r.kind === "artifacts") {
+		if (r.artifactId === undefined || r.artifactId === null || r.artifactId === "") {
+			return { kind: "artifacts" };
+		}
+		const aid = typeof r.artifactId === "string" ? r.artifactId.trim() : "";
+		if (!TARGET_ARTIFACT_ID_RE.test(aid)) return undefined;
+		return { kind: "artifacts", artifactId: aid };
+	}
 	return undefined;
 }
 
@@ -428,6 +438,7 @@ function shareTargetKey(target: ShareTarget | undefined): string {
 	if (!target) return "conversation";
 	if (target.kind === "canvas") return `canvas:${target.canvasId}`;
 	if (target.kind === "design") return `design:${target.scope}:${target.workspace}`;
+	if (target.kind === "artifacts") return target.artifactId ? `artifacts:${target.artifactId}` : "artifacts";
 	return `board:${target.scope}:${target.board}`;
 }
 
@@ -442,6 +453,7 @@ export function shareTargetsEqual(a: ShareTarget | undefined, b: ShareTarget | u
 /** Allowed `ShareRole` values for a given `ShareTarget` (strict least-privilege per surface). */
 export function allowedRolesForTarget(target: ShareTarget | undefined): readonly ShareRole[] {
 	if (!target) return ["viewer", "chat", "collaborator"];
+	if (target.kind === "artifacts") return ["viewer"];
 	if (target.kind === "canvas" || target.kind === "design") return ["viewer", "interact"];
 	return ["viewer", "collaborator"];
 }
@@ -452,6 +464,7 @@ export function isRoleValidForTarget(role: ShareRole, target: ShareTarget | unde
 
 export function defaultRoleForTarget(target: ShareTarget | undefined): ShareRole {
 	if (!target) return "viewer";
+	if (target.kind === "artifacts") return "viewer";
 	if (target.kind === "canvas" || target.kind === "design") return "interact";
 	return "collaborator";
 }

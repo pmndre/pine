@@ -318,6 +318,20 @@ export function publicArtifactMeta(meta: ConversationArtifactMeta): Conversation
 		...(meta.fromAgent ? { fromAgent: meta.fromAgent } : {}),
 		...(meta.fromPeer ? { fromPeer: meta.fromPeer } : {}),
 		...(meta.taskId ? { taskId: meta.taskId } : {}),
+		...(meta.kind === "folder" ? { kind: "folder" as const } : {}),
+		...(meta.kind === "folder" && typeof meta.fileCount === "number" ? { fileCount: meta.fileCount } : {}),
+		...(meta.kind === "folder" && Array.isArray(meta.entries) && meta.entries.length
+			? {
+					entries: meta.entries
+						.filter((e) => e && typeof e.name === "string" && safeLocalArtifactEntryPath(e.name))
+						.slice(0, 64)
+						.map((e) => ({
+							name: safeLocalArtifactEntryPath(e.name)!,
+							bytes: Math.max(0, Math.floor(e.bytes || 0)),
+							...(e.mediaType ? { mediaType: e.mediaType } : {}),
+						})),
+				}
+			: {}),
 	};
 }
 

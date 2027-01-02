@@ -206,6 +206,7 @@ export interface GuestShareSnapshot {
 	canvas?: CanvasSessionState;
 	hasDesign?: boolean;
 	boards?: GuestShareBoardBrief[];
+	artifacts?: ConversationArtifactMeta[];
 	cursors?: SurfaceCursor[];
 }
 
@@ -219,7 +220,7 @@ export type GuestShareState =
 export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
-	| { kind: "meta"; title?: string; agent?: string; session?: string; role?: ShareRole; target?: LiveShareTarget; agents?: RoomAgentInfo[]; boards?: GuestShareBoardBrief[] | null }
+	| { kind: "meta"; title?: string; agent?: string; session?: string; role?: ShareRole; target?: LiveShareTarget; agents?: RoomAgentInfo[]; boards?: GuestShareBoardBrief[] | null; artifacts?: ConversationArtifactMeta[] }
 	| { kind: "presence"; presence: SharePresenceEvent }
 	| { kind: "canvas"; canvas: CanvasUpdateEvent }
 	| { kind: "design"; snapshot: SharedDesignSnapshot | null }
@@ -506,7 +507,7 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "ter
 	guestShareBoardRead?: (opts?: { board?: string; scope?: "local" | "agent" }) => Promise<GuestShareBoardReadResult>;
 	guestShareBoardPost?: (opts: { board?: string; scope?: "local" | "agent"; kind: "task" | "note"; text: string; about?: number }) => Promise<{ item: unknown }>;
 	guestShareBoardAnswer?: (id: number, text: string, all?: boolean) => Promise<{ item: unknown }>;
-	guestShareBoardArtifact?: (artifactId: string, download?: boolean) => Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }>;
+	guestShareBoardArtifact?: (artifactId: string, download?: boolean, entry?: string) => Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }>;
 	guestShareCursor?: (payload: Record<string, unknown>) => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];

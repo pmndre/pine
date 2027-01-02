@@ -565,7 +565,15 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						return;
 					}
 					if (method === "share.meta" && snapshot && params && typeof params === "object") {
-						const p = params as { title?: unknown; agent?: unknown; session?: unknown; role?: unknown; agents?: unknown; boards?: unknown };
+						const p = params as {
+							title?: unknown;
+							agent?: unknown;
+							session?: unknown;
+							role?: unknown;
+							agents?: unknown;
+							boards?: unknown;
+							artifacts?: unknown;
+						};
 						const title = typeof p.title === "string" ? p.title : undefined;
 						const agent = typeof p.agent === "string" ? p.agent : undefined;
 						const session = typeof p.session === "string" ? p.session : undefined;
@@ -579,6 +587,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 							: p.boards === null
 								? null
 								: undefined;
+						const artifacts = Array.isArray(p.artifacts) ? (p.artifacts as GuestShareSnapshot["artifacts"]) : undefined;
 						snapshot = {
 							...snapshot,
 							...(title !== undefined ? { title } : {}),
@@ -587,12 +596,13 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 							...(role !== undefined ? { role } : {}),
 							...(agents !== undefined ? { agents } : {}),
 							...(boards !== undefined ? { boards: boards ?? undefined } : {}),
+							...(artifacts !== undefined ? { artifacts } : {}),
 						};
 						if (activeGrant && title) {
 							activeGrant = { ...activeGrant, title };
 							void deps.store.set(grantStoreKey(activeGrant.shareId), activeGrant).catch(() => {});
 						}
-						emit("guestShare", { kind: "meta", title, agent, session, role, agents, boards } satisfies GuestShareUpdate);
+						emit("guestShare", { kind: "meta", title, agent, session, role, agents, boards, artifacts } satisfies GuestShareUpdate);
 					}
 				});
 
@@ -884,12 +894,12 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (snapshot?.role !== "collaborator") throw new Error("This shared board is read-only.");
 			return channel.call("share.board_mutate", { op: "answer", id, text, ...(all ? { all: true } : {}) });
 		},
-		async guestShareBoardArtifact(artifactId: string, download?: boolean): Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }> {
-			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared board is offline.");
+		async guestShareBoardArtifact(artifactId: string, download?: boolean, entry?: string): Promise<{ name: string; mediaType: string; bytes: Uint8Array<ArrayBuffer> }> {
+			if (!channel || channel.isClosed || state.status !== "live") throw new Error("Shared surface is offline.");
 			const MAX_BROWSER_ARTIFACT_BYTES = 64 * 1024 * 1024;
 			const CHUNK = 256 * 1024;
 			let offset = 0;
-			let name = artifactId;
+			let name = entry ? entry.split("/").pop() || artifactId : artifactId;
 			let mediaType = "application/octet-stream";
 			const parts: Uint8Array<ArrayBuffer>[] = [];
 			let total = 0;
@@ -900,7 +910,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 					totalBytes?: number;
 					dataBase64: string;
 					eof?: boolean;
-				}>("a2a.artifact_read", { artifactId, offset, length: CHUNK });
+				}>("a2a.artifact_read", { artifactId, ...(entry ? { entry } : {}), offset, length: CHUNK });
 				if (res.name) name = res.name;
 				if (res.mediaType) mediaType = res.mediaType;
 				if (typeof res.totalBytes === "number" && res.totalBytes > MAX_BROWSER_ARTIFACT_BYTES) {

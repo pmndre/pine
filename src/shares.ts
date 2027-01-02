@@ -146,6 +146,13 @@ const BOARD_TARGET_METHODS: ReadonlySet<string> = new Set([
 	"a2a.artifact_upload_commit",
 ]);
 
+const ARTIFACTS_TARGET_METHODS: ReadonlySet<string> = new Set([
+	"ping",
+	"share.info",
+	"share.snapshot",
+	"a2a.artifact_read",
+]);
+
 function isInviteExpired(inv: { expiresAt: number }, now: number): boolean {
 	return inv.expiresAt > 0 && inv.expiresAt <= now;
 }
@@ -153,6 +160,7 @@ function isInviteExpired(inv: { expiresAt: number }, now: number): boolean {
 function allowedMethodsForTarget(target: ShareTarget): ReadonlySet<string> {
 	if (target.kind === "canvas") return CANVAS_TARGET_METHODS;
 	if (target.kind === "design") return DESIGN_TARGET_METHODS;
+	if (target.kind === "artifacts") return ARTIFACTS_TARGET_METHODS;
 	return BOARD_TARGET_METHODS;
 }
 
@@ -523,6 +531,8 @@ export interface GuestSnapshot {
 	/** Host's room boards and exposed agent boards (populated for collaborator and owner-peer grants). */
 	boards?: RoomBoardBrief[];
 	exposedBoards?: string[];
+	/** Standalone shared files/deliverables (`target.kind === "artifacts"`), sanitized via `publicArtifactMeta`. */
+	artifacts?: ConversationArtifactMeta[];
 	cursors?: SurfaceCursor[];
 }
 
@@ -664,6 +674,8 @@ export interface ShareDataProvider {
 	boardAct?(itemId: number, action: "reopen" | "answer" | "done" | "remove", text?: string): void;
 	/** Optional host-side board removal hook (also cancels any host sub-agents working on the board). */
 	boardRemove?(boardId: number): boolean;
+	/** Guard verifying a resolved zero-copy local artifact path never points into pine's own closed config/data. */
+	isSafeLocalArtifactPath?(realTarget: string, agentId: string): boolean;
 }
 
 export const DEFAULT_ROOM_BOARD_RATE = 120;
@@ -1826,6 +1838,63 @@ export class ShareManager {
 		return [{ id: found.id, name: found.name, scope: target.scope, counts: boards.counts(found.id) }];
 	}
 
+	private listTargetArtifacts(
+		agent: string,
+		session: string,
+		target: Extract<ShareTarget, { kind: "artifacts" }>,
+	): ConversationArtifactMeta[] {
+		const out: ConversationArtifactMeta[] = [];
+		const seen = new Set<string>();
+		for (const rec of this.artifacts.listConversation(agent, session)) {
+			if (target.artifactId && rec.id !== target.artifactId) continue;
+			seen.add(rec.id);
+			out.push(
+				publicArtifactMeta({
+					id: rec.id,
+					name: rec.name,
+					mediaType: rec.mediaType,
+					bytes: rec.bytes,
+					sha256: rec.sha256,
+				}),
+			);
+		}
+		for (const rec of this.artifacts.listLocalConversation(agent, session)) {
+			if (target.artifactId && rec.id !== target.artifactId) continue;
+			if (seen.has(rec.id)) continue;
+			seen.add(rec.id);
+			out.push(
+				publicArtifactMeta({
+					id: rec.id,
+					name: rec.name,
+					mediaType: rec.mediaType,
+					bytes: rec.bytes,
+					kind: rec.kind,
+					...(rec.fromAgent ? { fromAgent: rec.fromAgent } : {}),
+					...(rec.fileCount !== undefined ? { fileCount: rec.fileCount } : {}),
+					...(rec.entries ? { entries: rec.entries } : {}),
+				}),
+			);
+		}
+		return out;
+	}
+
+	/** Notify connected standalone `artifacts` guests when conversation deliverables change. */
+	notifyArtifactsChanged(agent: string, session: string): void {
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session || g.target?.kind !== "artifacts") continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set || set.size === 0) continue;
+			const artifacts = this.listTargetArtifacts(agent, session, g.target);
+			for (const conn of set) {
+				if (!conn.channel.isClosed) {
+					try {
+						conn.channel.notify("share.meta", { role: g.role, artifacts });
+					} catch {}
+				}
+			}
+		}
+	}
+
 	/** Notify connected board-capable grants (`collaborator`, `owner-peer`, and standalone board grants) that a board changed. */
 	notifyBoardChanged(
 		agent: string,
@@ -2427,11 +2496,14 @@ export class ShareManager {
 			if (!set) continue;
 			if (g.target) {
 				const targetBoards = g.target.kind === "board" ? this.listTargetBoardBriefs(agent, session, g.target) : undefined;
+				const targetArtifacts =
+					g.target.kind === "artifacts" ? this.listTargetArtifacts(agent, session, g.target) : undefined;
 				for (const conn of set) {
 					if (!conn.channel.isClosed) {
 						conn.channel.notify("share.meta", {
 							role: g.role,
 							...(targetBoards ? { boards: targetBoards } : {}),
+							...(targetArtifacts ? { artifacts: targetArtifacts } : {}),
 						});
 					}
 				}
@@ -2758,7 +2830,7 @@ export class ShareManager {
 		return [...byConv.values()];
 	}
 
-	/** Owner-only: create a live-reference share invite link for a conversation or standalone surface (`canvas`, `design`, `board`). */
+	/** Owner-only: create a live-reference share invite link for a conversation or standalone surface (`canvas`, `design`, `board`, `artifacts`). */
 	createInvite(
 		agent: string,
 		session: string,
@@ -2817,6 +2889,11 @@ export class ShareManager {
 				);
 				if (!found) {
 					throw new PeerError("bad_request", `board "${target.board || "default"}" does not exist`);
+				}
+			} else if (target.kind === "artifacts" && target.artifactId) {
+				const found = this.listTargetArtifacts(agent, effectiveSession, target);
+				if (!found.length) {
+					throw new PeerError("bad_request", `artifact "${target.artifactId}" does not exist`);
 				}
 			}
 		}
@@ -3364,6 +3441,13 @@ export class ShareManager {
 					})?.name || current.target.workspace
 				);
 			}
+			if (current.target.kind === "artifacts") {
+				if (current.target.artifactId) {
+					const found = this.listTargetArtifacts(current.agent, current.session, current.target)[0];
+					if (found?.name) return found.name;
+				}
+				return "Shared files";
+			}
 			return current.target.board || "Board";
 		};
 
@@ -3554,6 +3638,8 @@ export class ShareManager {
 						if (cursors.length) snapshot.cursors = cursors;
 					} else if (current.target.kind === "board") {
 						snapshot.boards = this.listTargetBoardBriefs(current.agent, current.session, current.target);
+					} else if (current.target.kind === "artifacts") {
+						snapshot.artifacts = this.listTargetArtifacts(current.agent, current.session, current.target);
 					}
 					conn.allowedMedia = new Set();
 					conn.wsMedia = new Map();
@@ -4532,6 +4618,17 @@ export class ShareManager {
 				const rate = this.rateLimiter.consume(`a2a-art:${current.id}`, limit);
 				if (!rate.ok) {
 					throw new PeerError("rate_limited", "artifact download rate limit exceeded; try again later");
+				}
+				if (current.target?.kind === "artifacts") {
+					const artifactId = typeof p.artifactId === "string" ? p.artifactId.trim() : "";
+					if (!artifactId) throw new PeerError("bad_request", "artifactId is required");
+					if (current.target.artifactId && artifactId !== current.target.artifactId) {
+						throw new PeerError("forbidden", `artifact "${artifactId}" is not part of this share`);
+					}
+					return readArtifactChunk(this.artifacts, p, {
+						conversation: { agent: current.agent, session: current.session },
+						isSafeLocalPath: this.provider?.isSafeLocalArtifactPath,
+					});
 				}
 				if (current.target?.kind === "board") {
 					const boards = this.provider?.boards;

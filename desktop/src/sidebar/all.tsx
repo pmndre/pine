@@ -1046,7 +1046,9 @@ function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 										? r.target?.kind === "design"
 											? "Review"
 											: "Interact"
-										: "Read";
+										: r.target?.kind === "artifacts"
+											? "Files"
+											: "Read";
 						return (
 							<SidebarMenuItem key={r.id} data-live-share={r.id}>
 								<SidebarMenuButton

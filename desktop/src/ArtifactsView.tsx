@@ -19,7 +19,7 @@ import {
 	SquareIcon,
 	XIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { LightboxDialog } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -81,9 +81,75 @@ function compactRevealLabel(label: string): string {
 	return "Files";
 }
 
+function GuestBlobPreview({
+	kind,
+	alt,
+	compact,
+	loadUrl,
+}: {
+	kind: ArtifactPreviewKind;
+	alt: string;
+	compact?: boolean;
+	loadUrl: () => Promise<string | undefined>;
+}) {
+	const [src, setSrc] = useState<string | undefined>();
+	useEffect(() => {
+		let cancelled = false;
+		let createdUrl: string | undefined;
+		void loadUrl()
+			.then((u) => {
+				if (cancelled) {
+					if (u?.startsWith("blob:")) URL.revokeObjectURL(u);
+					return;
+				}
+				createdUrl = u;
+				setSrc(u);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+			if (createdUrl?.startsWith("blob:")) URL.revokeObjectURL(createdUrl);
+		};
+	}, [loadUrl]);
+
+	if (!src) return null;
+	if (kind === "image") {
+		return (
+			<div className="bg-background/60 p-2">
+				<img
+					src={src}
+					alt={alt}
+					loading="lazy"
+					className={compact ? "mx-auto max-h-64 max-w-full rounded object-contain" : "max-h-72 max-w-full rounded object-contain"}
+				/>
+			</div>
+		);
+	}
+	if (kind === "video") {
+		return (
+			<div className="bg-black/90">
+				<video
+					src={src}
+					controls
+					playsInline
+					preload="metadata"
+					className={compact ? "max-h-72 w-full object-contain" : "max-h-80 w-full object-contain"}
+				/>
+			</div>
+		);
+	}
+	return (
+		<div className="bg-background/60 px-3 pt-2.5">
+			<audio src={src} controls preload="metadata" className="h-8 w-full" />
+		</div>
+	);
+}
+
 function LocalArtifactCard({
 	artifact,
 	resolveUrl,
+	onDownload,
+	renderShareControl,
 	onOpenPanel,
 	onReveal,
 	revealLabel = "Show in Finder",
@@ -91,7 +157,9 @@ function LocalArtifactCard({
 	panelItem = false,
 }: {
 	artifact: ConversationArtifactMeta;
-	resolveUrl: (artifactId: string, inline: boolean, entry?: string) => string;
+	resolveUrl?: (artifactId: string, inline: boolean, entry?: string) => string;
+	onDownload?: (artifactId: string, entry?: string) => void | Promise<void>;
+	renderShareControl?: (artifact: ConversationArtifactMeta) => ReactNode;
 	onOpenPanel?: () => void;
 	onReveal?: (localPath: string) => void;
 	revealLabel?: string;
@@ -138,12 +206,12 @@ function LocalArtifactCard({
 	}
 
 	const filePreview = !isFolder ? safeArtifactPreviewKind(artifact.mediaType) : undefined;
-	const fileInlineHref = filePreview ? resolveUrl(artifact.id, true) : undefined;
-	const fileDownloadHref = !isFolder ? resolveUrl(artifact.id, false) : undefined;
+	const fileInlineHref = filePreview && resolveUrl ? resolveUrl(artifact.id, true) : undefined;
+	const fileDownloadHref = !isFolder && resolveUrl ? resolveUrl(artifact.id, false) : undefined;
 	const totalFiles = typeof artifact.fileCount === "number" ? artifact.fileCount : entries.length;
 	const remainingCount = Math.max(0, totalFiles - entries.length);
 	const previewKind = previewEntry ? safeArtifactPreviewKind(previewEntry.mediaType) : undefined;
-	const previewUrl = previewEntry && previewKind ? resolveUrl(artifact.id, true, previewEntry.name) : undefined;
+	const previewUrl = previewEntry && previewKind && resolveUrl ? resolveUrl(artifact.id, true, previewEntry.name) : undefined;
 
 	const copyPath = () => {
 		if (!artifact.localPath) return;
@@ -197,10 +265,12 @@ function LocalArtifactCard({
 						<span className="truncate font-medium text-foreground" title={artifact.name}>
 							{artifact.name}
 						</span>
-						<Badge variant="secondary" className="h-4 gap-1 px-1.5 font-normal text-[10px] text-muted-foreground">
-							<HardDriveIcon className="size-2.5" />
-							<span>Local</span>
-						</Badge>
+						{artifact.storage === "local" ? (
+							<Badge variant="secondary" className="h-4 gap-1 px-1.5 font-normal text-[10px] text-muted-foreground">
+								<HardDriveIcon className="size-2.5" />
+								<span>Local</span>
+							</Badge>
+						) : null}
 					</div>
 					<div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
 						<span className="font-medium text-foreground/85 tabular-nums">{formatArtifactBytes(artifact.bytes)}</span>
@@ -239,7 +309,7 @@ function LocalArtifactCard({
 							{entries.map((entry) => {
 								const kind = safeArtifactPreviewKind(entry.mediaType);
 								const isPreviewing = previewEntry?.name === entry.name;
-								const entryDownloadHref = resolveUrl(artifact.id, false, entry.name);
+								const entryDownloadHref = resolveUrl ? resolveUrl(artifact.id, false, entry.name) : undefined;
 								const entryBase = entry.name.split("/").pop() || entry.name;
 								return (
 									<div key={entry.name} className="flex items-center gap-2 px-3 py-1.5 text-[11px] hover:bg-muted/35">
@@ -248,7 +318,7 @@ function LocalArtifactCard({
 											{entry.name}
 										</span>
 										<span className="shrink-0 text-muted-foreground tabular-nums">{formatArtifactBytes(entry.bytes)}</span>
-										{kind ? (
+										{kind && resolveUrl ? (
 											<Button
 												variant="ghost"
 												size="icon-xs"
@@ -265,15 +335,26 @@ function LocalArtifactCard({
 												{isPreviewing ? <SquareIcon className="size-2.5" /> : <PlayIcon className="size-3" />}
 											</Button>
 										) : null}
-										<a
-											href={entryDownloadHref}
-											download={entryBase}
-											rel="noopener noreferrer"
-											aria-label={`Download ${entryBase}`}
-											className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-										>
-											<DownloadIcon className="size-3" />
-										</a>
+										{entryDownloadHref ? (
+											<a
+												href={entryDownloadHref}
+												download={entryBase}
+												rel="noopener noreferrer"
+												aria-label={`Download ${entryBase}`}
+												className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+											>
+												<DownloadIcon className="size-3" />
+											</a>
+										) : onDownload ? (
+											<button
+												type="button"
+												aria-label={`Download ${entryBase}`}
+												onClick={() => void onDownload(artifact.id, entry.name)}
+												className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+											>
+												<DownloadIcon className="size-3" />
+											</button>
+										) : null}
 									</div>
 								);
 							})}
@@ -345,8 +426,20 @@ function LocalArtifactCard({
 						<DownloadIcon className="size-3" />
 						<span>Download</span>
 					</a>
+				) : !isFolder && onDownload ? (
+					<button
+						type="button"
+						onClick={() => void onDownload(artifact.id)}
+						className="inline-flex h-6 items-center gap-1 rounded-md border border-border/80 bg-background px-2 font-medium text-foreground hover:bg-muted"
+						data-artifact-download={panelItem ? undefined : artifact.id}
+						data-panel-artifact-download={panelItem ? artifact.id : undefined}
+					>
+						<DownloadIcon className="size-3" />
+						<span>Download</span>
+					</button>
 				) : null}
 				<div className="ms-auto flex items-center gap-1">
+					{renderShareControl ? renderShareControl(artifact) : null}
 					{artifact.localPath ? (
 						<Button
 							variant="ghost"
@@ -494,13 +587,19 @@ export function TurnArtifactsList({
 export function ArtifactsPanel({
 	artifacts,
 	resolveUrl,
+	onDownload,
+	loadPreviewUrl,
+	renderShareControl,
 	emptyDescription,
 	showHeader = true,
 	onReveal,
 	revealLabel,
 }: {
 	artifacts: ConversationArtifactMeta[];
-	resolveUrl: (artifactId: string, inline: boolean, entry?: string) => string;
+	resolveUrl?: (artifactId: string, inline: boolean, entry?: string) => string;
+	onDownload?: (artifactId: string, entry?: string) => void | Promise<void>;
+	loadPreviewUrl?: (artifactId: string, entry?: string) => Promise<string | undefined>;
+	renderShareControl?: (artifact: ConversationArtifactMeta) => ReactNode;
 	emptyDescription?: string;
 	showHeader?: boolean;
 	onReveal?: (localPath: string) => void;
@@ -535,12 +634,14 @@ export function ArtifactsPanel({
 			<ScrollArea className="min-h-0 flex-1">
 				<div className="flex flex-col gap-3 p-3">
 					{artifacts.map((art) => {
-						if (art.storage === "local") {
+						if (art.storage === "local" || art.kind === "folder") {
 							return (
 								<LocalArtifactCard
 									key={art.id}
 									artifact={art}
 									resolveUrl={resolveUrl}
+									onDownload={onDownload}
+									renderShareControl={renderShareControl}
 									onReveal={onReveal}
 									revealLabel={revealLabel}
 									compact
@@ -549,8 +650,8 @@ export function ArtifactsPanel({
 							);
 						}
 						const preview = safeArtifactPreviewKind(art.mediaType);
-						const downloadHref = resolveUrl(art.id, false);
-						const inlineHref = preview ? resolveUrl(art.id, true) : undefined;
+						const downloadHref = resolveUrl ? resolveUrl(art.id, false) : undefined;
+						const inlineHref = preview && resolveUrl ? resolveUrl(art.id, true) : undefined;
 						const sourceLabel = art.fromPeer ? `${art.fromAgent ?? "agent"}@${art.fromPeer}` : art.fromAgent;
 						return (
 							<div
@@ -558,29 +659,33 @@ export function ArtifactsPanel({
 								className="overflow-hidden rounded-lg border border-border/70 bg-muted/20 text-xs"
 								data-panel-artifact-id={art.id}
 							>
-								{preview === "image" && inlineHref ? (
-									<div className="bg-background/60 p-2">
-										<img
-											src={inlineHref}
-											alt={art.name}
-											loading="lazy"
-											className="mx-auto max-h-64 max-w-full rounded object-contain"
-										/>
-									</div>
-								) : preview === "video" && inlineHref ? (
-									<div className="bg-black/90">
-										<video
-											src={inlineHref}
-											controls
-											playsInline
-											preload="metadata"
-											className="max-h-72 w-full object-contain"
-										/>
-									</div>
-								) : preview === "audio" && inlineHref ? (
-									<div className="bg-background/60 px-3 pt-2.5">
-										<audio src={inlineHref} controls preload="metadata" className="h-8 w-full" />
-									</div>
+								{preview && inlineHref ? (
+									preview === "image" ? (
+										<div className="bg-background/60 p-2">
+											<img
+												src={inlineHref}
+												alt={art.name}
+												loading="lazy"
+												className="mx-auto max-h-64 max-w-full rounded object-contain"
+											/>
+										</div>
+									) : preview === "video" ? (
+										<div className="bg-black/90">
+											<video
+												src={inlineHref}
+												controls
+												playsInline
+												preload="metadata"
+												className="max-h-72 w-full object-contain"
+											/>
+										</div>
+									) : (
+										<div className="bg-background/60 px-3 pt-2.5">
+											<audio src={inlineHref} controls preload="metadata" className="h-8 w-full" />
+										</div>
+									)
+								) : preview && loadPreviewUrl ? (
+									<GuestBlobPreview kind={preview} alt={art.name} compact loadUrl={() => loadPreviewUrl(art.id)} />
 								) : null}
 								<div className="flex flex-col gap-1.5 px-3 py-2.5">
 									<div className="flex items-center gap-2">
@@ -588,16 +693,29 @@ export function ArtifactsPanel({
 										<span className="min-w-0 flex-1 truncate font-medium text-foreground" title={art.name}>
 											{art.name}
 										</span>
-										<a
-											href={downloadHref}
-											download={art.name}
-											rel="noopener noreferrer"
-											className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/80 bg-background px-2 font-medium text-foreground hover:bg-muted"
-											data-panel-artifact-download={art.id}
-										>
-											<DownloadIcon className="size-3" />
-											<span>Download</span>
-										</a>
+										{renderShareControl ? renderShareControl(art) : null}
+										{downloadHref ? (
+											<a
+												href={downloadHref}
+												download={art.name}
+												rel="noopener noreferrer"
+												className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/80 bg-background px-2 font-medium text-foreground hover:bg-muted"
+												data-panel-artifact-download={art.id}
+											>
+												<DownloadIcon className="size-3" />
+												<span>Download</span>
+											</a>
+										) : onDownload ? (
+											<button
+												type="button"
+												onClick={() => void onDownload(art.id)}
+												className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/80 bg-background px-2 font-medium text-foreground hover:bg-muted"
+												data-panel-artifact-download={art.id}
+											>
+												<DownloadIcon className="size-3" />
+												<span>Download</span>
+											</button>
+										) : null}
 									</div>
 									<div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
 										<Badge variant="outline" className="h-4 px-1.5 font-normal text-[10px]">

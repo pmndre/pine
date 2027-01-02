@@ -1,4 +1,4 @@
-// Tier 1 security invariant tests for standalone P2P surface sharing (Canvas, Design, Board).
+// Tier 1 security invariant tests for standalone P2P surface sharing (Canvas, Design, Board, Artifacts).
 // Pure Node, in-memory Duplex streams, injectable clock — zero network sockets, zero timers.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -55,7 +55,7 @@ function duplexPair(): [Duplex, Duplex] {
 }
 
 function makeFixture() {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-share-targets-test-"));
+	const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pine-share-targets-test-"));
 	let now = 1_700_000_000_000;
 	const db = openDb(dir);
 	const bus = new Bus(db, createLogger("error", "bus", () => {}));
@@ -186,6 +186,53 @@ function makeFixture() {
 	const hostId = generatePeerIdentity();
 	const ownerPeerId = generatePeerIdentity();
 
+	// Safe host workspace for zero-copy local file & folder deliverables + forbidden host directory.
+	const safeDir = path.join(dir, "safe-workspace");
+	const forbiddenDir = path.join(dir, "closed-pine-config");
+	fs.mkdirSync(path.join(safeDir, "release-pack", "sub"), { recursive: true });
+	fs.mkdirSync(forbiddenDir, { recursive: true });
+	const localFilePath = path.join(safeDir, "demo.txt");
+	fs.writeFileSync(localFilePath, "ZERO_COPY_LOCAL_FILE");
+	const localFolderPath = path.join(safeDir, "release-pack");
+	fs.writeFileSync(path.join(localFolderPath, "sub", "readme.txt"), "FOLDER_ENTRY_CONTENT");
+	const forbiddenFilePath = path.join(forbiddenDir, "token.txt");
+	fs.writeFileSync(forbiddenFilePath, "CLOSED_DAEMON_SECRET");
+	try {
+		fs.symlinkSync(forbiddenFilePath, path.join(localFolderPath, "escape-link.txt"));
+	} catch {
+		// Symlinks may be unavailable on some platforms; test checks presence before asserting.
+	}
+
+	const localFileArt = artifacts.registerLocal({
+		name: "demo.txt",
+		kind: "file",
+		localPath: localFilePath,
+		mediaType: "text/plain",
+		bytes: Buffer.byteLength("ZERO_COPY_LOCAL_FILE"),
+		agent: "dev",
+		session: "sess-1",
+	});
+	const localFolderArt = artifacts.registerLocal({
+		name: "release-pack",
+		kind: "folder",
+		localPath: localFolderPath,
+		mediaType: "inode/directory",
+		bytes: Buffer.byteLength("FOLDER_ENTRY_CONTENT"),
+		fileCount: 1,
+		entries: [{ name: "sub/readme.txt", bytes: Buffer.byteLength("FOLDER_ENTRY_CONTENT") }],
+		agent: "dev",
+		session: "sess-1",
+	});
+	const forbiddenLocalArt = artifacts.registerLocal({
+		name: "token.txt",
+		kind: "file",
+		localPath: forbiddenFilePath,
+		mediaType: "text/plain",
+		bytes: Buffer.byteLength("CLOSED_DAEMON_SECRET"),
+		agent: "dev",
+		session: "sess-1",
+	});
+
 	const provider: ShareDataProvider = {
 		hasAgent: (a) => a === "dev",
 		agentMeta: (a) => ({ id: a, color: "#4f86f7" }),
@@ -201,6 +248,15 @@ function makeFixture() {
 		hostName: () => "Host Mac",
 		boards,
 		peerTrust: (peerId) => ({ owner: peerId === ownerPeerId.peerId, peerName: "Owner Mac", files: true }),
+		isSafeLocalArtifactPath: (filePath, _agent) => {
+			const realSafe = fs.realpathSync(safeDir);
+			try {
+				const real = fs.realpathSync(filePath);
+				return real === realSafe || real.startsWith(realSafe + path.sep);
+			} catch {
+				return false;
+			}
+		},
 		canvasState: () => ({
 			open: true,
 			activeId: "app-1",
@@ -285,6 +341,7 @@ function makeFixture() {
 		bus,
 		boards,
 		artifacts,
+		canvases,
 		shares,
 		hostId,
 		ownerPeerId,
@@ -292,6 +349,10 @@ function makeFixture() {
 		unattachedArt,
 		siblingArt,
 		agentBoardArt,
+		localFileArt,
+		localFolderArt,
+		forbiddenLocalArt,
+		localFolderPath,
 		advanceMs: (ms: number) => {
 			now += ms;
 		},
@@ -582,6 +643,101 @@ describe("Standalone P2P surface sharing security invariants (Tier 1)", () => {
 			} finally {
 				reloaded.stop();
 			}
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("Standalone Artifacts target isolates chat/surfaces, strips localPath, and guards local file & folder reads", async () => {
+		const f = makeFixture();
+		try {
+			// Artifacts target only permits "viewer" role.
+			assert.throws(() =>
+				f.shares.createInvite("dev", "sess-1", {
+					service: "https://pine.example",
+					peerId: f.hostId.peerId,
+					role: "interact",
+					target: { kind: "artifacts" },
+				}),
+			);
+
+			// 1. Pinned single-artifact share only exposes that artifact and rejects sibling artifacts.
+			const invSingle = f.shares.createInvite("dev", "sess-1", {
+				service: "https://pine.example",
+				peerId: f.hostId.peerId,
+				role: "viewer",
+				target: { kind: "artifacts", artifactId: f.localFileArt.id },
+			});
+			const singleConn = await f.connect({ secret: parseLiveShareLink(invSingle.link)!.secret });
+			const singleSnap = (await singleConn.channel.call("share.snapshot", {})) as GuestSnapshot;
+			assert.deepEqual(singleSnap.turns, []);
+			assert.equal(singleSnap.title, "demo.txt");
+			assert.equal(singleSnap.artifacts?.length, 1);
+			assert.equal(singleSnap.artifacts?.[0]?.id, f.localFileArt.id);
+			const singleJson = JSON.stringify(singleSnap);
+			assert.ok(!singleJson.includes("PRIVATE_CONVERSATION"), "must not leak conversation");
+			assert.ok(!singleJson.includes("localPath"), "must never leak host localPath");
+			assert.ok(!singleJson.includes(f.dir), "must never leak host filesystem path");
+
+			// Reading the pinned zero-copy local file succeeds.
+			const localChunk = (await singleConn.channel.call("a2a.artifact_read", {
+				artifactId: f.localFileArt.id,
+				offset: 0,
+				length: 1024,
+			})) as { dataBase64: string; eof: boolean };
+			assert.equal(Buffer.from(localChunk.dataBase64, "base64").toString("utf8"), "ZERO_COPY_LOCAL_FILE");
+			assert.equal(localChunk.eof, true);
+
+			// Reading a sibling artifact or any non-artifact RPC is forbidden.
+			await assert.rejects(() => singleConn.channel.call("a2a.artifact_read", { artifactId: f.boardArt.id, offset: 0, length: 1024 }), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.post", { text: "no chat" }), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.canvas_list", {}), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.design_snapshot", {}), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.board_list", {}), isForbidden);
+
+			// 2. Collection artifacts share streams staged files, safe local files, and folder entries — and blocks traversal/symlinks/closed paths.
+			const invAll = f.shares.createInvite("dev", "sess-1", {
+				service: "https://pine.example",
+				peerId: f.hostId.peerId,
+				role: "viewer",
+				target: { kind: "artifacts" },
+			});
+			const allConn = await f.connect({ secret: parseLiveShareLink(invAll.link)!.secret });
+			const allSnap = (await allConn.channel.call("share.snapshot", {})) as GuestSnapshot;
+			assert.ok((allSnap.artifacts?.length ?? 0) >= 3);
+			const folderMeta = allSnap.artifacts?.find((a) => a.id === f.localFolderArt.id);
+			assert.equal(folderMeta?.kind, "folder");
+			assert.ok(folderMeta?.entries?.some((e) => e.name === "sub/readme.txt"));
+			assert.ok(!JSON.stringify(allSnap).includes("localPath"), "folder metadata must strip localPath");
+
+			// Safe folder entry read succeeds.
+			const entryChunk = (await allConn.channel.call("a2a.artifact_read", {
+				artifactId: f.localFolderArt.id,
+				entry: "sub/readme.txt",
+				offset: 0,
+				length: 1024,
+			})) as { dataBase64: string; eof: boolean };
+			assert.equal(Buffer.from(entryChunk.dataBase64, "base64").toString("utf8"), "FOLDER_ENTRY_CONTENT");
+
+			// Traversal, absolute path, symlink escape, and closed daemon config path are all rejected.
+			await assert.rejects(
+				() => allConn.channel.call("a2a.artifact_read", { artifactId: f.localFolderArt.id, entry: "../demo.txt", offset: 0, length: 1024 }),
+				(err: unknown) => err instanceof PeerError,
+			);
+			await assert.rejects(
+				() => allConn.channel.call("a2a.artifact_read", { artifactId: f.localFolderArt.id, entry: "/etc/passwd", offset: 0, length: 1024 }),
+				(err: unknown) => err instanceof PeerError,
+			);
+			if (fs.existsSync(path.join(f.localFolderPath, "escape-link.txt"))) {
+				await assert.rejects(
+					() => allConn.channel.call("a2a.artifact_read", { artifactId: f.localFolderArt.id, entry: "escape-link.txt", offset: 0, length: 1024 }),
+					(err: unknown) => err instanceof PeerError,
+				);
+			}
+			await assert.rejects(
+				() => allConn.channel.call("a2a.artifact_read", { artifactId: f.forbiddenLocalArt.id, offset: 0, length: 1024 }),
+				(err: unknown) => err instanceof PeerError,
+			);
 		} finally {
 			f.cleanup();
 		}

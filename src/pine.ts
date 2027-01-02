@@ -24,7 +24,7 @@ import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
 import { pineVersion } from "./service.ts";
 import { SourceHost } from "./sources.ts";
-import { Approvals, audit, findTools, Redactor } from "./security.ts";
+import { Approvals, audit, findTools, isInside, realish, Redactor } from "./security.ts";
 import { Bus, compact, Kv, openDb, State, TaskStore } from "./store.ts";
 import { rollLog } from "./cleanup.ts";
 import { Scheduler } from "./timers.ts";
@@ -351,6 +351,12 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			canvasState: (agentId, session) => agents.canvas.sessionState(agentId, session),
 			canvasGet: (agentId, session, id) => agents.canvas.get(agentId, session, id),
 			canvasAsset: (agentId, session, id, file) => agents.canvas.readAsset(agentId, session, id, file),
+			isSafeLocalArtifactPath: (realTarget, agentId) => {
+				const home = realish(cfg.home);
+				if (!isInside(home, realTarget)) return true;
+				const ws = cfg.agents[agentId]?.workspace;
+				return Boolean(ws && isInside(realish(ws), realTarget));
+			},
 			canvasWrite: (agentId, session, opts) =>
 				opts.edits?.length
 					? agents.canvas.edit(agentId, session, { id: opts.id ?? "", edits: opts.edits, title: opts.title, open: opts.open, actor: opts.actor, source: "shares" })

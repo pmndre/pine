@@ -18,6 +18,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
+import { SurfaceShareControl } from "@/components/surface-share-popover";
 import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { ArtifactsPanel, formatArtifactBytes } from "./ArtifactsView.tsx";
@@ -1673,11 +1674,35 @@ function CodeToolBody({
 	if (item === "files") {
 		const filesView = store.filesView;
 		if (isLiveShare) {
+			const isWebGuest = store.guestShareMode;
 			return (
 				<ArtifactsPanel
 					artifacts={artifacts}
-					resolveUrl={(id, inline) =>
-						tab.liveShareId ? media.remoteShareArtifact(tab.liveShareId, id, inline) : media.artifact(id, inline)
+					resolveUrl={
+						isWebGuest
+							? undefined
+							: (id, inline, entry) =>
+									tab.liveShareId ? media.remoteShareArtifact(tab.liveShareId, id, inline, entry) : media.artifact(id, inline, entry)
+					}
+					onDownload={
+						isWebGuest
+							? async (id, entry) => {
+									try {
+										await bridge.guestShareBoardArtifact?.(id, true, entry);
+									} catch (err) {
+										store.flash(err instanceof Error ? err.message : String(err), "warn", 5000);
+									}
+								}
+							: undefined
+					}
+					loadPreviewUrl={
+						isWebGuest
+							? async (id, entry) => {
+									const res = await bridge.guestShareBoardArtifact?.(id, false, entry);
+									if (!res?.bytes?.length) return undefined;
+									return URL.createObjectURL(new Blob([res.bytes], { type: res.mediaType }));
+								}
+							: undefined
 					}
 				/>
 			);
@@ -1703,13 +1728,29 @@ function CodeToolBody({
 						</ToggleGroupItem>
 					</ToggleGroup>
 					{filesView === "artifacts" && artifactsCount > 0 ? (
-						<span className="ms-auto text-xs text-muted-foreground tabular-nums">{formatArtifactBytes(artifactsBytes)}</span>
+						<div className="ms-auto flex items-center gap-1.5">
+							<span className="text-xs text-muted-foreground tabular-nums">{formatArtifactBytes(artifactsBytes)}</span>
+							<SurfaceShareControl
+								agent={tab.agent}
+								session={tab.session}
+								target={{ kind: "artifacts" }}
+								label="Shared files"
+							/>
+						</div>
 					) : null}
 				</div>
 				{filesView === "artifacts" ? (
 					<ArtifactsPanel
 						artifacts={artifacts}
 						resolveUrl={(id, inline, entry) => media.artifact(id, inline, entry)}
+						renderShareControl={(art) => (
+							<SurfaceShareControl
+								agent={tab.agent}
+								session={tab.session}
+								target={{ kind: "artifacts", artifactId: art.id }}
+								label={art.name}
+							/>
+						)}
 						onReveal={store.local && !remoteHost && typeof bridge.reveal === "function" ? (p) => void bridge.reveal(p) : undefined}
 						revealLabel={SHOW_IN[store.platform] ?? SHOW_IN.darwin}
 						showHeader={false}
@@ -1781,7 +1822,9 @@ export const CodePanel = memo(function CodePanel({ tab, active = true, standalon
 	const browserAudio = !isPeer && !isLiveShare ? store.browserAudioOf(tab.agent, tab.session) : undefined;
 	const rawView = store.codeView;
 	const view: CodeView = standaloneTarget
-		? standaloneTarget.kind
+		? standaloneTarget.kind === "artifacts"
+			? "files"
+			: standaloneTarget.kind
 		: isLiveShare
 			? rawView === "canvas" || rawView === "design" || rawView === "files" || rawView === "artifacts" || (rawView === "board" && canLiveShareBoard)
 				? rawView
@@ -1791,7 +1834,7 @@ export const CodePanel = memo(function CodePanel({ tab, active = true, standalon
 				: rawView;
 	const canvasCount = isLiveShare ? (liveShareSnap?.canvas?.items.length ?? 0) : tab.canvas.items.length;
 	const liveShareDesignPins = isLiveShare && tab.liveShareId ? (store.liveShareDesignOf(tab.liveShareId)?.pins?.length ?? 0) : 0;
-	const artifacts = isPeer || standaloneTarget ? [] : store.artifactsOf(tab);
+	const artifacts = isPeer || (standaloneTarget && standaloneTarget.kind !== "artifacts") ? [] : store.artifactsOf(tab);
 	const artifactsCount = artifacts.length;
 	const artifactsBytes = useMemo(() => artifacts.reduce((sum, a) => sum + a.bytes, 0), [artifacts]);
 	const setView = (v: CodeView) => {
@@ -1847,7 +1890,8 @@ export const CodePanel = memo(function CodePanel({ tab, active = true, standalon
 
 	const disabledItems = useMemo<ReadonlySet<CodeTabName> | undefined>(() => {
 		if (!standaloneTarget) return undefined;
-		return new Set(available.filter((item) => item !== standaloneTarget.kind));
+		const enabledTab: CodeTabName = standaloneTarget.kind === "artifacts" ? "files" : standaloneTarget.kind;
+		return new Set(available.filter((item) => item !== enabledTab));
 	}, [standaloneTarget, available]);
 
 	const meta: CodeTabMeta = {
@@ -1857,6 +1901,7 @@ export const CodePanel = memo(function CodePanel({ tab, active = true, standalon
 		browserAudio,
 		counts: standaloneTarget
 			? {
+				files: standaloneTarget.kind === "artifacts" ? artifactsCount || undefined : undefined,
 				design: standaloneTarget.kind === "design" ? liveShareDesignPins || undefined : undefined,
 				canvas: standaloneTarget.kind === "canvas" ? canvasCount || undefined : undefined,
 				board: standaloneTarget.kind === "board" ? liveUnsettled || undefined : undefined,

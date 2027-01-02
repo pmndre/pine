@@ -5,6 +5,7 @@ import {
 	ClipboardListIcon,
 	ClockIcon,
 	CopyIcon,
+	DownloadIcon,
 	EyeIcon,
 	HandIcon,
 	InfinityIcon,
@@ -47,6 +48,7 @@ interface RoleChoice {
 function surfaceHeading(target: ShareTarget): string {
 	if (target.kind === "canvas") return "Share this Canvas app";
 	if (target.kind === "design") return "Share this Design";
+	if (target.kind === "artifacts") return target.artifactId ? "Share this file" : "Share these files";
 	return "Share this Board";
 }
 
@@ -84,6 +86,17 @@ function roleChoicesFor(target: ShareTarget): RoleChoice[] {
 				shortLabel: "Viewer",
 				desc: "Inspect frames and live cursors, read-only",
 				icon: EyeIcon,
+			},
+		];
+	}
+	if (target.kind === "artifacts") {
+		return [
+			{
+				role: "viewer",
+				title: "View & download",
+				shortLabel: "Download",
+				desc: "Preview safe media and download files directly over P2P",
+				icon: DownloadIcon,
 			},
 		];
 	}
@@ -282,29 +295,31 @@ function SurfaceShareBody({
 											{g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}
 										</div>
 									</div>
-									<Select
-										items={roleSelectItems}
-										value={g.role}
-										disabled={busyId === `role:${g.id}` || busyId === g.id}
-										onValueChange={(v) => {
-											if (v && allowed.includes(v as ShareRole)) {
-												void updateGrantRole(g.id, v as ShareRole);
-											}
-										}}
-									>
-										<SelectTrigger size="sm" aria-label={`Role for ${g.device}`} className="h-7 shrink-0 text-xs">
-											<SelectValue>{shortRoleFor(target, g.role)}</SelectValue>
-										</SelectTrigger>
-										<SelectContent align="end" alignItemWithTrigger={false}>
-											<SelectGroup>
-												{roleSelectItems.map((o) => (
-													<SelectItem key={o.value} value={o.value}>
-														{o.label}
-													</SelectItem>
-												))}
-											</SelectGroup>
-										</SelectContent>
-									</Select>
+									{choices.length > 1 ? (
+										<Select
+											items={roleSelectItems}
+											value={g.role}
+											disabled={busyId === `role:${g.id}` || busyId === g.id}
+											onValueChange={(v) => {
+												if (v && allowed.includes(v as ShareRole)) {
+													void updateGrantRole(g.id, v as ShareRole);
+												}
+											}}
+										>
+											<SelectTrigger size="sm" aria-label={`Role for ${g.device}`} className="h-7 shrink-0 text-xs">
+												<SelectValue>{shortRoleFor(target, g.role)}</SelectValue>
+											</SelectTrigger>
+											<SelectContent align="end" alignItemWithTrigger={false}>
+												<SelectGroup>
+													{roleSelectItems.map((o) => (
+														<SelectItem key={o.value} value={o.value}>
+															{o.label}
+														</SelectItem>
+													))}
+												</SelectGroup>
+											</SelectContent>
+										</Select>
+									) : null}
 									<HoverTooltip>
 										<TooltipTrigger
 											render={

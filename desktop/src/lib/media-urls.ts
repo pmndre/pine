@@ -47,9 +47,13 @@ export function createMediaUrls(mediaBase: string) {
 			if (entry) params.push(`entry=${e(entry)}`);
 			return `${mediaBase}/artifacts/${e(id)}${params.length ? `?${params.join("&")}` : ""}`;
 		},
-		/** A room file artifact pulled over P2P from a remote live share (`GET /shares/remote/:id/artifacts/:artifactId`). */
-		remoteShareArtifact: (shareId: string, artifactId: string, inline = false) =>
-			`${mediaBase}/shares/remote/${e(shareId)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
+		/** A room or standalone file artifact pulled over P2P from a remote live share (`GET /shares/remote/:id/artifacts/:artifactId`). */
+		remoteShareArtifact: (shareId: string, artifactId: string, inline = false, entry?: string) => {
+			const params: string[] = [];
+			if (inline) params.push("inline=1");
+			if (entry) params.push(`entry=${e(entry)}`);
+			return `${mediaBase}/shares/remote/${e(shareId)}/artifacts/${e(artifactId)}${params.length ? `?${params.join("&")}` : ""}`;
+		},
 		/** An A2A file artifact pulled over P2P from a paired peer (`GET /peers/:name/artifacts/:artifactId`). */
 		peerArtifact: (peerName: string, artifactId: string, inline = false) =>
 			`${mediaBase}/peers/${e(peerName)}/artifacts/${e(artifactId)}${inline ? "?inline=1" : ""}`,
