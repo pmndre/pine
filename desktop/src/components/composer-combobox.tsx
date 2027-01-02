@@ -110,7 +110,7 @@ export function ComposerSuggestionContent({
 										<ComboboxLabel>Agents</ComboboxLabel>
 										{agentItems.map((s) => (
 											<ComboboxItem key={s.value} value={s} index={idx++} disabled={s.disabled} className="gap-2">
-												{s.agentItem ? <AgentAvatar agent={s.agentItem} size="xs" className={s.agentItem.remote ? "ring-1 ring-border/70" : undefined} /> : null}
+												{s.agentItem ? <AgentAvatar agent={s.agentItem} size="xs" /> : null}
 												{s.agentItem?.remote ? (
 													<span
 														className={cn("size-1.5 shrink-0 rounded-full", s.agentItem.online === false ? "bg-muted-foreground/45" : "bg-add")}

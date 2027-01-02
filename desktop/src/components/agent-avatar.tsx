@@ -26,12 +26,18 @@ type AgentAvatarProps = {
 } & (
 	| {
 		/** The agent to draw. */
-		agent: { id: string; color?: string; /** What it shows in place of its initial. */ initials?: string; /** The main agent: pine's mark in place of its initial. */ main?: boolean };
+		agent: { id: string; color?: string; /** What it shows in place of its initial. */ initials?: string; /** The main agent: pine's mark in place of its initial. */ main?: boolean; /** Paired agent running on another machine (also inferred from `<agent>@<peer>` ids). */ remote?: boolean };
 		skeleton?: false;
 	}
 	/** While the agent is not known yet: a circle at the avatar's size, from stock Skeleton. */
 	| { agent?: undefined; skeleton: true }
 );
+
+/** Host portion of a paired peer agent target (`<agent>@<peer>`), or undefined for local agents. */
+export function peerHostOf(id: string): string | undefined {
+	const at = id.indexOf("@");
+	return at > 0 && at < id.length - 1 ? id.slice(at + 1) : undefined;
+}
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const SIZES = { xs: "size-4", sm: "size-6", default: "size-8", lg: "size-10" } as const;
@@ -48,18 +54,40 @@ const FALLBACK_RADII = {
 	default: "rounded-lg",
 	lg: "rounded-[10px]",
 } as const;
+/** Inset breathing gap inside a paired agent's dashed outer frame (omitted at `xs` so 16px glyphs stay roomy). */
+const REMOTE_PAD = {
+	xs: "",
+	sm: "p-[1.5px]",
+	default: "p-[2px]",
+	lg: "p-[2.5px]",
+} as const;
+const REMOTE_FALLBACK_RADII = {
+	xs: "rounded-[4px]",
+	sm: "rounded-[4px]",
+	default: "rounded-[5.5px]",
+	lg: "rounded-[7px]",
+} as const;
 
 export function AgentAvatar({ agent, size = "default", className, skeleton, children, "aria-label": label }: AgentAvatarProps) {
 	// The same sizes as the avatar itself (size-4, size-6, size-8, size-10), so nothing moves when the agent lands.
 	if (skeleton || !agent) return <Skeleton className={cn("shrink-0", FALLBACK_RADII[size], SIZES[size], className)} />;
+	const remote = Boolean(agent.remote || peerHostOf(agent.id));
 	const color = isHex(agent.color) ? agent.color.toLowerCase() : undefined;
 	const initials = typeof agent.initials === "string" && agent.initials.trim() ? agent.initials.trim() : undefined;
 	// Two wide glyphs need less than half the diameter each. Keep the badge outside the clipped fallback.
 	const pair = initials && /[^a-z0-9]/i.test(initials) && [...graphemes.segment(initials)].length === 2;
 	const style = color ? ({ "--agent": color, "--agent-on": onColor(color) } as CSSProperties) : undefined;
 	return (
-		<Avatar size={size === "xs" ? "sm" : size} data-agent={agent.id} className={cn(RADII[size], size === "xs" && "data-[size=sm]:size-4", pair && "@container", className)} role={label ? "img" : undefined} aria-label={label}>
-			<AvatarFallback style={style} className={cn("min-w-0 overflow-hidden whitespace-nowrap", FALLBACK_RADII[size], size === "xs" && "group-data-[size=sm]/avatar:text-[10px]", pair && "text-[min(0.875rem,40cqi)]! leading-none", color && "bg-(--agent) text-(--agent-on)")}>
+		<Avatar
+			size={size === "xs" ? "sm" : size}
+			data-agent={agent.id}
+			data-remote={remote ? "" : undefined}
+			data-remote-size={remote ? size : undefined}
+			className={cn(RADII[size], remote && REMOTE_PAD[size], size === "xs" && "data-[size=sm]:size-4", pair && "@container", className)}
+			role={label ? "img" : undefined}
+			aria-label={label}
+		>
+			<AvatarFallback style={style} className={cn("min-w-0 overflow-hidden whitespace-nowrap", remote ? REMOTE_FALLBACK_RADII[size] : FALLBACK_RADII[size], size === "xs" && "group-data-[size=sm]/avatar:text-[10px]", pair && "text-[min(0.875rem,40cqi)]! leading-none", color && "bg-(--agent) text-(--agent-on)")}>
 				{initials ?? (agent.main ? <Logo className="size-1/2! text-current" /> : agent.id.slice(0, 1).toUpperCase())}
 			</AvatarFallback>
 			{children}

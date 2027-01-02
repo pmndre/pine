@@ -64,5 +64,24 @@ export const InitialsWithActivity: Story = {
 	render: (args) => <Avatar {...args} aria-label="coder"><AvatarBadge /></Avatar>,
 };
 
+/** Paired (remote) agents wear a dashed outer frame with a subtle inset gap across all sizes and badge states. */
+export const PairedRemote: Story = {
+	args: { agent: { id: "paracel@pauls-mac-studio" }, size: "default" },
+	render: () => (
+		<div className="flex flex-col gap-3">
+			{(["xs", "sm", "default", "lg"] as const).map((size) => (
+				<div key={size} className="flex items-center gap-3">
+					<Avatar agent={{ id: "paracel@pauls-mac-studio" }} size={size} />
+					<Avatar agent={{ id: "kevin@pauls-mac-studio", color: "#6a5acd" }} size={size} />
+					<Avatar agent={{ id: "paracel@pauls-mac-studio" }} size={size}>
+						{size !== "xs" ? <AvatarBadge /> : null}
+					</Avatar>
+					<Avatar agent={{ id: "dev", color: "#e0805a", initials: "⚡" }} size={size} />
+				</div>
+			))}
+		</div>
+	),
+};
+
 /** While it loads: its own shape, from stock Skeleton blocks. */
 export const AgentAvatarSkeleton: Story = { args: { skeleton: true } as never };
