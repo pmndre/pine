@@ -37,7 +37,7 @@ import { CLEAN, resolveMarkdownMediaPath, safeLocalFilePath } from "./markdown-c
 export { CLEAN };
 import { Block, type BlockProps, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
-import { ImageLightboxAttachment, ImageLightboxTrigger } from "@/components/image-lightbox";
+import { HiddenLightboxSlide, ImageLightboxAttachment, ImageLightboxTrigger } from "@/components/image-lightbox";
 import { DiffBlock } from "@/components/diff-block";
 import { MarkdownBlock } from "@/components/markdown-block";
 import { MermaidBlock } from "@/components/mermaid-block";
@@ -358,7 +358,25 @@ export function ImageAttachment({ src, alt = "", ariaLabel, size, orientation = 
 }
 
 /** Clickable image that opens enlarged in a zoomable, annotatable lightbox dialog. */
-export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: string; alt?: string; ariaLabel?: string; draggable?: boolean }) {
+export function ImageLightbox({
+	src,
+	alt = "",
+	ariaLabel,
+	draggable,
+	imageClassName,
+	triggerClassName,
+	errorClassName,
+	sizes,
+}: {
+	src: string;
+	alt?: string;
+	ariaLabel?: string;
+	draggable?: boolean;
+	imageClassName?: string;
+	triggerClassName?: string;
+	errorClassName?: string;
+	sizes?: string;
+}) {
 	const where = useContext(WhereContext);
 	const actions = lightboxActions(src, where);
 	const srcSet = mediaSrcSet(src);
@@ -366,15 +384,24 @@ export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: st
 		<ImageLightboxTrigger
 			src={src}
 			srcSet={srcSet}
-			sizes={srcSet ? "(max-width: 480px) 92vw, 448px" : undefined}
+			sizes={srcSet ? (sizes ?? "(max-width: 480px) 92vw, 448px") : undefined}
 			alt={alt}
 			ariaLabel={ariaLabel}
 			draggable={draggable}
-			imageClassName={MEDIA.image}
+			imageClassName={imageClassName ?? MEDIA.image}
+			triggerClassName={triggerClassName}
+			errorClassName={errorClassName}
 			onContextMenu={onMediaContextMenu("image", src)}
 			{...actions}
 		/>
 	);
+}
+
+/** Off-screen gallery slide registration for collapsed grid overflow items. */
+export function HiddenMediaSlide({ src, alt = "" }: { src: string; alt?: string }) {
+	const where = useContext(WhereContext);
+	const actions = lightboxActions(src, where);
+	return <HiddenLightboxSlide src={src} alt={alt} onContextMenu={onMediaContextMenu("image", src)} {...actions} />;
 }
 
 /**

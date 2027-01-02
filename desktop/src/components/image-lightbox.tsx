@@ -2399,6 +2399,43 @@ export function ImageLightboxAttachment({
 	);
 }
 
+/** Registers an off-screen slide in the active `LightboxGalleryProvider` without fetching a thumbnail. */
+export function HiddenLightboxSlide({
+	src,
+	alt = "",
+	onContextMenu,
+	resolveSourceBlob,
+	onCopy,
+	onShare,
+	onShareMany,
+	onAttach,
+	onAttachMany,
+}: {
+	src: string;
+	alt?: string;
+	onContextMenu?: React.MouseEventHandler<HTMLElement>;
+	resolveSourceBlob?: () => Promise<Blob>;
+	onCopy?: (blob: Blob) => Promise<void>;
+	onShare?: (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => Promise<void>;
+	onShareMany?: (files: Array<{ blob: Blob; name: string }>, anchor?: { x: number; y: number; width: number; height: number }) => Promise<void>;
+	onAttach?: (file: File) => Promise<void>;
+	onAttachMany?: (files: File[]) => Promise<void>;
+}) {
+	const ref = useRef<HTMLSpanElement>(null);
+	useGalleryRegistration(ref, {
+		src,
+		alt,
+		onContextMenu,
+		resolveSourceBlob,
+		onCopy,
+		onShare,
+		onShareMany,
+		onAttach,
+		onAttachMany,
+	});
+	return <span ref={ref} aria-hidden="true" className="hidden" />;
+}
+
 /** Clickable image that opens enlarged in a zoomable, annotatable lightbox dialog. */
 export function ImageLightboxTrigger({
 	src,
@@ -2408,6 +2445,8 @@ export function ImageLightboxTrigger({
 	ariaLabel,
 	draggable,
 	imageClassName,
+	triggerClassName,
+	errorClassName,
 	onContextMenu,
 	resolveSourceBlob,
 	onCopy,
@@ -2423,6 +2462,8 @@ export function ImageLightboxTrigger({
 	ariaLabel?: string;
 	draggable?: boolean;
 	imageClassName?: string;
+	triggerClassName?: string;
+	errorClassName?: string;
 	onContextMenu?: React.MouseEventHandler<HTMLElement>;
 	resolveSourceBlob?: () => Promise<Blob>;
 	onCopy?: (blob: Blob) => Promise<void>;
@@ -2478,7 +2519,7 @@ export function ImageLightboxTrigger({
 			<span
 				data-slot="image-error"
 				onContextMenu={onContextMenu}
-				className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+				className={errorClassName ?? "inline-flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"}
 			>
 				<ImageOffIcon className="size-4 shrink-0" />
 				<span>{offline ? "Waiting to reconnect…" : "Could not load image"}</span>
@@ -2517,6 +2558,8 @@ export function ImageLightboxTrigger({
 		/>
 	);
 
+	const buttonClass = triggerClassName ?? "block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
 	if (gallery) {
 		return (
 			<button
@@ -2524,7 +2567,7 @@ export function ImageLightboxTrigger({
 				type="button"
 				aria-label={label}
 				onClick={() => gallery.openSlide(id)}
-				className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
+				className={buttonClass}
 			>
 				{img}
 			</button>
@@ -2541,7 +2584,7 @@ export function ImageLightboxTrigger({
 						<button
 							type="button"
 							aria-label={label}
-							className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
+							className={buttonClass}
 						/>
 					}
 				>

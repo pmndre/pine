@@ -8,6 +8,7 @@ import { Composer } from "./Composer.tsx";
 import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, TaskFooter, Welcome } from "./Conversation.tsx";
 import { type Item, store, Tab } from "./model.ts";
 import { resolveSilentEventGroups } from "./silent-event-groups.ts";
+import { resolveToolMediaGroups } from "./tool-media-groups.ts";
 import { transcriptItems } from "./work-runs.ts";
 
 // A conversation as the app draws it: each item is a Row, the way the transcript lists them.
@@ -23,6 +24,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 	const openQTask = store.openQuestions(tab)?.task;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
 	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
+	const toolMedia = resolveToolMediaGroups(tab.items);
 	const lastAnswerId = tab.items.findLast((it) => it.t === "answer" && !it.live)?.id;
 	return (
 		<div className="flex h-160 w-full max-w-160 flex-col">
@@ -32,12 +34,13 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 					<MessageScrollViewport>
 						<MessageScrollContent className="gap-3.5">
 							{tab.items.map((item, i) => {
-								if (absorbedInto.has(i) || silentEvents.absorbedInto.has(i)) return null;
+								if (absorbedInto.has(i) || silentEvents.absorbedInto.has(i) || toolMedia.absorbedInto.has(i)) return null;
 								const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
 								const silentGroup = item.t === "event" ? silentEvents.groups.get(item.id) : undefined;
+								const toolMediaGroup = item.t === "work" || item.t === "media" ? toolMedia.groups.get(item.id) : undefined;
 								return (
 									<MessageScrollerItem key={item.id} messageId={String(item.id)}>
-										<Row item={item} v={item.v} tab={tab} lastAnswer={item.t === "answer" && !item.live && item.id === lastAnswerId} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} silentGroup={silentGroup} silentGroupSig={silentGroup?.sig} />
+										<Row item={item} v={item.v} tab={tab} lastAnswer={item.t === "answer" && !item.live && item.id === lastAnswerId} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} silentGroup={silentGroup} silentGroupSig={silentGroup?.sig} toolMediaGroup={toolMediaGroup} toolMediaGroupSig={toolMediaGroup?.sig} />
 									</MessageScrollerItem>
 								);
 							})}
@@ -669,5 +672,75 @@ export const TaskTranscriptRunning: Story = {
 		await expect(work.getAttribute("data-tools")).toBe("4");
 		await expect(work.textContent).toContain("4 tool calls so far");
 		await expect(work.querySelectorAll('[data-part="tool"]')).toHaveLength(4);
+	},
+};
+
+const frameSvg = (label: string, accent: string, light = false) =>
+	`data:image/svg+xml,${encodeURIComponent(
+		`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300"><rect width="480" height="300" fill="${light ? "#f6f8fa" : "#171922"}"/><rect x="20" y="20" width="440" height="30" rx="6" fill="${light ? "#ffffff" : "#1e212c"}" stroke="${light ? "#d8dee4" : "#2b2e3c"}"/><circle cx="38" cy="35" r="5" fill="${accent}"/><rect x="20" y="66" width="210" height="214" rx="8" fill="${light ? "#ffffff" : "#1e212c"}" stroke="${light ? "#d8dee4" : "#2b2e3c"}"/><rect x="246" y="66" width="214" height="100" rx="8" fill="${light ? "#ffffff" : "#1e212c"}" stroke="${light ? "#d8dee4" : "#2b2e3c"}"/><rect x="246" y="180" width="214" height="100" rx="8" fill="${light ? "#ffffff" : "#1e212c"}" stroke="${light ? "#d8dee4" : "#2b2e3c"}"/><text x="353" y="236" text-anchor="middle" font-family="ui-monospace,monospace" font-size="22" fill="${accent}">${label}</text></svg>`,
+	)}`;
+
+const readBurst = (count: number, prefix = "frame"): Made[] => {
+	const accents = ["#5de4c7", "#add7ff", "#fffac2", "#b794f4", "#d0679d"];
+	const out: Made[] = [];
+	for (let i = 1; i <= count; i++) {
+		const num = String(i).padStart(2, "0");
+		const file = `${prefix}-${num}.png`;
+		out.push({
+			t: "work",
+			done: true,
+			startedAt: now - (count - i + 1) * 40,
+			ms: 30 + (i % 5) * 4,
+			parts: [{ p: "tool", key: `${prefix}-${i}`, tool: "read", subject: `/Users/dev/frames/${file}`, status: "ok", ms: 30 + (i % 5) * 4, depth: 0 }],
+		});
+		out.push({
+			t: "media",
+			kind: "image",
+			name: `${file} · from read`,
+			tool: "read",
+			label: file,
+			url: frameSvg(file, accents[(i - 1) % accents.length], count === 2 && i === 2),
+		});
+	}
+	return out;
+};
+
+/** Consecutive image-returning tool calls fold into one Work line + adaptive grid (1 stays full, 2 goes 2-col, 6 goes 3×2). */
+export const ToolImageGrid: Story = {
+	args: {
+		items: [
+			{ t: "user", text: "Check these 6 frames and tell me where the flicker starts", task: 101, at: now },
+			...readBurst(6),
+			{ t: "answer", task: 101, agent: "main", live: false, text: "The flicker starts on `frame-04.png` and clears by `frame-06.png`." },
+			{ t: "user", text: "Compare dark and light mode exports", task: 102, at: now },
+			...readBurst(2, "theme"),
+			{ t: "answer", task: 102, agent: "main", live: false, text: "Both exports line up cleanly." },
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const groups = await waitFor(() => canvasElement.querySelectorAll<HTMLElement>('[data-item="tool-media-group"]'));
+		await expect(groups).toHaveLength(2);
+		await expect(groups[0].querySelectorAll('[data-slot="tool-media-tile"]')).toHaveLength(6);
+		await expect(groups[0].textContent).toContain("6 tool calls");
+		await expect(groups[1].querySelectorAll('[data-slot="tool-media-tile"]')).toHaveLength(2);
+	},
+};
+
+/** Large batches (e.g. 14 extracted video frames) cap at 8 slots with a `+7` overflow tile and Show all toggle. */
+export const ToolImageGridOverflow: Story = {
+	args: {
+		items: [
+			{ t: "user", text: "Inspect all 14 keyframes from the recording", task: 103, at: now },
+			...readBurst(14, "keyframe"),
+			{ t: "answer", task: 103, agent: "main", live: false, text: "Checked all 14 keyframes — transition settles cleanly after `keyframe-09.png`." },
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const group = await waitFor(() => canvasElement.querySelector<HTMLElement>('[data-item="tool-media-group"]')!);
+		await expect(group.querySelectorAll('[data-slot="tool-media-tile"]')).toHaveLength(7);
+		const overflow = group.querySelector<HTMLButtonElement>('[data-slot="tool-media-overflow"] button')!;
+		await expect(overflow.textContent).toContain("+7");
+		overflow.click();
+		await waitFor(() => expect(group.querySelectorAll('[data-slot="tool-media-tile"]')).toHaveLength(14));
 	},
 };

@@ -7,6 +7,8 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EventRow } from "@/components/event-row";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
+import { ToolMediaGrid } from "@/components/tool-media-grid";
+import { toolMediaLabel } from "./tool-media-groups.ts";
 import { a2aCardToProfileFields, ParticipantAvatar, ParticipantHovercard, type ParticipantProfile } from "@/components/participant-hovercard";
 import { buildLiveShareParticipants } from "@/components/participants-panel";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
@@ -80,7 +82,12 @@ function TurnTools({ shareId, entries }: { shareId: string; entries: GuestShareE
 	const summary = running
 		? `${running.tool ?? "tool"}${running.subject ? ` ${oneLine(running.subject)}` : ""}`
 		: plural(tools.length, "tool call");
-	const toolImages = tools.flatMap((t) => t.images ?? []);
+	const toolMedia = tools.flatMap((t) => {
+		const label = toolMediaLabel(t.subject);
+		return (t.images ?? []).map((ref) => ({ ref, kind: mediaKind(ref), tool: t.tool, label }));
+	});
+	const toolImageEntries = toolMedia.filter((m) => m.kind === "image");
+	const toolOtherMedia = toolMedia.filter((m) => m.kind !== "image");
 	return (
 		<>
 			<Trace>
@@ -127,10 +134,27 @@ function TurnTools({ shareId, entries }: { shareId: string; entries: GuestShareE
 					</TraceCollapsibleContent>
 				</TraceCollapsible>
 			</Trace>
-			{toolImages.length > 0 ? (
+			{toolImageEntries.length >= 2 ? (
+				<ToolMediaGrid
+					images={toolImageEntries.map((m) => ({
+						url: media.remoteShare(shareId, m.ref),
+						name: m.tool ? `from ${m.tool}` : "Shared tool media",
+						label: m.label,
+						tool: m.tool,
+					}))}
+				/>
+			) : toolImageEntries.length === 1 ? (
+				<SharedMedia
+					src={media.remoteShare(shareId, toolImageEntries[0].ref)}
+					kind="image"
+					alt={toolImageEntries[0].label ?? "Shared tool media"}
+					ariaLabel="Enlarge image"
+				/>
+			) : null}
+			{toolOtherMedia.length > 0 ? (
 				<div className="flex flex-wrap gap-2">
-					{toolImages.map((ref) => (
-						<SharedMedia key={ref} src={media.remoteShare(shareId, ref)} kind={mediaKind(ref)} alt="Shared tool media" ariaLabel="Enlarge image" />
+					{toolOtherMedia.map((m) => (
+						<SharedMedia key={m.ref} src={media.remoteShare(shareId, m.ref)} kind={m.kind} alt="Shared tool media" ariaLabel="Enlarge image" />
 					))}
 				</div>
 			) : null}
