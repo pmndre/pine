@@ -732,6 +732,26 @@ export interface WebSearch {
 	keys: Record<"brave" | "keenable", { set: boolean; console: string }>;
 }
 
+export interface McpAuthSummary {
+	mode: "auto" | "oauth" | "bearer";
+	clientId?: string;
+	hasClientSecret?: boolean;
+	callbackPort?: number;
+	callbackUrl?: string;
+	scope?: string;
+	hasBearerToken?: boolean;
+}
+
+export interface McpAuthPatch {
+	mode: "auto" | "oauth" | "bearer";
+	clientId?: string;
+	clientSecret?: string | null;
+	callbackPort?: number | null;
+	callbackUrl?: string | null;
+	scope?: string | null;
+	bearerToken?: string;
+}
+
 export interface McpServer {
 	name: string;
 	scope: string;
@@ -743,6 +763,7 @@ export interface McpServer {
 	approve: string;
 	allowTools?: string[];
 	enabled: boolean;
+	auth?: McpAuthSummary;
 }
 
 export interface Setting {
@@ -2147,8 +2168,8 @@ export const api = {
 	removeSkillFolder: (agent: string, folder: string) => post<{ removed: boolean; skills: string[] }>("/skills/folder/remove", { agent, folder }),
 	mcp: (peer?: string) => get<McpServer[]>(`${peerRoot(peer)}/mcp`),
 	mcpStates: () => get<Record<string, string>>("/mcp/states"),
-	addMcp: (name: string, server: Record<string, unknown>, agent?: string) => post<{ ok: boolean }>("/mcp", { name, server, agent }),
-	updateMcp: (name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean; allowTools?: string[] }, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, update: true, ...patch }),
+	addMcp: (name: string, server: Record<string, unknown>, agent?: string, auth?: McpAuthPatch) => post<{ ok: boolean }>("/mcp", { name, server, agent, ...(auth ? { auth } : {}) }),
+	updateMcp: (name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean; allowTools?: string[]; auth?: McpAuthPatch }, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, update: true, ...patch }),
 	removeMcp: (name: string, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, remove: true }),
 	mcpLogin: (name: string, agent?: string) => post<{ code: number; out: string }>("/mcp/login", { name, agent }),
 	modelServers: () => get<ModelServer[]>("/models/servers"),

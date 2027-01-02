@@ -103,7 +103,7 @@ Each family takes a selector key and that action's arguments. Most families use 
 | `pine_list` | `what` | All agents: `sources`, `schedules`, `mcp_servers`, `skills`, `models`, `peers`, `routes`, `conversations`, `boards`. Main agent also gets `agents`, `settings`, `extensions`, `storage`. |
 | `pine_sources` | `action` | `subscribe`, `unsubscribe`, `add_source`, `send`, `read_source`, `remove_source`, `publish_event`; main agent also gets `add_source_type`, `remove_source_type`. |
 | `pine_schedules` | `action` | `add_schedule`, `remove_schedule`. |
-| `pine_mcp` | `action` | `add_mcp_server`, `remove_mcp_server`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`; main agent also gets `sign_in_mcp_server`. |
+| `pine_mcp` | `action` | `add_mcp_server`, `remove_mcp_server`, `sign_in_mcp_server`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`. |
 | `pine_skills` | `action` | `add_skill`, `remove_skill`. |
 | `pine_extensions` | `action` | Main agent only: `add_extension`, `update_extension`, `remove_extension`. |
 | `pine_agents` | `action` | Main agent only: `create_agent`, `update_agent`, `rename_agent`, `remove_agent`, `workspace_files`, `clean_workspace`. |

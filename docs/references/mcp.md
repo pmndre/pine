@@ -34,7 +34,7 @@ Sandboxed servers and commands cannot launch your browser directly, so pine puts
 
 ## Signing in (OAuth)
 
-When a remote server returns unauthorized, sign in once via `pine mcp login <name>`, `/mcp login <name>`, Settings > MCP servers > Sign in, or the `sign_in_mcp_server` tool (any agent for its own or accessible global servers; `main` can target any agent; confirms first, remote `https` servers only). Tokens are stored and refreshed in `data/pi/mcp-auth.json` (closed to agents); `pine mcp logout <name>` clears them. Pre-registered OAuth clients accept an `oauth` object (`clientId`, `clientSecret`, `callbackPort`, `clientName`, `clientRegistration`). Static tokens need no login: `"headers": { "Authorization": "Bearer ${TOKEN}" }`.
+When a remote server returns unauthorized, sign in once via `sign_in_mcp_server` (any agent for its own or accessible global servers; `main` can target any agent; confirms first, remote `https` servers only, and continues automatically once sign-in finishes), `/mcp login <name>`, Settings > MCP servers > Sign in, or `pine mcp login <name>`. Tokens are stored and refreshed in `data/pi/mcp-auth.json` (closed to agents); `pine mcp logout <name>` clears them. Servers that reject dynamic OAuth client registration (such as Meta Ads) accept a pre-registered OAuth client (`clientId`, optional `clientSecret`, `callbackPort` / `callbackUrl`, `scope`) or a static Bearer token (`Authorization: Bearer ${TOKEN}`)—configurable in Settings > MCP servers (Auth) or via `add_mcp_server` (secrets are prompted securely and stored in `.env`).
 
 ## Global and per-agent scoping
 

@@ -23,7 +23,7 @@ import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./conf
 import { type Approvals, isInside, realish, timingSafeEqual } from "./security.ts";
 import { parsePermissionRule } from "./permissions.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
-import { addServer, listServers, removeServer, updateServer } from "./mcp-config.ts";
+import { addServer, listServers, type McpAuthInput, removeServer, setServerAuth, updateServer } from "./mcp-config.ts";
 import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
 import { formatDesignRefsNote, isDesignPreset, isDesignScope, readDesignChips, type DesignPreset, type DesignScope } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
@@ -1388,9 +1388,12 @@ export class HttpServer {
 					if (typeof body.approve === "string") patch.approve = body.approve as "never" | "tainted" | "always";
 					if (typeof body.taints === "boolean") patch.taints = body.taints;
 					if (Array.isArray(body.allowTools)) patch.allowTools = body.allowTools.map(String);
-					if (patch.approve === undefined && patch.taints === undefined && patch.allowTools === undefined) throw new HttpError(400, "send approve, taints, or allowTools to update");
+					const auth = body.auth && typeof body.auth === "object" && !Array.isArray(body.auth) ? (body.auth as McpAuthInput) : undefined;
+					const hasFlags = patch.approve !== undefined || patch.taints !== undefined || patch.allowTools !== undefined;
+					if (!hasFlags && !auth) throw new HttpError(400, "send approve, taints, allowTools, or auth to update");
 					try {
-						if (!updateServer(this.cfg, body.name, patch, agent)) throw new HttpError(404, "no such server");
+						if (hasFlags && !updateServer(this.cfg, body.name, patch, agent)) throw new HttpError(404, "no such server");
+						if (auth && !setServerAuth(this.cfg, body.name, auth, agent)) throw new HttpError(404, "no such server");
 					} catch (e) {
 						if (e instanceof HttpError) throw e;
 						throw new HttpError(400, errText(e));
@@ -1398,7 +1401,21 @@ export class HttpServer {
 				} else {
 					if (!body.server || typeof body.server !== "object") throw new HttpError(400, "server required");
 					if (JSON.stringify(body.server).includes("${")) throw new HttpError(400, "a server that refers to ${NAME} values is read from the file at startup: add it with the daemon stopped, or restart afterwards");
-					addServer(this.cfg, body.name, body.server, agent);
+					const auth = body.auth && typeof body.auth === "object" && !Array.isArray(body.auth) ? (body.auth as McpAuthInput) : undefined;
+					try {
+						addServer(this.cfg, body.name, body.server, agent);
+						if (auth && auth.mode !== "auto") {
+							try {
+								setServerAuth(this.cfg, body.name, auth, agent);
+							} catch (e) {
+								removeServer(this.cfg, body.name, agent);
+								throw e;
+							}
+						}
+					} catch (e) {
+						if (e instanceof HttpError) throw e;
+						throw new HttpError(400, errText(e));
+					}
 				}
 				await this.manager.refreshSessions(agent ? [agent] : undefined);
 				return send(200, { ok: true });

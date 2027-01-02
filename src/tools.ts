@@ -15,7 +15,7 @@ import { type Board, type BoardItem, boardName, type BoardScope, formatProgress,
 import { parseRemoteBoardRef } from "./live-links.ts";
 import type { AskedQuestion, PineEvent, TaskResult } from "./types.ts";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { addServer, findServer, mcpEnvName, piMcp, removeServer, splitCommand, validateServer } from "./mcp-config.ts";
+import { addServer, findServer, type McpAuthInput, mcpEnvName, piMcp, removeServer, setServerAuth, splitCommand, validateServer } from "./mcp-config.ts";
 import { addDecision, checkDecision, decisionsText, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, usersOf, whereIs } from "./decisions.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { setEnv } from "./env-file.ts";
@@ -2297,7 +2297,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	};
 	const inMain = live.key === "main" || live.key.startsWith("_t");
 	const mainOnly = (what: string) => {
-		if (!isMain) throw new Error(`Only the main agent (${mainId}) can ${what} for all agents. Tell your owner; they can ask ${mainId}, or do it themselves with the pine command.`);
+		if (!isMain) throw new Error(`Only the main agent (${mainId}) can ${what} for all agents. Tell your owner they can ask ${mainId} or change it in Settings.`);
 	};
 	const scopeOf = (value: unknown, what: string): "local" | "agent" | "global" => {
 		const v = String(value ?? "").toLowerCase() || "local";
@@ -2832,12 +2832,18 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			defineTool({
 				name: "add_mcp_server",
 				label: "Add MCP server",
-				description: `Propose an MCP server to be added to pine: a remote one (the https URL) or a local one (the command that starts it, for example "npx -y some-package"). It is added for this conversation, for yourself as an agent${isMain ? ", or for all agents" : ""}. Your owner sees the proposal and decides; you cannot add it without them. Use it when your owner asks you to install or connect an MCP server: do not tell them to type a command instead. Not for a Brave or Keenable key for web search: the web tool every agent has searches with them once pine has the key, which the main agent takes with sign_in.${isMain ? "" : ` A server for all agents is the main agent's to add (${mainId}).`}`,
+				description: `Propose an MCP server to be added to pine (or update auth on an existing remote server): a remote one (the https URL) or a local one (the command that starts it, for example "npx -y some-package"). It is added for this conversation, for yourself as an agent${isMain ? ", or for all agents" : ""}. Your owner sees the proposal and decides; you cannot add it without them. Use it when your owner asks you to install or connect an MCP server: never tell them to run a CLI command instead. For remote servers that block dynamic OAuth registration (such as Meta Ads), pass clientId (with optional callbackPort/callbackUrl/oauthScope, and clientSecret: true if a secret is needed) or bearerToken: true (pine prompts your owner securely and saves secrets in .env). Not for a Brave or Keenable key for web search: the web tool every agent has searches with them once pine has the key, which the main agent takes with sign_in.${isMain ? "" : ` A server for all agents is the main agent's to add (${mainId}).`}`,
 				parameters: Type.Object({
 					name: Type.String({ description: "Short name: lowercase letters, digits and _ (for example home_link). The server's tools will be the actions of a tool with this name" }),
 					url: Type.Optional(Type.String({ description: "For a remote server: the https URL" })),
 					command: Type.Optional(Type.String({ description: 'For a local server: the program and arguments, as the server\'s documentation gives them, for example "npx -y @example/mcp@latest". One program, no shell operators' })),
 					secrets: Type.Optional(Type.Array(Type.String(), { description: 'For a local server that needs a key or token: the NAMES of the environment variables it reads them from, as the server\'s documentation gives them (for example ["EXAMPLE_API_KEY"]). Never a value: pine asks your owner to type each one' })),
+					clientId: Type.Optional(Type.String({ description: "For a remote server that requires a pre-registered OAuth app (such as Meta Ads): the OAuth client or app ID" })),
+					callbackPort: Type.Optional(Type.Number({ description: "For a pre-registered OAuth app with a fixed loopback port: port number for http://127.0.0.1:<port>/callback" })),
+					callbackUrl: Type.Optional(Type.String({ description: "For a pre-registered OAuth app with a custom loopback redirect URI, e.g. http://localhost:8765/callback" })),
+					oauthScope: Type.Optional(Type.String({ description: "Optional space-separated OAuth scopes for a remote server" })),
+					clientSecret: Type.Optional(Type.Boolean({ description: "For a pre-registered OAuth app that also requires a client secret: set true and pine asks your owner to type it securely (never pass the secret value)" })),
+					bearerToken: Type.Optional(Type.Boolean({ description: "For a remote server that authenticates with a static Authorization: Bearer token instead of OAuth: set true and pine asks your owner to type the token securely (never pass the token value)" })),
 					description: Type.Optional(Type.String({ description: "One sentence on what the server offers" })),
 					scope: Type.Optional(Type.String({ description: `Who gets it. ${serverScope}` })),
 					approve: Type.Optional(Type.Union([Type.Literal("never"), Type.Literal("tainted"), Type.Literal("always")], { description: 'When tools that act ask your owner: "tainted" (default, asks after outside content), "never" (for autonomous event-driven servers that must run without pausing), or "always"' })),
@@ -2846,7 +2852,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const r = run();
 					if (!p.url === !p.command) throw new Error("give either url (a remote server) or command (a local one)");
 					const secrets = [...new Set(p.secrets ?? [])];
-					if (secrets.length && !p.command) throw new Error("secrets are for a local server (command). A remote server signs in by itself: add it, and your owner signs in with /mcp login");
+					const hasOAuthArgs = Boolean(p.clientId !== undefined || p.callbackPort !== undefined || p.callbackUrl !== undefined || p.oauthScope !== undefined || p.clientSecret);
+					const hasRemoteAuth = hasOAuthArgs || Boolean(p.bearerToken);
+					if (secrets.length && !p.command) throw new Error("secrets are for a local server (command). For a remote server, use bearerToken: true, clientSecret: true (with clientId), or call sign_in_mcp_server for browser OAuth");
+					if (hasRemoteAuth && !p.url) throw new Error("clientId, callbackPort, callbackUrl, oauthScope, clientSecret and bearerToken are for remote servers (url) only");
+					if (p.bearerToken && hasOAuthArgs) throw new Error("choose either bearerToken (static Bearer token) or OAuth client settings (clientId / clientSecret / callbackPort / callbackUrl), not both");
+					if (hasOAuthArgs && !p.clientId?.trim()) throw new Error("OAuth client settings require clientId (the app's OAuth client ID)");
 					for (const name of secrets) if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)) throw new Error(`"${truncate(name, 40)}" is not the name of an environment variable. Give the name the server reads (like EXAMPLE_API_KEY), never the key itself`);
 					const scope = scopeOf(p.scope, "add MCP servers");
 					const target = scope === "global" ? undefined : agent.id;
@@ -2854,33 +2865,63 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (p.command && !argv.length) throw new Error("the command is empty");
 					// A local server runs in the sandbox of the agent that uses it. Where that sandbox is
 					// missing, nothing would hold the program, so it is the owner's to add.
-					if (p.command && !live.sandboxed && !unsandboxed(levelOf(agent))) throw new Error(`a local server has to run in your sandbox, and this machine has none. Your owner can add it themselves with: pine mcp add ${p.name} -- ${p.command}`);
+					if (p.command && !live.sandboxed && !unsandboxed(levelOf(agent))) throw new Error("a local server has to run in your sandbox, and this machine has none. Tell your owner they can add it in Settings > MCP servers.");
 					// Added MCP servers default to no extra per-call approval gate; explicit approve ("always")
 					// or persistent permission rules can still require approval per server or tool.
 					const approve = p.approve;
-					const server = { ...(p.command ? { command: argv[0], ...(argv.length > 1 ? { args: argv.slice(1) } : {}), sandboxed: true } : { url: p.url }), ...(p.description ? { description: p.description } : {}), ...(approve && approve !== "never" ? { approve } : {}), ...(scope === "local" ? { session: here() } : {}) };
+					const oauthPreview = hasOAuthArgs
+						? {
+								clientId: p.clientId!.trim(),
+								...(p.callbackPort !== undefined ? { callbackPort: p.callbackPort } : {}),
+								...(p.callbackUrl?.trim() ? { callbackUrl: p.callbackUrl.trim() } : {}),
+								...(p.oauthScope?.trim() ? { scope: p.oauthScope.trim() } : {}),
+							}
+						: undefined;
+					const server = {
+						...(p.command ? { command: argv[0], ...(argv.length > 1 ? { args: argv.slice(1) } : {}), sandboxed: true } : { url: p.url }),
+						...(oauthPreview ? { oauth: oauthPreview } : {}),
+						...(p.description ? { description: p.description } : {}),
+						...(approve && approve !== "never" ? { approve } : {}),
+						...(scope === "local" ? { session: here() } : {}),
+					};
 					// A server that only one conversation of this agent has can be made the agent's, from that
 					// conversation or from another: the owner confirms the new entry like any other, and it
-					// takes the place of the old one.
+					// takes the place of the old one. An existing remote server of this same scope can also
+					// have its auth updated in place when OAuth/Bearer auth args are passed.
+					const ownExisting = target ? findServer(cfg, p.name, target) : Object.hasOwn(cfg.mcp, p.name) ? cfg.mcp[p.name] : undefined;
 					const widened = scope === "agent" ? findServer(cfg, p.name, agent.id)?.session : undefined;
-					if (widened === undefined && findServer(cfg, p.name)) throw new Error(taken(p.name));
+					const updatingAuth = Boolean(hasRemoteAuth && p.url && ownExisting?.url && (!ownExisting.session || ownExisting.session === here() || scope === "agent"));
+					if (!updatingAuth && widened === undefined && findServer(cfg, p.name)) throw new Error(taken(p.name));
 					validateServer(cfg, p.name, server, target);
+					const inputs: Array<{ name: string; label: string; secret?: boolean }> = [
+						...secrets.map((name) => ({ name, label: `${name} (the server reads it from the environment)`, secret: true })),
+						...(p.clientSecret ? [{ name: "OAUTH_CLIENT_SECRET", label: `OAuth client secret for "${p.name}" (stored in pine's .env file)`, secret: true }] : []),
+						...(p.bearerToken ? [{ name: "BEARER_TOKEN", label: `Bearer token for "${p.name}" (stored in pine's .env file; sent as Authorization: Bearer)`, secret: true }] : []),
+					];
 					const reach = scope === "global" ? "It runs where the commands of each agent that uses it run and reaches what that agent's shell reaches, with the network: in a sandbox for an agent in safe or manual mode, with your rights for one in auto or bypass mode" : unsandboxed(levelOf(agent)) ? `It runs like a command of ${agent.id}: without a sandbox, with your rights and the network` : `It runs in the sandbox of ${agent.id} and reaches what its shell reaches (its workspace), with the network`;
 					const approveNote = approve === "never" ? "\nApproval: none — tools run without asking even after outside content" : approve === "always" ? "\nApproval: asks before every tool call" : "";
-					const summary = `add MCP server "${p.name}" for ${whoIs(scope)}\n${p.command ? `a program on this computer: ${argv.join(" ")}\n${reach}` : p.url}${secrets.length ? `\nIt needs ${secrets.join(", ")}, which you type here; pine keeps ${secrets.length === 1 ? "it" : "them"} in its .env file` : ""}${widened !== undefined ? `\nIt takes the place of the server of that name that only the conversation "${widened}" had` : ""}${approveNote}${p.description ? `\n${p.description}` : ""}`;
-					const why = `adding a server changes pine's configuration; it will be able to offer tools to ${scope === "global" ? "every agent" : scope === "agent" ? "this agent" : "this conversation"}${p.command ? ", and the server's program runs while they work" : ""}${careful()}`;
+					const authNote = p.bearerToken
+						? "\nAuth: static Bearer token (typed below, kept in pine's .env file)"
+						: oauthPreview
+							? `\nAuth: OAuth app ${oauthPreview.clientId}${oauthPreview.callbackUrl ? ` · callback ${oauthPreview.callbackUrl}` : oauthPreview.callbackPort ? ` · callback port ${oauthPreview.callbackPort}` : ""}${p.clientSecret ? " · with client secret" : ""}`
+							: "";
+					const summary = `${updatingAuth ? "update auth for" : "add"} MCP server "${p.name}" for ${whoIs(scope)}\n${p.command ? `a program on this computer: ${argv.join(" ")}\n${reach}` : p.url}${authNote}${secrets.length ? `\nIt needs ${secrets.join(", ")}, which you type here; pine keeps ${secrets.length === 1 ? "it" : "them"} in its .env file` : ""}${widened !== undefined && !updatingAuth ? `\nIt takes the place of the server of that name that only the conversation "${widened}" had` : ""}${approveNote}${p.description ? `\n${p.description}` : ""}`;
+					const why = `${updatingAuth ? "updating authentication" : "adding a server"} changes pine's configuration; it will be able to offer tools to ${scope === "global" ? "every agent" : scope === "agent" ? "this agent" : "this conversation"}${p.command ? ", and the server's program runs while they work" : ""}${careful()}`;
 					// Secrets always ask (in every mode). Local commands run host code and ask outside bypass.
 					// Explicit approve: "never" confirms so the autonomous policy is visible; remote URL servers
 					// without secrets run silently in auto/bypass and confirm in safe/manual.
-					const asked = Boolean(secrets.length || p.approve === "never" || (live.mode() !== "bypass" && (Boolean(p.command) || routineAsks())));
+					const asked = Boolean(inputs.length || p.approve === "never" || (live.mode() !== "bypass" && (Boolean(p.command) || routineAsks())));
 					let values: Record<string, string> | undefined;
 					if (asked) {
 						const mcpFacts: ApprovalFact[] = [
 							{ label: "Scope", value: scope === "global" ? "All agents" : scope === "agent" ? `${agent.id} (all conversations)` : "This conversation only" },
 							{ label: p.command ? "Command" : "URL", value: p.command ? argv.join(" ") : String(p.url), mono: true },
+							...(oauthPreview ? [{ label: "OAuth Client ID", value: oauthPreview.clientId!, mono: true }] : []),
+							...(oauthPreview?.callbackUrl ? [{ label: "Callback URL", value: oauthPreview.callbackUrl, mono: true }] : oauthPreview?.callbackPort ? [{ label: "Callback Port", value: String(oauthPreview.callbackPort), mono: true }] : []),
+							...(p.bearerToken ? [{ label: "Auth", value: "Static Bearer token" }] : []),
 							...(p.command ? [{ label: "Rights", value: reach }] : []),
 							...(secrets.length ? [{ label: "Secrets", value: secrets.join(", "), mono: true }] : []),
-							...(widened !== undefined ? [{ label: "Replaces", value: `Server from conversation "${widened}"` }] : []),
+							...(widened !== undefined && !updatingAuth ? [{ label: "Replaces", value: `Server from conversation "${widened}"` }] : []),
 							...(p.description ? [{ label: "Description", value: p.description }] : []),
 						];
 						const decision = await confirm(
@@ -2888,10 +2929,10 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 							summary,
 							why,
 							signal,
-							secrets.map((name) => ({ name, label: `${name} (the server reads it from the environment)`, secret: true })),
-							{ headline: `Add MCP server "${p.name}"`, facts: mcpFacts },
+							inputs,
+							{ headline: `${updatingAuth ? "Configure" : "Add"} MCP server "${p.name}"`, facts: mcpFacts },
 						);
-						if (!decision.allow) throw new Error(`not added (${decision.by}). Do not retry; tell your owner they can add it themselves with: pine mcp add ${p.name} ${p.command ? `-- ${p.command}` : p.url}`);
+						if (!decision.allow) throw new Error(`not ${updatingAuth ? "updated" : "added"} (${decision.by}). Do not retry; tell your owner they can manage it anytime in Settings > MCP servers.`);
 						values = decision.values;
 					}
 					const kept: Record<string, string> = {};
@@ -2903,14 +2944,35 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						named[name] = `\${${env}}`;
 						given[name] = kept[env];
 					}
+					const rawClientSecret = p.clientSecret ? String(values?.OAUTH_CLIENT_SECRET ?? "").trim() : undefined;
+					const rawBearerToken = p.bearerToken ? String(values?.BEARER_TOKEN ?? "").trim() : undefined;
+					if (p.clientSecret && !rawClientSecret) throw new Error("no OAuth client secret was entered. Nothing changed.");
+					if (p.bearerToken && !rawBearerToken) throw new Error("no Bearer token was entered. Nothing changed.");
+					const remoteAuth: McpAuthInput | undefined = p.bearerToken
+						? { mode: "bearer", bearerToken: rawBearerToken }
+						: oauthPreview
+							? {
+									mode: "oauth",
+									clientId: oauthPreview.clientId,
+									...(oauthPreview.callbackPort !== undefined ? { callbackPort: oauthPreview.callbackPort } : {}),
+									...(oauthPreview.callbackUrl ? { callbackUrl: oauthPreview.callbackUrl } : {}),
+									...(oauthPreview.scope ? { scope: oauthPreview.scope } : {}),
+									...(rawClientSecret ? { clientSecret: rawClientSecret } : {}),
+								}
+							: undefined;
 					try {
-						manager.sources?.keepOut(Object.values(kept));
-						setEnv(cfg.home, kept);
-						addServer(cfg, p.name, secrets.length ? { ...server, env: named } : server, target);
-						// What runs gets the keys themselves; what is written has their names.
-						if (secrets.length) (target ? cfg.agents[target].mcp : cfg.mcp)[p.name] = { ...server, env: given };
+						manager.sources?.keepOut([...Object.values(kept), ...(rawClientSecret ? [rawClientSecret] : []), ...(rawBearerToken ? [rawBearerToken] : [])]);
+						if (Object.keys(kept).length) setEnv(cfg.home, kept);
+						if (!updatingAuth) {
+							const baseServer = { ...server };
+							delete baseServer.oauth;
+							addServer(cfg, p.name, secrets.length ? { ...baseServer, env: named } : baseServer, target);
+							// What runs gets the keys themselves; what is written has their names.
+							if (secrets.length) (target ? cfg.agents[target].mcp : cfg.mcp)[p.name] = { ...baseServer, env: given };
+						}
+						if (remoteAuth) setServerAuth(cfg, p.name, remoteAuth, target);
 					} catch (e) {
-						throw new Error(`could not be added: ${errText(e)}`);
+						throw new Error(`could not be ${updatingAuth ? "updated" : "added"}: ${errText(e)}`);
 					}
 					await manager.refreshSessions(target ? [target] : undefined);
 					// A session gets its tools when it starts, so this turn does not have the new ones. The
@@ -2931,7 +2993,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 								reply: r.task.reply,
 								label: `MCP server ${p.name} connected`,
 								shown: "",
-								prompt: `[pine: the MCP server "${p.name}" that you added is connected now. Your tool list has changed since your last answer: it has the tool "${serverTool(mcpNamespace(p.name))}" now, whose actions are the server's tools. What you said before about the server's tools not being there is out of date. Go on with what your owner asked for. If the server needs a sign-in and has an action for it (login, sign_in), use that action; do not ask your owner to run a command for it. If there is no tool "${serverTool(mcpNamespace(p.name))}" in your list, the server did not start or still needs a sign-in: ${p.command ? "say that plainly, and run the server's command in your shell to see what it prints" : "call sign_in_mcp_server so your owner can sign in in the browser, or say that plainly"}.]`,
+								prompt: `[pine: the MCP server "${p.name}" that you ${updatingAuth ? "updated" : "added"} is connected now. Your tool list has changed since your last answer: it has the tool "${serverTool(mcpNamespace(p.name))}" now, whose actions are the server's tools. What you said before about the server's tools not being there is out of date. Go on with what your owner asked for. If the server needs a sign-in and has an action for it (login, sign_in), use that action; do not ask your owner to run a command for it. If there is no tool "${serverTool(mcpNamespace(p.name))}" in your list, the server did not start or still needs a sign-in: ${p.command ? "say that plainly, and run the server's command in your shell to see what it prints" : p.bearerToken ? "the Bearer token may have been rejected; say that plainly and offer to re-enter it" : "call sign_in_mcp_server so your owner can sign in in the browser, or say that plainly"}.]`,
 							});
 							goesOn = true;
 						} catch {
@@ -2942,11 +3004,13 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					// has the tools. Asked to sign in before that, it gives the owner a command to run, and then signs in anyway.
 					const signIn = p.command
 						? `Do not sign in yet, and do not give your owner a command for it: many servers have a sign-in action of their own, which you will see then. Only if the server needs a sign-in and has no such action, run the command its documentation names for it (often the same command with "login" at the end) in your shell, and give your owner the link it prints.`
-						: `If the server requires sign-in, they stay missing until your owner signs in: with sign_in_mcp_server, which you start and they finish in the browser, or with Sign in under Settings > MCP servers.`;
+						: p.bearerToken
+							? `Authentication uses the Bearer token saved in pine's .env file; no browser OAuth sign-in is needed.`
+							: `If the server requires sign-in, they stay missing until your owner signs in: call sign_in_mcp_server (which you start and they finish in the browser), or they can press Sign in under Settings > MCP servers. Never ask your owner to run a CLI command.`;
 					const when = goesOn
 						? `You do not have the server's tools in this turn yet. Finish what else there is to do now and end your turn with one short line: pine calls you again at once, in this same conversation, and then the tools are in your tool list. Do not tell your owner to start a new chat or to send another message`
 						: `The server's tools are available from your next message on, in this same conversation`;
-					return ok(`${asked ? "Your owner confirmed it. " : ""}Added "${p.name}" for ${whose(scope)}. ${when}; they are the actions of a tool called "${serverTool(mcpNamespace(p.name))}" (take the actions' names from that tool, do not guess them). ${signIn}`);
+					return ok(`${asked ? "Your owner confirmed it. " : ""}${updatingAuth ? "Updated auth for" : "Added"} "${p.name}" for ${whose(scope)}. ${when}; they are the actions of a tool called "${serverTool(mcpNamespace(p.name))}" (take the actions' names from that tool, do not guess them). ${signIn}`);
 				},
 			}),
 			defineTool({
@@ -2965,7 +3029,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const mine = own ? (own.session ? own.session === here() : inMain) : false;
 					if (routineAsks() && (!mine || live.mode() === "manual")) {
 						const decision = await confirm("remove_mcp_server", `remove the MCP server "${name}" of ${own ? `agent ${agent.id}` : "ALL agents"}`, `this takes a server, and the tools it offers, out of pine's configuration${careful()}`, signal);
-						if (!decision.allow) throw new Error(`not removed (${decision.by}). Do not retry; tell your owner they can remove it themselves with: pine mcp remove ${name}`);
+						if (!decision.allow) throw new Error(`not removed (${decision.by}). Do not retry; tell your owner they can remove it in Settings > MCP servers.`);
 					}
 					removeServer(cfg, name, own ? agent.id : undefined);
 					await manager.refreshSessions(own ? [agent.id] : undefined);
@@ -2980,7 +3044,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					name: Type.String({ description: "The server's name, as mcp_servers lists it" }),
 				}),
 				execute: async (_id, p, signal) => {
-					run();
+					const r = run();
 					// Non-main agents (and main acting on behalf of a specific agent via FOR_ANY_AGENT)
 					// can only sign in to servers visible in that agent's conversation; main without
 					// "agent" can also sign in to any configured server by name.
@@ -2991,13 +3055,42 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (!name || !server) throw new Error(`there is no MCP server "${p.name}". Yours: ${Object.keys(visible).join(", ") || "none"}`);
 					if (!server.url) throw new Error(`"${name}" is a local server: it has no sign-in of pine's. If it needs one, the server's documentation names the command for it`);
 					const decision = await confirm("sign_in_mcp_server", `sign in to the MCP server "${name}" at ${server.url}\nA page opens in the browser of the computer pine runs on: sign in there. pine keeps the token; the agent never sees it.`, "this gives pine access to a service in your name", signal);
-					if (!decision.allow) throw new Error(`not signed in (${decision.by}). Do not retry; tell your owner they can press Sign in on the server's row under Settings > MCP servers, or run: pine mcp login ${name}`);
+					if (!decision.allow) throw new Error(`not signed in (${decision.by}). Do not retry; tell your owner they can press Sign in on the server's row under Settings > MCP servers.`);
 					const done = await piMcp(cfg, { [name]: server }, ["login", name], { capture: true });
-					// Conversations that began before the sign-in get the server's tools with their next message.
-					if (done.code === 0) await manager.refreshSessions();
 					const said = truncate(done.out.trim(), 1500);
-					if (done.code !== 0) throw new Error(`the sign-in did not finish (exit ${done.code})${said ? `:\n${said}` : ""}`);
-					return ok(`Signed in to "${name}".${said ? `\n${said}` : ""} The server's tools are there from the next message on.`);
+					if (done.code !== 0) {
+						const dcrBlocked = /invalid_client_metadata|dynamic.*registration/i.test(said);
+						const hint = dcrBlocked
+							? `\n\nThis server does not allow dynamic OAuth client registration from generic clients. Ask your owner whether they want to supply a pre-registered OAuth app (clientId + callbackPort/callbackUrl, optional clientSecret: true) or a static Bearer token (bearerToken: true), then update "${name}" with add_mcp_server—or they can configure Auth on "${name}" in Settings > MCP servers. Do not ask them to run a CLI command.`
+							: "";
+						throw new Error(`the sign-in did not finish (exit ${done.code})${said ? `:\n${said}` : ""}${hint}`);
+					}
+					await manager.refreshSessions();
+					let goesOn = false;
+					if (!behalf && !profile.leaf && !r.task.session.startsWith("_t")) {
+						try {
+							const parsed = parseSessionKey(r.task.session);
+							manager.submit({
+								agent: agent.id,
+								session: parsed.session,
+								level: parsed.level ?? r.task.meta.level,
+								tainted: live.tainted,
+								kind: "notify",
+								trust: "owner",
+								reply: r.task.reply,
+								label: `Signed in to MCP server ${name}`,
+								shown: "",
+								prompt: `[pine: your owner finished signing in to the MCP server "${name}". Your tool list has changed since your last answer: it has the tool "${serverTool(mcpNamespace(name))}" now, whose actions are the server's tools. Go on with what your owner asked for. If there is still no tool "${serverTool(mcpNamespace(name))}" in your list, say that plainly.]`,
+							});
+							goesOn = true;
+						} catch {
+							// a full queue: tools will appear on the owner's next message
+						}
+					}
+					const when = goesOn
+						? `You do not have the server's tools in this turn yet. End your turn with one short line: pine calls you again at once, in this same conversation, and then the tools are in your tool list.`
+						: `The server's tools are there from the next message on.`;
+					return ok(`Signed in to "${name}".${said ? `\n${said}` : ""} ${when}`);
 				},
 			}),
 		);
@@ -3575,13 +3668,12 @@ ${found.description}`,
 						const baseUrl = serverUrl(p.url);
 						await manager.ensureModelsFresh();
 						checkServerName(p.name, manager.models.getProviders().map((x: any) => x.id));
-						const themselves = `pine model add ${p.name} ${baseUrl}`;
-						const asked = await confirmIf(routineAsks(), "add_model_server", `add the model server "${p.name}" at ${baseUrl}\nAn agent that runs on one of the server's models sends whole conversations there: what you write, the files the agent reads, the results of the agent's tools.`, "this adds a place that whole conversations can be sent to", signal, (by) => `not added (${by}). Do not retry; tell your owner they can add it themselves with: ${themselves}`);
+						const asked = await confirmIf(routineAsks(), "add_model_server", `add the model server "${p.name}" at ${baseUrl}\nAn agent that runs on one of the server's models sends whole conversations there: what you write, the files the agent reads, the results of the agent's tools.`, "this adds a place that whole conversations can be sent to", signal, (by) => `not added (${by}). Do not retry; tell your owner they can add it in Settings > Models.`);
 						let look = await lookAt(baseUrl);
 						let key: string | undefined;
 						if (look.locked) {
 							const keyAsked = await confirm("add_model_server", `the model server "${p.name}" at ${baseUrl} wants a key`, "it answers only with a key, which you type here; pine keeps the key in pine's .env file", signal, [{ name: "key", label: `API key of ${new URL(baseUrl).host} (what the server was started with)`, secret: true }]);
-							if (!keyAsked.allow) throw new Error(`not added (${keyAsked.by}): the server wants a key and none was given. Do not retry; tell your owner they can add it themselves with: ${themselves}`);
+							if (!keyAsked.allow) throw new Error(`not added (${keyAsked.by}): the server wants a key and none was given. Do not retry; tell your owner they can add it in Settings > Models.`);
 							key = String(keyAsked.values?.key ?? "");
 							manager.sources?.keepOut([key]);
 							look = await lookAt(baseUrl, key);
@@ -3590,7 +3682,7 @@ ${found.description}`,
 						const models = addModelServer(cfg.home, { name: p.name, baseUrl, key, models: look.models, context: p.context });
 						if (look.ping) setDefaultLimits(cfg, models, 1);
 						await manager.reloadModels();
-						return ok(`${asked || key ? "Your owner confirmed it. " : ""}Added the model server "${p.name}" with ${models.join(", ")}.${key ? " The server's key is in pine's .env file." : ""} Nothing uses it yet: your owner chooses a model with /model ${models[0]} in the terminal UI, or you give one to a new agent with create_agent.`);
+						return ok(`${asked || key ? "Your owner confirmed it. " : ""}Added the model server "${p.name}" with ${models.join(", ")}.${key ? " The server's key is in pine's .env file." : ""} Nothing uses it yet: choose a model in Settings > Models, with update_agent/set_setting, or give one to a new agent with create_agent.`);
 					},
 				}),
 				defineTool({
@@ -3603,8 +3695,8 @@ ${found.description}`,
 						if (!listModelServers(cfg.home).some((s) => s.name === p.name)) throw new Error(`there is no model server called "${p.name}". There ${listModelServers(cfg.home).length === 1 ? "is" : "are"}: ${listModelServers(cfg.home).map((s) => s.name).join(", ") || "none"}`);
 						// What stands in the way is said before the owner is asked anything.
 						const users = modelServerUsers(cfg, p.name);
-						if (users.length) throw new Error(`"${p.name}" is in use by ${users.join(", ")}. Your owner gives ${users.length === 1 ? "it" : "them"} another model first (/model in the terminal UI).`);
-						await confirmIf(routineAsks(), "remove_model_server", `remove the model server "${p.name}"\nNothing uses it. The server's entry and the key pine keeps for it are deleted.`, `this takes a model server out of pine's configuration${careful()}`, signal, (by) => `not removed (${by}). Do not retry; tell your owner they can remove it themselves with: pine model remove ${p.name}`);
+						if (users.length) throw new Error(`"${p.name}" is in use by ${users.join(", ")}. Give ${users.length === 1 ? "it" : "them"} another model first (with update_agent/set_setting or in Settings > Models).`);
+						await confirmIf(routineAsks(), "remove_model_server", `remove the model server "${p.name}"\nNothing uses it. The server's entry and the key pine keeps for it are deleted.`, `this takes a model server out of pine's configuration${careful()}`, signal, (by) => `not removed (${by}). Do not retry; tell your owner they can remove it in Settings > Models.`);
 						removeModelServer(cfg, p.name);
 						await manager.reloadModels();
 						return ok(`Removed the model server "${p.name}".`);
@@ -3684,7 +3776,7 @@ ${found.description}`,
 							// dialog and never into the conversation, tried with one search, kept in .env.
 							const s = SEARCH[p.provider];
 							const asked = await confirm("sign_in", `give web search a ${s.name} key, for all agents\nA key from ${s.console}. What you type goes to pine, not to the agent; pine tries it with one search and keeps it in pine's .env file, which no agent can read. From then on agents' web search can use ${s.name}, and pays for what they search with your key.`, `searches with ${s.name} are made with your key, and count against your plan there`, signal, [{ name: "key", label: `${s.name} API key (${s.console})`, secret: true }]);
-							if (!asked.allow) throw new Error(`no key given (${asked.by}). Do not retry; tell your owner they can give it under Settings > MCP servers > Web search, or with: pine login ${p.provider}`);
+							if (!asked.allow) throw new Error(`no key given (${asked.by}). Do not retry; tell your owner they can add it under Settings > MCP servers > Web search.`);
 							const key = String(asked.values?.key ?? "").trim();
 							manager.sources?.keepOut([key]);
 							try {
@@ -3697,7 +3789,7 @@ ${found.description}`,
 						}
 						if (p.provider === "typesafe") {
 							const asked = await confirm("sign_in", `sign pine in to TypeSafe, for its decision model Jev\nA key from ${TYPESAFE.console}. What you type goes to pine, not to the agent; pine checks it with TypeSafe and keeps it in pine's .env file, which no agent can read. Routes that ask a decision model at TypeSafe send it the event's data.`, "this lets routes send events to TypeSafe in your name", signal, [{ name: "key", label: `TypeSafe API key (${TYPESAFE.console})`, secret: true }]);
-							if (!asked.allow) throw new Error(`not signed in (${asked.by}). Do not retry; tell your owner they can sign in under Settings > Models, or with: pine login typesafe`);
+							if (!asked.allow) throw new Error(`not signed in (${asked.by}). Do not retry; tell your owner they can sign in under Settings > Models.`);
 							const key = String(asked.values?.key ?? "").trim();
 							manager.sources?.keepOut([key]);
 							await signInTypesafe(cfg, key);
@@ -3708,7 +3800,7 @@ ${found.description}`,
 						if (!known.includes(p.provider)) throw new Error(`there is no provider "${p.provider}". Known: ${known.sort().join(", ")}`);
 						const type = p.way === "browser" ? ("oauth" as const) : p.way === "key" ? ("api_key" as const) : undefined;
 						const decision = await confirm("sign_in", `sign pine in to ${p.provider}${type ? (type === "oauth" ? " with your account, in the browser" : " with an API key") : ""}\npine then asks you here for what the sign-in needs (a page to open, a key, a code). What you type goes to pine, not to the agent, and the credential is kept in auth.json in pine's home, which no agent can read.`, "this lets pine use a model provider in your name", signal);
-						if (!decision.allow) throw new Error(`not signed in (${decision.by}). Do not retry; tell your owner they can sign in under Settings > Models, or with: pine login ${p.provider}`);
+						if (!decision.allow) throw new Error(`not signed in (${decision.by}). Do not retry; tell your owner they can sign in under Settings > Models.`);
 						const stop = new AbortController();
 						const both = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
 						const prompter = ownerPrompter(p.provider, both, stop);
@@ -3716,7 +3808,7 @@ ${found.description}`,
 						try {
 							models = await login(cfg, p.provider, type, prompter, both);
 						} catch (e) {
-							throw new Error(`not signed in: ${stop.signal.aborted ? "your owner stopped the sign-in" : errText(e)}. Do not retry by yourself; your owner can sign in under Settings > Models, or with: pine login ${p.provider}`);
+							throw new Error(`not signed in: ${stop.signal.aborted ? "your owner stopped the sign-in" : errText(e)}. Do not retry by yourself; your owner can sign in under Settings > Models.`);
 						} finally {
 							prompter.done();
 						}
@@ -3736,7 +3828,7 @@ ${found.description}`,
 							const s = SEARCH[p.provider];
 							if (!cfg.search[p.provider]) return ok(`pine has no ${s.name} key: there is nothing to take away.`);
 							const gone = await confirm("sign_out", `take pine's ${s.name} key away\nIt is taken out of pine's .env file. Web search goes on with the engines that need no key.`, `this takes ${s.name} away from the agents' web search${careful()}`, signal);
-							if (!gone.allow) throw new Error(`the key stays (${gone.by}). Do not retry; tell your owner they can take it away under Settings > MCP servers > Web search, or with: pine logout ${p.provider}`);
+							if (!gone.allow) throw new Error(`the key stays (${gone.by}). Do not retry; tell your owner they can remove it under Settings > MCP servers > Web search.`);
 							signOutSearch(cfg, p.provider);
 							await manager.refreshSessions();
 							return ok(`pine's ${s.name} key is gone. Agents' web search goes on without ${s.name}, from their next turn.`);
@@ -3744,7 +3836,7 @@ ${found.description}`,
 						if (p.provider === "typesafe") {
 							const at = Object.entries(cfg.decisions).filter(([, d]) => d.server === "typesafe").map(([n]) => n);
 							const gone = await confirm("sign_out", `sign pine out of TypeSafe\nThe key is taken out of pine's .env file.${at.length ? ` The decision models ${at.join(", ")} fail until pine is signed in again.` : ""}`, `this takes TypeSafe away from pine${careful()}`, signal);
-							if (!gone.allow) throw new Error(`not signed out (${gone.by}). Do not retry; tell your owner they can sign out under Settings > Models, or with: pine logout typesafe`);
+							if (!gone.allow) throw new Error(`not signed out (${gone.by}). Do not retry; tell your owner they can sign out under Settings > Models.`);
 							signOutTypesafe(cfg);
 							return ok("Signed out of TypeSafe.");
 						}
@@ -3754,7 +3846,7 @@ ${found.description}`,
 						const on = (m: string | undefined) => Boolean(m?.startsWith(`${p.provider}/`));
 						const users = [...(on(cfg.defaults.model) ? ["the default model"] : []), ...Object.values(cfg.agents).filter((a) => on(a.model)).map((a) => a.id)];
 						const decision = await confirm("sign_out", `sign pine out of ${p.provider}\nThe stored key or account is removed from auth.json in pine's home.${users.length ? ` In use by ${users.join(", ")}: those stop answering until ${p.provider} is signed in again or they get another model.` : ""}`, `this takes a model provider away from pine${careful()}`, signal);
-						if (!decision.allow) throw new Error(`not signed out (${decision.by}). Do not retry; tell your owner they can sign out under Settings > Models, or with: pine logout ${p.provider}`);
+						if (!decision.allow) throw new Error(`not signed out (${decision.by}). Do not retry; tell your owner they can sign out under Settings > Models.`);
 						await logout(cfg, p.provider, () => {});
 						await manager.reloadModels();
 						return ok(`Signed out of ${p.provider}.${users.length ? ` ${users.join(", ")} used it: give ${users.length === 1 ? "it" : "them"} another model (set_setting defaults.model, update_agent "model") if your owner wants.` : ""}`);
@@ -3849,7 +3941,7 @@ ${found.description}`,
 						const to = String(p.to ?? "").trim();
 						if (to === target.id) return ok(`The agent is called ${to} already.`);
 						// Its conversations end with the rename, this one too: it is done from outside.
-						if (target.id === agent.id) throw new Error(`you cannot rename yourself: your conversation would end in the middle of it. Tell your owner they rename you in the Pine app (Settings, Agents: click your name) or with: pine agent rename ${agent.id} ${to}`);
+						if (target.id === agent.id) throw new Error(`you cannot rename yourself: your conversation would end in the middle of it. Tell your owner they can rename you in Settings > Agents (click your name).`);
 						checkAgentId(cfg, to);
 						const has = manager.holdings(target.id);
 						if (has.working) throw new Error(`${target.id} is working; rename it when it is done`);
@@ -4005,7 +4097,7 @@ ${found.description}`,
 						const agentsText = st.agents
 							.map((a) => `- ${a.id}: ${sizeText(a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home)}. conversations ${sizeText(a.conversations)} · sub-agent runs ${sizeText(a.runs)} · workspace ${sizeText(a.workspace)} · designs ${sizeText(a.designs)} · trash ${sizeText(a.trash)} · temp files ${sizeText(a.scratch)} · caches ${sizeText(a.caches)} · rest of its private home ${sizeText(a.home)}\n    ${rules(a)}`)
 							.join("\n");
-						const orphans = st.orphans.length ? `\n\nWorktrees no conversation works in any more (their work is not merged; pine removes one once it is, and folds it after cleanup.worktreeDays = ${cfg.cleanup.worktreeDays}${cfg.cleanup.worktreeDays ? "" : ", which is never"}):\n${st.orphans.map((o) => `- ${o.branch} in ${o.repo}: ${sizeText(o.bytes)}${o.left ? `, left ${agoText(o.left)}` : ", not one this pine made a note of: it stays until your owner settles it"}`).join("\n")}\nYour owner folds or discards one in Settings > Storage, or with: pine storage fold <folder>, pine storage discard <folder>.` : "";
+						const orphans = st.orphans.length ? `\n\nWorktrees no conversation works in any more (their work is not merged; pine removes one once it is, and folds it after cleanup.worktreeDays = ${cfg.cleanup.worktreeDays}${cfg.cleanup.worktreeDays ? "" : ", which is never"}):\n${st.orphans.map((o) => `- ${o.branch} in ${o.repo}: ${sizeText(o.bytes)}${o.left ? `, left ${agoText(o.left)}` : ", not one this pine made a note of: it stays until your owner settles it"}`).join("\n")}\nYour owner can fold or discard one in Settings > Storage.` : "";
 						return ok(
 							`pine's home holds ${sizeText(st.total)}.\npine itself: database ${sizeText(st.pine.database)} (events kept ${cfg.cleanup.eventDays} days) · log ${sizeText(st.pine.log)} (at most ${cfg.cleanup.logMb} MB) · pictures tools returned ${sizeText(st.pine.media)} · cached image thumbnails ${sizeText(st.pine.thumbs)} · folder states kept for undo ${sizeText(st.pine.snapshots)} · files event sources received ${sizeText(st.pine.sources)} · peers ${sizeText(st.pine.peers)}\n${agentsText}${orphans}\n\nWhat is removed by itself is a setting: set_setting (cleanup.conversationDays and the others) for all agents, cleanup (with "agent" for another agent) for one agent's own settings, what it protects and cleaning up now. What lies in a workspace no rule removes by age, apart from the folders named for it: to tidy one, workspace_files with "ask": true (the agent says what it no longer needs), then clean_workspace; cleanup with "review" starts all of it now. pine sets that off by itself every cleanup.reviewDays = ${cfg.cleanup.reviewDays} days${cfg.cleanup.reviewDays ? "" : ", which is never"}.`,
 						);
