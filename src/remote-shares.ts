@@ -99,6 +99,7 @@ import {
 	type GuestSnapshot,
 	type GuestStreamEvent,
 	MAX_SHARE_MEDIA_BYTES,
+	MAX_SHARE_MEDIA_CHUNK_BYTES,
 	MAX_SHARE_MESSAGE_BYTES,
 	type RoomBoardAnswerResponse,
 	type RoomBoardClaimResponse,
@@ -108,7 +109,11 @@ import {
 	type RoomBoardReadResponse,
 	type RoomBoardRemoveResponse,
 	type RoomBoardUpdateEvent,
+	SHARE_MEDIA_CHUNK_BYTES,
 	type ShareAgentMeta,
+	type ShareMediaUploadBeginResponse,
+	type ShareMediaUploadChunkResponse,
+	type ShareMediaUploadResult,
 	sniffShareMedia,
 } from "./shares.ts";
 import { silent, stripGoalMarkers } from "./silent.ts";
@@ -123,6 +128,83 @@ const MAX_ROOM_CONTEXT_IMAGE_BYTES = 4 * 1024 * 1024;
 const RASTER_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const REMOTE_MEDIA_CACHE_MAX_ITEMS = 8;
 const REMOTE_MEDIA_CACHE_MAX_BYTES = 60 * 1024 * 1024;
+const UNSUPPORTED_CHUNKED_UPLOAD_RE = /method "share\.upload_media_begin" is not allowed/i;
+
+/**
+ * Stream a room media payload over `PeerChannel` in 256 KiB ACK'd chunks via
+ * `share.upload_media_begin`/`_chunk`/`_commit`, falling back to legacy single-shot
+ * `share.upload_media` only when talking to an older host that lacks chunked upload RPCs.
+ */
+export async function uploadShareMediaToChannel(
+	channel: PeerChannel,
+	bytes: Buffer,
+	opts?: { signal?: AbortSignal },
+): Promise<{ file: string; ref: string; urlToken: string; mime: string }> {
+	if (!bytes.length || bytes.length > MAX_SHARE_MEDIA_BYTES) {
+		throw new PeerError("bad_request", `media exceeds ${MAX_SHARE_MEDIA_BYTES} byte limit`);
+	}
+	const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+	let began: ShareMediaUploadBeginResponse;
+	try {
+		began = await channel.call<ShareMediaUploadBeginResponse>(
+			"share.upload_media_begin",
+			{ bytes: bytes.length, sha256 },
+			opts?.signal,
+		);
+	} catch (err) {
+		if (err instanceof PeerError && err.code === "forbidden" && UNSUPPORTED_CHUNKED_UPLOAD_RE.test(err.message)) {
+			const legacy = await channel.call<{ ok?: boolean; file: string; ref: string; urlToken: string; mime: string }>(
+				"share.upload_media",
+				{ dataBase64: bytes.toString("base64") },
+				opts?.signal,
+			);
+			return { file: legacy.file, ref: legacy.ref, urlToken: legacy.urlToken, mime: legacy.mime };
+		}
+		throw err;
+	}
+	if (!began || typeof began.uploadId !== "string" || !began.uploadId) {
+		throw new PeerError("bad_request", "malformed share.upload_media_begin response");
+	}
+	const chunkSize = Math.min(
+		Math.max(1024, Math.floor(began.chunkBytes || SHARE_MEDIA_CHUNK_BYTES)),
+		MAX_SHARE_MEDIA_CHUNK_BYTES,
+	);
+	try {
+		let offset = 0;
+		while (offset < bytes.length) {
+			opts?.signal?.throwIfAborted();
+			const end = Math.min(bytes.length, offset + chunkSize);
+			const slice = bytes.subarray(offset, end);
+			const ack = await channel.call<ShareMediaUploadChunkResponse>(
+				"share.upload_media_chunk",
+				{
+					uploadId: began.uploadId,
+					offset,
+					dataBase64: slice.toString("base64"),
+				},
+				opts?.signal,
+			);
+			offset = end;
+			if (!ack || ack.offset !== offset) {
+				throw new PeerError("bad_request", `malformed share.upload_media_chunk ack at offset ${offset}`);
+			}
+		}
+		const committed = await channel.call<ShareMediaUploadResult>(
+			"share.upload_media_commit",
+			{ uploadId: began.uploadId },
+			opts?.signal,
+		);
+		if (!committed || typeof committed.file !== "string" || typeof committed.ref !== "string") {
+			throw new PeerError("bad_request", "malformed share.upload_media_commit response");
+		}
+		return { file: committed.file, ref: committed.ref, urlToken: committed.urlToken, mime: committed.mime };
+	} catch (err) {
+		if (!channel.isClosed) {
+			void channel.call("share.upload_media_abort", { uploadId: began.uploadId }).catch(() => {});
+		}
+		throw err;
+	}
+}
 
 export interface RemoteShareRecord {
 	id: string;
@@ -1328,9 +1410,7 @@ export class RemoteShareManager {
 			const pic = this.provider.readAgentMedia(localAgent, rel, session);
 			if (!pic || pic.bytes.length > MAX_SHARE_MEDIA_BYTES) continue;
 			try {
-				const res = await channel.call<{ urlToken?: string }>("share.upload_media", {
-					dataBase64: pic.bytes.toString("base64"),
-				});
+				const res = await uploadShareMediaToChannel(channel, pic.bytes);
 				if (res?.urlToken) {
 					uploaded.set(rawTarget, res.urlToken);
 					count++;
@@ -1358,9 +1438,7 @@ export class RemoteShareManager {
 			const pic = this.provider.readToolImage(id);
 			if (!pic || pic.bytes.length === 0 || pic.bytes.length > MAX_SHARE_MEDIA_BYTES) continue;
 			try {
-				const res = await channel.call<{ urlToken?: string }>("share.upload_media", {
-					dataBase64: pic.bytes.toString("base64"),
-				});
+				const res = await uploadShareMediaToChannel(channel, pic.bytes);
 				if (res?.urlToken) embeds.push(`![Generated image](${res.urlToken})`);
 			} catch {
 				// Best-effort upload; preserve text reply even if upload fails.
@@ -1494,7 +1572,7 @@ export class RemoteShareManager {
 		ch.notify("share.seen", { taskId: Math.floor(taskId), name: this.guestDisplayName });
 	}
 
-	/** Upload an image/media attachment to a `"chat"` remote share (magic-byte validated by host). */
+	/** Upload an image/media attachment to a `"chat"` remote share (chunked, magic-byte validated by host). */
 	async uploadMedia(id: string, bytes: Buffer): Promise<{ file: string; ref: string; urlToken: string; mime: string }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
@@ -1503,12 +1581,10 @@ export class RemoteShareManager {
 			throw new PeerError("bad_request", `media exceeds ${MAX_SHARE_MEDIA_BYTES} byte limit`);
 		}
 		const channel = await this.ensureChannel(rec);
-		const res = await channel.call<{ ok?: boolean; file: string; ref: string; urlToken: string; mime: string }>("share.upload_media", {
-			dataBase64: bytes.toString("base64"),
-		});
+		const res = await uploadShareMediaToChannel(channel, bytes);
 		rec.lastSeenAt = this.now();
 		this.save();
-		return { file: res.file, ref: res.ref, urlToken: res.urlToken, mime: res.mime };
+		return res;
 	}
 
 	/** Collect up to `maxImages` recent safe image refs from `extraRefs` + the last 6 turns of `snapshot` (oldest to newest). */

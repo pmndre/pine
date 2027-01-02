@@ -477,6 +477,7 @@ export class PeerChannel {
 	private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 	private inFlight = new Map<number, AbortController>();
 	private closed = false;
+	private closeReason?: string;
 	private closeListeners: Array<() => void> = [];
 
 	constructor(stream: Duplex, reader: FrameReader, handler: RpcHandler, onNotify?: NotifyHandler) {
@@ -497,7 +498,7 @@ export class PeerChannel {
 	}
 
 	call<T = unknown>(method: string, params?: unknown, signal?: AbortSignal): Promise<T> {
-		if (this.closed) return Promise.reject(new PeerError("offline", "peer channel is closed"));
+		if (this.closed) return Promise.reject(new PeerError("offline", this.closeReason ?? "peer channel is closed"));
 		if (signal?.aborted) return Promise.reject(new PeerError("denied", "request aborted"));
 		const id = this.nextId++;
 		return new Promise<T>((resolve, reject) => {
@@ -521,7 +522,9 @@ export class PeerChannel {
 				},
 			});
 			try {
-				this.stream.write(encodeFrame({ type: "req", id, method, params }));
+				this.stream.write(encodeFrame({ type: "req", id, method, params }), (err) => {
+					if (err && !this.closed) this.close(err);
+				});
 			} catch (err) {
 				this.pending.delete(id);
 				if (signal) signal.removeEventListener("abort", onAbort);
@@ -541,12 +544,19 @@ export class PeerChannel {
 		}
 	}
 
-	close(): void {
+	close(reason?: string | Error): void {
 		if (this.closed) return;
 		this.closed = true;
+		const detail =
+			reason instanceof Error
+				? reason.message.trim()
+				: typeof reason === "string"
+					? reason.trim()
+					: "";
+		if (detail) this.closeReason = detail;
 		for (const ac of this.inFlight.values()) ac.abort();
 		this.inFlight.clear();
-		const err = new PeerError("offline", "peer connection closed");
+		const err = new PeerError("offline", detail || "peer connection closed");
 		for (const p of this.pending.values()) p.reject(err);
 		this.pending.clear();
 		this.stream.destroy();
@@ -554,6 +564,7 @@ export class PeerChannel {
 	}
 
 	private async loop(): Promise<void> {
+		let failure: Error | undefined;
 		try {
 			while (!this.closed) {
 				const frame = (await this.reader.next()) as Record<string, unknown>;
@@ -577,10 +588,13 @@ export class PeerChannel {
 					}
 				}
 			}
-		} catch {
-			// Stream closed or frame error: close cleans up pending calls.
+		} catch (err) {
+			// Preserve transport/frame error reasons instead of collapsing into generic EOF.
+			if (err instanceof Error && err.message && err.message !== "stream closed") {
+				failure = err;
+			}
 		} finally {
-			this.close();
+			this.close(failure);
 		}
 	}
 

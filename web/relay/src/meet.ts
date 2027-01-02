@@ -67,7 +67,8 @@ export type Note =
 
 /** A socket of one machine id's meeting, with the note that is kept with it. */
 export type Peer = {
-	send(data: string | ArrayBuffer | Uint8Array): void;
+	/** Send a frame to the socket; may return `false` if the underlying write failed and closed the socket. */
+	send(data: string | ArrayBuffer | Uint8Array): boolean | void;
 	close(code: number, reason: string): void;
 	note(): Note | null;
 	keep(note: Note): void;
@@ -391,7 +392,11 @@ export function meeting(room: Room, options: Options = {}) {
 		}
 		const partner = relayPartner(note.role === "relay_client" ? "relay_host" : "relay_client", note.r);
 		if (!partner) return leave(peer, 1000, "The other side left.");
-		partner.send(bytes);
+		if (partner.send(bytes) === false) {
+			const partnerNote = partner.note();
+			if (partnerNote) partner.keep({ ...partnerNote, gone: true });
+			return leave(peer, 1011, "Relay forwarding failed.");
+		}
 	}
 
 	/** Used both before a hibernating upgrade and when admitting a socket directly. */

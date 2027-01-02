@@ -180,3 +180,22 @@ test("a request that is not a WebSocket upgrade to a meeting route is refused", 
 	assert.equal((await o.meeting.fetch(new Request(`${ORIGIN}/meet/host?id=${key.id}`))).status, 426);
 	assert.equal((await o.meeting.fetch(new Request(`${ORIGIN}/meet/host?id=short`, { headers: { Upgrade: "websocket" } }))).status, 400);
 });
+
+test("relay forwarding failure closes both partner and sender with 1011 and explicit reasons", async () => {
+	const ctx = state();
+	const computer = await waiting(ctx, computerKey(), true);
+	const { ws: client } = await computer.o.open("/meet/join", computer.key.id);
+	await computer.o.meeting.webSocketMessage(client, JSON.stringify({ t: "relay" }));
+	const relayReq = computer.ws.sent.at(-1);
+	const { ws: hostRelay } = await object(ctx).open("/meet/relay", computer.key.id, `&r=${relayReq.r}`);
+
+	// Simulate Cloudflare Durable Object throwing on partner outbound ws.send().
+	hostRelay.send = () => {
+		throw new Error("outbound buffer exceeded");
+	};
+	await object(ctx).meeting.webSocketMessage(client, new Uint8Array([1, 2, 3]).buffer);
+	assert.equal(hostRelay.closed?.code, 1011);
+	assert.ok(hostRelay.closed?.reason);
+	assert.equal(client.closed?.code, 1011);
+	assert.ok(client.closed?.reason);
+});
