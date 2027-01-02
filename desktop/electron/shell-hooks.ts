@@ -27,6 +27,7 @@ const ZSH: Record<string, string> = {
 	// The system's zshrc (read before this one) put the history where ZDOTDIR pointed: the app's folder. It belongs to the owner.
 	".zshrc": `if [ "$HISTFILE" = "$ZDOTDIR/.zsh_history" ]; then HISTFILE="$PINE_USER_ZDOTDIR/.zsh_history"; fi
 ${zshSource(".zshrc")}
+if [ -n "$PINE_CLI_BIN" ]; then PATH="$PINE_CLI_BIN:\${PATH#"$PINE_CLI_BIN:"}"; export PATH; fi
 __pine_ran=
 __pine_zle_hook=
 __pine_preexec() { __pine_ran=1; printf '\\033]133;C\\007'; }
@@ -50,8 +51,9 @@ precmd_functions=(__pine_precmd_first $precmd_functions __pine_precmd_last)
 preexec_functions+=(__pine_preexec)
 `,
 	".zlogin": `${zshSource(".zlogin")}
+if [ -n "$PINE_CLI_BIN" ]; then PATH="$PINE_CLI_BIN:\${PATH#"$PINE_CLI_BIN:"}"; export PATH; fi
 if [ -n "$PINE_ZDOTDIR_WAS" ]; then ZDOTDIR="$PINE_USER_ZDOTDIR"; else unset ZDOTDIR; fi
-unset PINE_USER_ZDOTDIR PINE_ZDOTDIR_WAS PINE_PLAIN __pine_zdotdir
+unset PINE_USER_ZDOTDIR PINE_ZDOTDIR_WAS PINE_PLAIN PINE_CLI_BIN __pine_zdotdir
 `,
 };
 
@@ -64,6 +66,14 @@ if [ -z "$PINE_PLAIN" ]; then
 	unset __pine_f
 fi
 unset PINE_PLAIN
+if [ -n "$PINE_CLI_BIN" ]; then
+	__pine_bin="$PINE_CLI_BIN"
+	if command -v cygpath >/dev/null 2>&1; then __pine_bin="$(cygpath -u "$__pine_bin")"; fi
+	PATH="$__pine_bin:\${PATH#"$__pine_bin:"}"
+	export PATH
+	unset __pine_bin
+fi
+unset PINE_CLI_BIN
 __pine_ran=
 __pine_at_prompt=
 __pine_prompt() {
@@ -90,7 +100,8 @@ PROMPT_COMMAND="__pine_status=\\$?; \${PROMPT_COMMAND:+\$PROMPT_COMMAND; }__pine
 // starts when PSReadLine hands the line it read to PowerShell; the exit code of a program is
 // $LASTEXITCODE, which is cleared there so that one from an earlier program is not taken for it.
 // Without PSReadLine nothing says when a command starts, and nothing is reported.
-const POWERSHELL = `$Global:__PineState = @{ Running = $false; LastId = -1; Prompt = $function:prompt }
+const POWERSHELL = `if ($env:PINE_CLI_BIN) { $env:Path = "$($env:PINE_CLI_BIN);$($env:Path)"; Remove-Item Env:PINE_CLI_BIN -ErrorAction SilentlyContinue }
+$Global:__PineState = @{ Running = $false; LastId = -1; Prompt = $function:prompt }
 function Global:prompt {
 	$ok = $global:?
 	$code = $global:LASTEXITCODE
@@ -139,19 +150,55 @@ export interface Launch {
 }
 
 /**
- * The shell as it is started: with the hooks where it is zsh or bash. `plain` leaves the owner's
- * startup files out (tests, which must not load the developer's profile).
+ * Write a tiny `pine` shim pointing to this app's own pine CLI so commands run inside the
+ * embedded terminal always use the same pine version as the running app instead of a stale
+ * global install on the host PATH.
  */
-export function withHooks(file: string, args: string[], env: Record<string, string>, dir: string, plain = false): Launch {
+export function ensurePineBin(dir: string, argv: string[], platform: string = process.platform): string | undefined {
+	if (!argv.length) return undefined;
+	const bin = path.join(dir, "bin");
+	fs.mkdirSync(bin, { recursive: true });
+	const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+	const shFile = path.join(bin, "pine");
+	fs.writeFileSync(shFile, `#!/bin/sh\nexec ${argv.map(shQuote).join(" ")} "$@"\n`, { mode: 0o755 });
+	if (platform !== "win32") {
+		try {
+			fs.chmodSync(shFile, 0o755);
+		} catch {
+			// best effort
+		}
+	} else {
+		const cmdQuote = (s: string) => `"${s.replace(/"/g, '""')}"`;
+		fs.writeFileSync(path.join(bin, "pine.cmd"), `@echo off\r\n${argv.map(cmdQuote).join(" ")} %*\r\n`);
+	}
+	return bin;
+}
+
+/** Prepend `bin` to PATH in `env`, preserving Windows' case-insensitive Path key. */
+function prependPath(env: Record<string, string>, bin: string, platform: string = process.platform): Record<string, string> {
+	const sep = platform === "win32" ? ";" : ":";
+	const key = Object.keys(env).find((k) => (platform === "win32" ? k.toLowerCase() === "path" : k === "PATH")) ?? "PATH";
+	const parts = (env[key] ?? "").split(sep).filter((p) => p && p !== bin);
+	return { ...env, [key]: [bin, ...parts].join(sep) };
+}
+
+/**
+ * The shell as it is started: with the hooks where it is zsh or bash. `plain` leaves the owner's
+ * startup files out (tests, which must not load the developer's profile). When `pineBin` is given,
+ * it is placed first on PATH both before startup and after login files (macOS path_helper / Homebrew
+ * shellenv otherwise push system dirs ahead of it).
+ */
+export function withHooks(file: string, args: string[], env: Record<string, string>, dir: string, plain = false, pineBin?: string): Launch {
 	const name = shellName(file);
-	const extra: Record<string, string> = plain ? { PINE_PLAIN: "1" } : {};
+	const baseEnv = pineBin ? prependPath(env, pineBin) : env;
+	const extra: Record<string, string> = { ...(plain ? { PINE_PLAIN: "1" } : {}), ...(pineBin ? { PINE_CLI_BIN: pineBin } : {}) };
 	try {
 		if (name === "zsh") {
 			const zdot = path.join(dir, "zsh");
 			fs.mkdirSync(zdot, { recursive: true });
 			for (const [f, text] of Object.entries(ZSH)) fs.writeFileSync(path.join(zdot, f), text);
-			const was = env.ZDOTDIR;
-			return { file, args, env: { ...env, ...extra, PINE_USER_ZDOTDIR: was || env.HOME || "", ...(was ? { PINE_ZDOTDIR_WAS: "1" } : {}), ZDOTDIR: zdot }, marks: true, shell: "zsh" };
+			const was = baseEnv.ZDOTDIR;
+			return { file, args, env: { ...baseEnv, ...extra, PINE_USER_ZDOTDIR: was || baseEnv.HOME || "", ...(was ? { PINE_ZDOTDIR_WAS: "1" } : {}), ZDOTDIR: zdot }, marks: true, shell: "zsh" };
 		}
 		if (name === "bash") {
 			fs.mkdirSync(dir, { recursive: true });
@@ -159,18 +206,18 @@ export function withHooks(file: string, args: string[], env: Record<string, stri
 			fs.writeFileSync(rc, BASH);
 			// --rcfile is read by an interactive shell that is not a login shell; the file does what a login would.
 			// (Git Bash reads a Windows path with forward slashes.)
-			return { file, args: [...args.filter((a) => a !== "-l" && a !== "--login"), "--rcfile", process.platform === "win32" ? rc.replaceAll("\\", "/") : rc, "-i"], env: { ...env, ...extra }, marks: true, shell: "bash" };
+			return { file, args: [...args.filter((a) => a !== "-l" && a !== "--login"), "--rcfile", process.platform === "win32" ? rc.replaceAll("\\", "/") : rc, "-i"], env: { ...baseEnv, ...extra }, marks: true, shell: "bash" };
 		}
 		if (name === "pwsh" || name === "powershell") {
 			// The hooks go as the command itself, encoded as PowerShell wants it (UTF-16, base64): no file is run, so
 			// no execution policy refuses them, and nothing in them has to be quoted for a command line.
 			const encoded = Buffer.from(POWERSHELL, "utf16le").toString("base64");
-			return { file, args: [...args, "-NoLogo", ...(plain ? ["-NoProfile"] : []), "-NoExit", "-EncodedCommand", encoded], env, marks: true, shell: "powershell" };
+			return { file, args: [...args, "-NoLogo", ...(plain ? ["-NoProfile"] : []), "-NoExit", "-EncodedCommand", encoded], env: pineBin ? { ...baseEnv, PINE_CLI_BIN: pineBin } : baseEnv, marks: true, shell: "powershell" };
 		}
 	} catch {
 		// a folder that cannot be written: the shell runs without marks
 	}
-	return { file, args, env, marks: false, shell: "other" };
+	return { file, args, env: baseEnv, marks: false, shell: "other" };
 }
 
 /** A mark in what a shell printed. */

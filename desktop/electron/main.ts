@@ -576,7 +576,20 @@ const terminals = new Terminals(
 		exit: (id, code, windowId) => sendTo(windows.get(windowId), "pine:term-exit", id, code),
 		run: (id, report, windowId) => sendTo(windows.get(windowId), "pine:term-run", id, report),
 	},
-	{ env: loginEnv, hooks: path.join(app.getPath("userData"), "shell-hooks"), shell: process.env.PINE_DESKTOP_SHELL ? [process.env.PINE_DESKTOP_SHELL] : undefined, stillRunningMs: Number(process.env.PINE_DESKTOP_STILL_RUNNING_MS) || undefined },
+	{
+		env: loginEnv,
+		hooks: path.join(app.getPath("userData"), "shell-hooks"),
+		pine: async () => {
+			try {
+				launch ??= await findPine(APP_ROOT, RESOURCES);
+				return launch.argv;
+			} catch {
+				return undefined;
+			}
+		},
+		shell: process.env.PINE_DESKTOP_SHELL ? [process.env.PINE_DESKTOP_SHELL] : undefined,
+		stillRunningMs: Number(process.env.PINE_DESKTOP_STILL_RUNNING_MS) || undefined,
+	},
 );
 
 function setWindowState(w: ManagedWindow, next: ServiceState): void {

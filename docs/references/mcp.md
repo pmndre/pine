@@ -1,6 +1,6 @@
 # MCP servers, web search and the browser
 
-MCP servers expose external tools to agents. pine bundles four: `web` (search and page fetching), `commands` (typed fixed commands), `browser` (guarded Playwright browser or your own Chrome/Brave/Edge), and `computer` (operating apps on this computer).
+MCP servers expose external tools to agents. pine bundles five: `web` (search and page fetching), `commands` (typed fixed commands), `browser` (guarded Playwright browser or your own Chrome/Brave/Edge), `computer` (operating apps on this computer), and `simulator` (iOS simulators and Android emulators/devices).
 
 ## Adding and managing servers
 
@@ -34,7 +34,7 @@ Sandboxed servers and commands cannot launch your browser directly, so pine puts
 
 ## Signing in (OAuth)
 
-When a remote server returns unauthorized, sign in once via `pine mcp login <name>`, `/mcp login <name>`, Settings > MCP servers > Sign in, or the main agent's `sign_in_mcp_server` tool (main agent only, confirms first, remote `https` servers only). Tokens are stored and refreshed in `data/pi/mcp-auth.json` (closed to agents); `pine mcp logout <name>` clears them. Pre-registered OAuth clients accept an `oauth` object (`clientId`, `clientSecret`, `callbackPort`, `clientName`, `clientRegistration`). Static tokens need no login: `"headers": { "Authorization": "Bearer ${TOKEN}" }`.
+When a remote server returns unauthorized, sign in once via `pine mcp login <name>`, `/mcp login <name>`, Settings > MCP servers > Sign in, or the `sign_in_mcp_server` tool (any agent for its own or accessible global servers; `main` can target any agent; confirms first, remote `https` servers only). Tokens are stored and refreshed in `data/pi/mcp-auth.json` (closed to agents); `pine mcp logout <name>` clears them. Pre-registered OAuth clients accept an `oauth` object (`clientId`, `clientSecret`, `callbackPort`, `clientName`, `clientRegistration`). Static tokens need no login: `"headers": { "Authorization": "Bearer ${TOKEN}" }`.
 
 ## Global and per-agent scoping
 

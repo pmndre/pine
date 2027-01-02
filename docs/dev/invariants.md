@@ -18,10 +18,10 @@ in `safe` mode. Agents change
 configuration only through the setup tools in `src/tools.ts`. There are four things an
 agent can be given, each with the same three scopes (a conversation, the agent, all agents):
 events (`add_source`, `remove_source`, `subscribe`, `unsubscribe`), MCP servers
-(`add_mcp_server`, `remove_mcp_server`; `mcp_servers` lists them), skills (`add_skill`, `remove_skill`) and schedules
+(`add_mcp_server`, `remove_mcp_server`, `sign_in_mcp_server`; `mcp_servers` lists them), skills (`add_skill`, `remove_skill`) and schedules
 (`add_schedule`, `remove_schedule`); the main
 agent also has `create_agent`, `add_source_type` and `remove_source_type`, `add_model_server` and
-`remove_model_server`, and the sign-ins `sign_in`, `sign_out` and `sign_in_mcp_server`, which run
+`remove_model_server`, and the provider sign-ins `sign_in` and `sign_out`, which run
 the flows Settings runs and put every question of the flow to the owner as a question of pine's
 (a key in a hidden field, `ApprovalDecision.values`), so that nothing typed passes a model. What an agent has of the four it is told by a tool, never by a file:
 `sources`, `mcp_servers`, `skills`, `schedules`; a new kind of thing gets its list too. Each validates its input, writes only
