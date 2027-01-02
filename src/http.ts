@@ -813,6 +813,10 @@ export class HttpServer {
 						...(this.remoteShares ? { displayName: this.remoteShares.displayName() } : {}),
 					});
 				}
+				if (url.pathname === "/shares/remote/boards/workers") {
+					if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+					return send(200, { workers: this.remoteShares.boardWorkers(q.get("id") || undefined) });
+				}
 				if (parts[0] === "shares" && parts[1] === "remote" && parts[2]) {
 					if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
 					if (parts.length === 3) {
@@ -2581,6 +2585,27 @@ export class HttpServer {
 						const exposedBoards = this.shares.setRoomExposedBoards(body.agent, body.session, boardNames);
 						return send(200, { ok: true, exposedBoards });
 					}
+					if (url.pathname === "/shares/room/board-worker") {
+						if (typeof body.agent !== "string" || !body.agent || typeof body.session !== "string" || !body.session) {
+							throw new HttpError(400, "agent and session required");
+						}
+						const boardScope = body.scope === "agent" ? "agent" : "local";
+						try {
+							const worker = this.shares.setHostBoardWorker(body.agent, body.session, {
+								boardName: typeof body.board === "string" ? body.board : "",
+								boardScope,
+								enabled: Boolean(body.enabled),
+								retryNow: Boolean(body.retryNow),
+							});
+							return send(200, { ok: true, worker });
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
 					if (url.pathname === "/shares/agent/remove") {
 						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.targetAgent !== "string") {
 							throw new HttpError(400, "agent, session, and targetAgent required");
@@ -2861,6 +2886,31 @@ export class HttpServer {
 									...(typeof body.agent === "string" && body.agent.trim() ? { agent: body.agent.trim() } : {}),
 								}),
 							);
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
+					if (url.pathname === "/shares/remote/boards/worker") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						const shareId = typeof body.id === "string" && body.id ? body.id : typeof body.shareId === "string" ? body.shareId : "";
+						if (!shareId || typeof body.agent !== "string" || !body.agent.trim()) {
+							throw new HttpError(400, "id and agent required");
+						}
+						const boardScope = body.scope === "agent" ? "agent" : "local";
+						res.setTimeout(0);
+						try {
+							const worker = await this.remoteShares.setBoardWorker(shareId, {
+								agentId: body.agent.trim(),
+								boardName: typeof body.board === "string" ? body.board : "",
+								boardScope,
+								enabled: Boolean(body.enabled),
+								retryNow: Boolean(body.retryNow),
+							});
+							return send(200, { ok: true, worker });
 						} catch (err) {
 							if (err instanceof PeerError) {
 								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;

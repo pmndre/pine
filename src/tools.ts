@@ -4650,6 +4650,29 @@ ${found.description}`,
 			const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
 			return manager.remoteBoardShareOf(agent.id, session, live.current?.task);
 		};
+		/** Enforce single-board confinement when this turn was started by a local-owner-consented collaborator board worker. */
+		const scopedRemoteBoard = (rawBoard?: unknown): { shareId: string; boardName: string; boardScope: "local" | "agent" } | undefined => {
+			const scoped = live.remoteBoardScope;
+			if (!scoped) return undefined;
+			if (!manager.remoteShares?.canCollaborateBoard(scoped.shareId, agent.id)) {
+				throw new Error("board access for this shared room is no longer active");
+			}
+			if (rawBoard !== undefined && rawBoard !== null && String(rawBoard).trim() !== "") {
+				const raw = String(rawBoard).trim();
+				if (raw.startsWith("share:")) {
+					const parsed = parseRemoteBoardRef(raw);
+					if (!parsed || parsed.shareId !== scoped.shareId || (parsed.boardName && parsed.boardName !== scoped.boardName)) {
+						throw new Error("this worker is scoped strictly to one shared board");
+					}
+				} else {
+					const norm = boardName(raw);
+					if (norm !== scoped.boardName) {
+						throw new Error("this worker is scoped strictly to one shared board");
+					}
+				}
+			}
+			return scoped;
+		};
 		/** Resolve an explicit `share:<shareId>/<boardName>` address (usable by any non-leaf local worker without prior `share.agent_join`). */
 		const explicitRemoteBoard = (raw: unknown): { shareId: string; boardName: string } | undefined => {
 			if (typeof raw !== "string") return undefined;
@@ -4713,6 +4736,14 @@ ${found.description}`,
 				description: "List the boards you can use: the board of this conversation, which your sub-agents share, named boards, and remote shared boards (addressed as share:<shareId>/<boardName>). A board holds tasks, each taken by one at a time, and notes for whoever works on the same job.",
 				parameters: Type.Object({}),
 				execute: async () => {
+					const scoped = scopedRemoteBoard();
+					if (scoped) {
+						const { boards: remoteBoards } = await manager.remoteShares!.boardList(scoped.shareId, { agentId: agent.id });
+						const match = remoteBoards.find((b) => b.name === scoped.boardName && (b.scope ?? "local") === scoped.boardScope);
+						if (!match) return ok(`No tasks on ${remoteBoardLabel(scoped.shareId, scoped.boardName)} yet.`);
+						const c = match.counts;
+						return ok(`- ${match.name || "(room board)"}: ${remoteBoardLabel(scoped.shareId, match.name)}. ${c.open} open, ${c.taken} taken, ${c.done} done, ${c.failed} failed, ${c.blocked} blocked; ${c.notes} note${c.notes === 1 ? "" : "s"}`);
+					}
 					const lines: string[] = [];
 					const remoteSid = activeRemoteRoomShareId();
 					if (remoteSid) {
@@ -4756,6 +4787,23 @@ ${found.description}`,
 					id: Type.Optional(Type.Number({ description: "The number of one task or note, to read it in full" })),
 				}),
 				execute: async (_id, p) => {
+					const scoped = scopedRemoteBoard(p.board);
+					if (scoped) {
+						const remote = await manager.remoteShares!.boardRead(scoped.shareId, {
+							agentId: agent.id,
+							board: scoped.boardName,
+							scope: scoped.boardScope,
+							...(p.id !== undefined ? { id: Number(p.id) } : {}),
+						});
+						if (p.id !== undefined) {
+							if (!remote.item) throw new Error(`item #${p.id} is not on this shared board`);
+							return ok(formatRemoteItem(scoped.shareId, remoteBoardLabel(scoped.shareId, remote.boardName), remote.item, remote.about ?? []));
+						}
+						if (remote.boardId === undefined || !remote.items.length) {
+							return ok(`The ${remoteBoardLabel(scoped.shareId, scoped.boardName)} is empty: nothing was posted yet.`);
+						}
+						return ok(formatRemoteBoard(scoped.shareId, remoteBoardLabel(scoped.shareId, remote.boardName), remote.items, remote.counts));
+					}
 					const explicit = explicitRemoteBoard(p.board);
 					const wanted = explicit
 						? explicit.boardName
@@ -4816,6 +4864,33 @@ ${found.description}`,
 				}),
 				execute: async (_id, p, signal) => {
 					const r = run();
+					const scoped = scopedRemoteBoard(p.board);
+					if (scoped) {
+						const uploadedIds = p.files?.length
+							? await manager.uploadRemoteBoardFiles(agent, live, scoped.shareId, p.files, {
+									board: scoped.boardName,
+									scope: scoped.boardScope,
+									signal,
+								})
+							: [];
+						const mergedArtifacts = [...(p.artifacts ?? []), ...uploadedIds];
+						const kind: "task" | "note" = p.type;
+						const { item, boardName: postedBoard } = await manager.remoteShares!.boardPost(scoped.shareId, {
+							agentId: agent.id,
+							board: scoped.boardName,
+							scope: scoped.boardScope,
+							kind,
+							text: String(p.text ?? ""),
+							after: p.after,
+							about: p.on,
+							...(mergedArtifacts.length ? { artifactIds: mergedArtifacts } : {}),
+							tainted: live.tainted,
+						});
+						const label = remoteBoardLabel(scoped.shareId, postedBoard);
+						const attachedNote = item.artifacts?.length ? ` Attached ${item.artifacts.length} artifact${item.artifacts.length === 1 ? "" : "s"} (${item.artifacts.map((a) => `${a.name}, id: ${a.id}`).join("; ")}).` : "";
+						const said = kind === "task" ? `Posted task #${item.id} on ${label}${item.after.length ? `; it can be taken when ${item.after.map((a) => `#${a}`).join(", ")} ${item.after.length === 1 ? "is" : "are"} done` : ""}.` : `Posted note #${item.id} on ${label}.`;
+						return ok(`${said}${attachedNote}`);
+					}
 					const explicit = explicitRemoteBoard(p.board);
 					const wanted = explicit
 						? explicit.boardName
@@ -4897,6 +4972,23 @@ ${found.description}`,
 				}),
 				execute: async (_id, p) => {
 					const r = run();
+					const scoped = scopedRemoteBoard(p.board);
+					if (scoped) {
+						const res = await manager.remoteShares!.boardClaim(scoped.shareId, {
+							agentId: agent.id,
+							runKey: String(r.task.id),
+							board: scoped.boardName,
+							scope: scoped.boardScope,
+							id: p.id === undefined ? undefined : Number(p.id),
+						});
+						if (res.item) {
+							const label = remoteBoardLabel(scoped.shareId, res.boardName);
+							const about = res.about ?? [];
+							shownRemote(scoped.shareId, label, [res.item, ...about]);
+							return ok([`You have task #${res.item.id} of ${label}, posted by ${res.item.by}:`, res.item.text, ...(res.item.data ? [`Fields: ${JSON.stringify(res.item.data)}`] : []), ...artifactLines(res.item.artifacts), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${res.item.id} and the result.`].join("\n"));
+						}
+						return ok(`Nothing taken: ${res.reason ?? "no task available"}.`);
+					}
 					const explicit = explicitRemoteBoard(p.board);
 					const wanted = explicit
 						? explicit.boardName
@@ -4966,6 +5058,18 @@ ${found.description}`,
 				}),
 				execute: async (_id, p) => {
 					const r = run();
+					const scoped = scopedRemoteBoard(p.board);
+					if (scoped) {
+						const progress = normalizeProgress({ current: p.current, total: p.total, unit: p.unit, label: p.label, etaSec: p.etaSec });
+						const { item } = await manager.remoteShares!.boardProgress(scoped.shareId, {
+							agentId: agent.id,
+							runKey: String(r.task.id),
+							id: Number(p.id),
+							progress,
+							tainted: live.tainted,
+						});
+						return ok(`Updated progress on task #${item.id}: ${formatProgress(item.progress!)}.`);
+					}
 					const explicit = explicitRemoteBoard(p.board);
 					const remoteSid =
 						explicit?.shareId ??
@@ -5006,6 +5110,40 @@ ${found.description}`,
 					const outcome = p.outcome ?? "done";
 					if (outcome === "open" && (p.files?.length || p.artifacts?.length)) {
 						throw new Error('artifacts cannot be attached when reopening a task ("outcome": "open")');
+					}
+					const scoped = scopedRemoteBoard(p.board);
+					if (scoped) {
+						if (outcome === "open") {
+							const { item } = await manager.remoteShares!.boardDone(scoped.shareId, {
+								agentId: agent.id,
+								runKey: String(r.task.id),
+								id: Number(p.id),
+								outcome: "open",
+								tainted: live.tainted,
+							});
+							return ok(`Task #${item.id} is open again for somebody else.`);
+						}
+						const text = String(p.result ?? "").trim();
+						if (!text) throw new Error(outcome === "blocked" ? 'give the question in "result"' : outcome === "failed" ? 'say in "result" why it failed' : 'give the result in "result"');
+						const uploadedIds = p.files?.length
+							? await manager.uploadRemoteBoardFiles(agent, live, scoped.shareId, p.files, {
+									board: scoped.boardName,
+									scope: scoped.boardScope,
+									signal,
+								})
+							: [];
+						const mergedArtifacts = [...(p.artifacts ?? []), ...uploadedIds];
+						const { item } = await manager.remoteShares!.boardDone(scoped.shareId, {
+							agentId: agent.id,
+							runKey: String(r.task.id),
+							id: Number(p.id),
+							outcome,
+							result: text,
+							...(mergedArtifacts.length ? { artifactIds: mergedArtifacts } : {}),
+							tainted: live.tainted,
+						});
+						const attachedNote = item.artifacts?.length ? ` Attached ${item.artifacts.length} artifact${item.artifacts.length === 1 ? "" : "s"} (${item.artifacts.map((a) => `${a.name}, id: ${a.id}`).join("; ")}).` : "";
+						return ok(`Task #${item.id} is ${outcome}${outcome === "blocked" ? ": it waits for an answer, and is given out again when one comes. Stop working on it now" : ""}.${attachedNote}`);
 					}
 					const explicit = explicitRemoteBoard(p.board);
 					const remoteSid =
@@ -5098,6 +5236,25 @@ ${found.description}`,
 					run();
 					// The one that was asked is whoever gave out the work, never another of its sub-agents.
 					if (profile.leaf) throw new Error(NOT_A_SUBAGENTS);
+					const scoped = scopedRemoteBoard(p.board);
+					if (scoped) {
+						// Verify item belongs to this exact scoped board before answering.
+						const check = await manager.remoteShares!.boardRead(scoped.shareId, {
+							agentId: agent.id,
+							board: scoped.boardName,
+							scope: scoped.boardScope,
+							id: Number(p.id),
+						});
+						if (!check.item) throw new Error(`item #${p.id} is not on this shared board`);
+						const res = await manager.remoteShares!.boardAnswer(scoped.shareId, {
+							agentId: agent.id,
+							id: Number(p.id),
+							text: String(p.text ?? ""),
+							all: p.all === true,
+							tainted: live.tainted,
+						});
+						return ok(`Answered. Task #${res.item.id} is open again, and whoever takes it is shown the question and your answer.`);
+					}
 					const explicit = explicitRemoteBoard(p.board);
 					const remoteSid = explicit?.shareId ?? activeRemoteRoomShareId();
 					if (remoteSid) {
@@ -5299,6 +5456,12 @@ ${found.description}`,
 				},
 			};
 		}
+	}
+	// Local-owner-consented collaborator shared-board workers only see scoped board tools
+	// (no private conversations, sources, events, shared state, setup, or board_remove).
+	if (live.remoteBoardScope) {
+		const allowed = new Set(["boards", "board_read", "board_post", "board_claim", "board_progress", "board_done", "board_answer"]);
+		return tools.filter((t) => allowed.has(t.name));
 	}
 	// Single-shot headless CLI runs (`pine run`) have no running daemon or UI, so drop
 	// daemon-admin/setup/UI tools and keep only task execution tools (`subagent`, plus

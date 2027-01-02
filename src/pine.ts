@@ -377,6 +377,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				const a = cfg.agents[agentId];
 				return a ? agents.sessionLevel(a, session) : undefined;
 			},
+			runHostBoardWorkerTurn: (o) => agents.runHostBoardWorkerTurn(o),
 		},
 	});
 	startup.defer(() => shares.stop());
@@ -416,6 +417,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 					signal,
 				}),
 			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),
+			runBoardWorkerTurn: (o) => agents.runRemoteBoardWorkerTurn(o),
 			onLeft: (shareId) => void agents.cleanupRemoteShareSessions(shareId),
 			a2a: a2aHost,
 			peerTrust: (peerId, agentId) => peers.ownerPeerTrust(peerId, agentId),
