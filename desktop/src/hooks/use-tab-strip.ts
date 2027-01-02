@@ -14,11 +14,17 @@ export function useTabStrip(value: string | number | undefined, faded = false) {
 		let pressed: number | undefined;
 		let pending = false;
 		let frame: number | undefined;
+		let resizeFrame: number | undefined;
+		let pendingViewResized = false;
 		const reveal = () => {
 			// Code and instruction tabs activate on pointer focus. Wait for release so
 			// the click lands on the same tab, even at the edge of the fade.
 			pending = pressed !== undefined;
 			if (pending) return;
+			if (view.scrollWidth <= view.clientWidth + 1) {
+				lastScroll = view.scrollLeft;
+				return;
+			}
 			const target = keyboard?.matches(":focus-visible") ? keyboard : list.querySelector('[role=tab][aria-selected="true"]');
 			// Measure the whole item: in Browser the trigger and Close are siblings.
 			const item = target?.closest("[role=tablist] > *");
@@ -53,9 +59,16 @@ export function useTabStrip(value: string | number | undefined, faded = false) {
 		}, { signal });
 		revealSelection.current = selected;
 		const resize = new ResizeObserver((entries) => {
-			if (entries.some((entry) => entry.target === view)) selected();
-			// If a badge grows, keep the current target in sight unless the user scrolled away.
-			else if (view.scrollLeft === lastScroll) reveal();
+			if (entries.some((entry) => entry.target === view)) pendingViewResized = true;
+			if (resizeFrame !== undefined) return;
+			resizeFrame = requestAnimationFrame(() => {
+				resizeFrame = undefined;
+				const viewResized = pendingViewResized;
+				pendingViewResized = false;
+				if (viewResized) selected();
+				// If a badge grows, keep the current target in sight unless the user scrolled away.
+				else if (view.scrollLeft === lastScroll) reveal();
+			});
 		});
 		resize.observe(view);
 		if (list !== view) resize.observe(list);
@@ -64,6 +77,7 @@ export function useTabStrip(value: string | number | undefined, faded = false) {
 			resize.disconnect();
 			events.abort();
 			if (frame !== undefined) cancelAnimationFrame(frame);
+			if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
 		};
 	}, [root, faded]);
 	useLayoutEffect(() => revealSelection.current?.(), [root, faded, value]);

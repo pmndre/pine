@@ -212,17 +212,17 @@ export function SimulatorView({ tab, active = true }: { tab: Tab; active?: boole
 	const open = state?.open === true;
 	useEffect(() => {
 		const el = stageRef.current;
-		if (!el || !open) return;
-		const measure = () => {
-			const w = el.clientWidth;
-			const h = el.clientHeight;
-			setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+		if (!el || !open || !active) return;
+		const update = (w: number, h: number) => {
+			const rw = Math.round(w);
+			const rh = Math.round(h);
+			setStageSize((prev) => (prev.w === rw && prev.h === rh ? prev : { w: rw, h: rh }));
 		};
-		measure();
-		const ro = new ResizeObserver(measure);
+		update(el.clientWidth, el.clientHeight);
+		const ro = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
 		ro.observe(el);
 		return () => ro.disconnect();
-	}, [open]);
+	}, [open, active]);
 
 	// Adaptive live frame loop: ~30 fps while dragging or right after interaction, ~3 fps at rest, paused when hidden or inactive.
 	useEffect(() => {

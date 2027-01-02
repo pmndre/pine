@@ -187,13 +187,18 @@ function TerminalPane({ id, tab, active, round, onState, onTitle, onRestart }: T
 			endedRef.current = true;
 			setPane({ ...stateRef.current, ended: code });
 		});
+		let fitFrame: number | undefined;
 		const resize = new ResizeObserver(() => {
-			if (!activeRef.current || container.clientWidth === 0 || container.clientHeight === 0) return;
-			try {
-				fit.fit();
-			} catch {
-				// not laid out yet
-			}
+			if (!activeRef.current || fitFrame !== undefined) return;
+			fitFrame = requestAnimationFrame(() => {
+				fitFrame = undefined;
+				if (!activeRef.current || gone || container.clientWidth === 0 || container.clientHeight === 0) return;
+				try {
+					fit.fit();
+				} catch {
+					// not laid out yet
+				}
+			});
 		});
 		resize.observe(container);
 		const recolor = () => (xterm.options.theme = theme());
@@ -240,6 +245,7 @@ function TerminalPane({ id, tab, active, round, onState, onTitle, onRestart }: T
 			titled.dispose();
 			stopData();
 			stopExit();
+			if (fitFrame !== undefined) cancelAnimationFrame(fitFrame);
 			resize.disconnect();
 			restyled.disconnect();
 			xterm.textarea?.removeEventListener("focus", focused);
