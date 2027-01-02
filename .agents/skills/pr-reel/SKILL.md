@@ -74,7 +74,7 @@ node .agents/skills/pr-reel/scripts/check-variety.mjs \
      --out reel/<slug>/storyboard.html \
      --png reel/<slug>/storyboard.png
    ```
-   Surface `storyboard.html` / `storyboard.png` non-blockingly so a present owner can use it as a working document (`"sur P02, cadre plus serré..."`) before or during render, and proceed immediately to capture without stalling autonomous runs. If the owner requests panel adjustments, update `storyboard.json`, regenerate the board, and re-run only impacted steps.
+   Surface `storyboard.html` / `storyboard.png` non-blockingly so a present owner can use it as a working document (`"sur P02, cadre plus serré..."`) before or during render — when opening `storyboard.html` in Pine's Design pane, call `design(action: "open", file: "storyboard.html")` **without `preset`** (never `preset: "desktop"`, which forces `1440×900` and clips bottom rows; omitting `preset` honors `<meta name="pine-artboard" content="WxH">` emitted by `reel-storyboard`). Proceed immediately to capture without stalling autonomous runs. If the owner requests panel adjustments, update `storyboard.json`, regenerate the board, and re-run only impacted steps.
 
 3. **Capture Pine & fetch 3D model:**
    Use throwaway state (Desktop `pine-driver`, headless iOS/iPadOS Simulator, headless Android Emulator, Web/TUI) and `scripts/ensure-model.mjs`. Recipes & audio: [references/capture.md](references/capture.md).
