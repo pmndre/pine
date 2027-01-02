@@ -121,6 +121,7 @@ const CANVAS_TARGET_METHODS: ReadonlySet<string> = new Set([
 	"share.canvas_patch",
 	"share.canvas_errors",
 	"share.cursor",
+	"share.fork_bundle",
 ]);
 
 const DESIGN_TARGET_METHODS: ReadonlySet<string> = new Set([
@@ -130,6 +131,7 @@ const DESIGN_TARGET_METHODS: ReadonlySet<string> = new Set([
 	"share.design_get",
 	"share.design_pin",
 	"share.cursor",
+	"share.fork_bundle",
 ]);
 
 const BOARD_TARGET_METHODS: ReadonlySet<string> = new Set([
@@ -144,7 +146,49 @@ const BOARD_TARGET_METHODS: ReadonlySet<string> = new Set([
 	"a2a.artifact_upload_begin",
 	"a2a.artifact_upload_chunk",
 	"a2a.artifact_upload_commit",
+	"share.fork_bundle",
 ]);
+
+const ARTIFACTS_TARGET_METHODS: ReadonlySet<string> = new Set([
+	"ping",
+	"share.info",
+	"share.snapshot",
+	"a2a.artifact_read",
+]);
+
+export const MAX_FORK_BUNDLE_FILES = 64;
+export const MAX_FORK_BUNDLE_BYTES = 8 * 1024 * 1024;
+export const MAX_FORK_BOARD_ITEMS = 200;
+
+export type ShareForkBundle =
+	| {
+			kind: "canvas";
+			title: string;
+			html: string;
+			state?: Record<string, unknown>;
+			assets: Array<{ path: string; dataBase64: string }>;
+	  }
+	| {
+			kind: "design";
+			name: string;
+			activeFile?: string;
+			frames: Array<{
+				file: string;
+				title?: string;
+				preset?: string;
+				width?: number;
+				height?: number;
+				x?: number;
+				y?: number;
+				kind?: "html" | "image";
+			}>;
+			files: Array<{ path: string; dataBase64: string }>;
+	  }
+	| {
+			kind: "board";
+			name: string;
+			items: Array<{ kind: "task" | "note"; text: string; state?: string }>;
+	  };
 
 function isInviteExpired(inv: { expiresAt: number }, now: number): boolean {
 	return inv.expiresAt > 0 && inv.expiresAt <= now;
@@ -153,7 +197,12 @@ function isInviteExpired(inv: { expiresAt: number }, now: number): boolean {
 function allowedMethodsForTarget(target: ShareTarget): ReadonlySet<string> {
 	if (target.kind === "canvas") return CANVAS_TARGET_METHODS;
 	if (target.kind === "design") return DESIGN_TARGET_METHODS;
+	if (target.kind === "artifacts") return ARTIFACTS_TARGET_METHODS;
 	return BOARD_TARGET_METHODS;
+}
+
+export function isForkableTarget(target?: ShareTarget): boolean {
+	return Boolean(target && (target.kind === "canvas" || target.kind === "design" || target.kind === "board"));
 }
 
 export const SHARE_INVITE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -312,6 +361,8 @@ export interface ShareInviteRecord {
 	role: ShareRole;
 	/** Optional standalone surface target (undefined = full conversation share). */
 	target?: ShareTarget;
+	/** Opt-in: allow Pine Desktop guests to fork a local editable copy via `share.fork_bundle`. */
+	exportable?: boolean;
 	secretHash: string;
 	createdAt: number;
 	/** Expiry timestamp in ms, or `0` for permanent revocable surface links. */
@@ -329,6 +380,8 @@ export interface ShareGrantRecord {
 	role: ShareRole;
 	/** Optional standalone surface target (undefined = full conversation share). */
 	target?: ShareTarget;
+	/** Opt-in: allow Pine Desktop guests to fork a local editable copy via `share.fork_bundle`. */
+	exportable?: boolean;
 	/** Raw 32-byte Ed25519 public key encoded as base64url. */
 	publicKey: string;
 	/** SHA-256 base64url of ssh-ed25519 blob (matches PeerIdentity.peerId). */
@@ -362,6 +415,7 @@ export interface CreatedShareInvite {
 	session: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	link: string;
 	createdAt: number;
 	expiresAt: number;
@@ -373,6 +427,7 @@ export interface ShareInviteSummary {
 	session: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	createdAt: number;
 	expiresAt: number;
 	uses?: number;
@@ -384,6 +439,7 @@ export interface ShareGrantSummary {
 	session: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	guestId: string;
 	device: string;
 	createdAt: number;
@@ -490,6 +546,7 @@ export interface GuestShareInfo {
 	shareId: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	title: string;
 	hostName: string;
 	agent: ShareAgentMeta;
@@ -505,6 +562,7 @@ export interface GuestSnapshot {
 	shareId: string;
 	role?: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	title: string;
 	hostName: string;
 	agent: ShareAgentMeta;
@@ -523,6 +581,8 @@ export interface GuestSnapshot {
 	/** Host's room boards and exposed agent boards (populated for collaborator and owner-peer grants). */
 	boards?: RoomBoardBrief[];
 	exposedBoards?: string[];
+	/** Standalone shared files/deliverables (`target.kind === "artifacts"`), sanitized via `publicArtifactMeta`. */
+	artifacts?: ConversationArtifactMeta[];
 	cursors?: SurfaceCursor[];
 }
 
@@ -621,6 +681,8 @@ export interface ShareDataProvider {
 	}): Promise<{ answer: string; taskId: number; silent?: boolean }>;
 	canvasState?(agent: string, session: string): CanvasSessionState;
 	canvasGet?(agent: string, session: string, id: string): CanvasDoc | undefined;
+	/** Return the pinned published Canvas snapshot for standalone P2P guests (or current doc if unpublished). */
+	canvasGetPublished?(agent: string, session: string, id: string): CanvasDoc | undefined;
 	canvasAsset?(agent: string, session: string, id: string, file: string): { path: string; mime: string; bytes: Buffer; hash: string } | undefined;
 	canvasWrite?(
 		agent: string,
@@ -664,6 +726,8 @@ export interface ShareDataProvider {
 	boardAct?(itemId: number, action: "reopen" | "answer" | "done" | "remove", text?: string): void;
 	/** Optional host-side board removal hook (also cancels any host sub-agents working on the board). */
 	boardRemove?(boardId: number): boolean;
+	/** Guard verifying a resolved zero-copy local artifact path never points into pine's own closed config/data. */
+	isSafeLocalArtifactPath?(realTarget: string, agentId: string): boolean;
 }
 
 export const DEFAULT_ROOM_BOARD_RATE = 120;
@@ -1402,6 +1466,7 @@ export class ShareManager {
 						...inv,
 						role: inv.role,
 						...(target ? { target } : { target: undefined }),
+						exportable: inv.exportable === true && isForkableTarget(target) ? true : undefined,
 						...(uses ? { uses } : {}),
 						...(revokedKeys?.length ? { revokedKeys } : {}),
 					});
@@ -1431,6 +1496,7 @@ export class ShareManager {
 						...g,
 						role: g.role,
 						...(target ? { target } : { target: undefined }),
+						exportable: g.exportable === true && isForkableTarget(target) ? true : undefined,
 						device: cleanDeviceName(g.device),
 						...(inviteSecretHash ? { inviteSecretHash } : {}),
 						...(broughtAgents?.length ? { broughtAgents } : {}),
@@ -1651,14 +1717,29 @@ export class ShareManager {
 				if (g.target.kind !== "canvas") continue;
 				const cid = g.target.canvasId;
 				const filterState = (st: CanvasSessionState): CanvasSessionState => {
-					const only = st.items.filter((i) => i.id === cid);
+					const only = st.items
+						.filter((i) => i.id === cid)
+						.map((i) => (i.publishedVersion !== undefined ? { ...i, version: i.publishedVersion } : i));
 					return { open: only.length > 0, activeId: only[0]?.id, items: only };
 				};
 				if (wireEv.kind === "list") {
 					payload = { kind: "list", state: filterState(wireEv.state) };
 				} else if (wireEv.kind === "doc") {
 					if (wireEv.doc.id !== cid) continue;
-					payload = wireEv.sessionState ? { ...wireEv, sessionState: filterState(wireEv.sessionState) } : wireEv;
+					if (wireEv.publishedChange) {
+						const pubRaw = this.provider?.canvasGetPublished?.(agent, session, cid) ?? wireEv.doc;
+						const pubDoc = pubRaw.dir !== undefined ? { ...pubRaw, dir: undefined } : pubRaw;
+						payload = {
+							kind: "doc",
+							doc: pubDoc,
+							...(wireEv.sessionState ? { sessionState: filterState(wireEv.sessionState) } : {}),
+						};
+					} else if (wireEv.doc.publishedVersion !== undefined && wireEv.doc.publishedVersion !== wireEv.doc.version) {
+						// Unpublished draft edit while a published version is pinned: keep standalone guests on the published snapshot.
+						continue;
+					} else {
+						payload = wireEv.sessionState ? { ...wireEv, sessionState: filterState(wireEv.sessionState) } : wireEv;
+					}
 				} else if (wireEv.kind === "delete") {
 					if (wireEv.id !== cid) continue;
 					payload = { kind: "delete", id: cid, state: filterState(wireEv.state) };
@@ -1824,6 +1905,63 @@ export class ShareManager {
 		const found = boards.find(target.scope, agent, target.scope === "local" ? session : "", target.board);
 		if (!found) return [];
 		return [{ id: found.id, name: found.name, scope: target.scope, counts: boards.counts(found.id) }];
+	}
+
+	private listTargetArtifacts(
+		agent: string,
+		session: string,
+		target: Extract<ShareTarget, { kind: "artifacts" }>,
+	): ConversationArtifactMeta[] {
+		const out: ConversationArtifactMeta[] = [];
+		const seen = new Set<string>();
+		for (const rec of this.artifacts.listConversation(agent, session)) {
+			if (target.artifactId && rec.id !== target.artifactId) continue;
+			seen.add(rec.id);
+			out.push(
+				publicArtifactMeta({
+					id: rec.id,
+					name: rec.name,
+					mediaType: rec.mediaType,
+					bytes: rec.bytes,
+					sha256: rec.sha256,
+				}),
+			);
+		}
+		for (const rec of this.artifacts.listLocalConversation(agent, session)) {
+			if (target.artifactId && rec.id !== target.artifactId) continue;
+			if (seen.has(rec.id)) continue;
+			seen.add(rec.id);
+			out.push(
+				publicArtifactMeta({
+					id: rec.id,
+					name: rec.name,
+					mediaType: rec.mediaType,
+					bytes: rec.bytes,
+					kind: rec.kind,
+					...(rec.fromAgent ? { fromAgent: rec.fromAgent } : {}),
+					...(rec.fileCount !== undefined ? { fileCount: rec.fileCount } : {}),
+					...(rec.entries ? { entries: rec.entries } : {}),
+				}),
+			);
+		}
+		return out;
+	}
+
+	/** Notify connected standalone `artifacts` guests when conversation deliverables change. */
+	notifyArtifactsChanged(agent: string, session: string): void {
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session || g.target?.kind !== "artifacts") continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set || set.size === 0) continue;
+			const artifacts = this.listTargetArtifacts(agent, session, g.target);
+			for (const conn of set) {
+				if (!conn.channel.isClosed) {
+					try {
+						conn.channel.notify("share.meta", { role: g.role, artifacts });
+					} catch {}
+				}
+			}
+		}
 	}
 
 	/** Notify connected board-capable grants (`collaborator`, `owner-peer`, and standalone board grants) that a board changed. */
@@ -2427,11 +2565,15 @@ export class ShareManager {
 			if (!set) continue;
 			if (g.target) {
 				const targetBoards = g.target.kind === "board" ? this.listTargetBoardBriefs(agent, session, g.target) : undefined;
+				const targetArtifacts =
+					g.target.kind === "artifacts" ? this.listTargetArtifacts(agent, session, g.target) : undefined;
 				for (const conn of set) {
 					if (!conn.channel.isClosed) {
 						conn.channel.notify("share.meta", {
 							role: g.role,
+							...(isForkableTarget(g.target) ? { exportable: Boolean(g.exportable) } : {}),
 							...(targetBoards ? { boards: targetBoards } : {}),
+							...(targetArtifacts ? { artifacts: targetArtifacts } : {}),
 						});
 					}
 				}
@@ -2718,6 +2860,7 @@ export class ShareManager {
 				session: inv.session,
 				role: inv.role,
 				...(inv.target ? { target: inv.target } : {}),
+				...(inv.exportable ? { exportable: true } : {}),
 				createdAt: inv.createdAt,
 				expiresAt: inv.expiresAt,
 				...(inv.uses ? { uses: inv.uses } : {}),
@@ -2735,6 +2878,7 @@ export class ShareManager {
 				session: g.session,
 				role: g.role,
 				...(g.target ? { target: g.target } : {}),
+				...(g.exportable ? { exportable: true } : {}),
 				guestId: g.guestId,
 				device: g.device,
 				createdAt: g.createdAt,
@@ -2758,11 +2902,11 @@ export class ShareManager {
 		return [...byConv.values()];
 	}
 
-	/** Owner-only: create a live-reference share invite link for a conversation or standalone surface (`canvas`, `design`, `board`). */
+	/** Owner-only: create a live-reference share invite link for a conversation or standalone surface (`canvas`, `design`, `board`, `artifacts`). */
 	createInvite(
 		agent: string,
 		session: string,
-		opts: { service: string; peerId: string; role?: ShareRole; create?: boolean; target?: ShareTarget; permanent?: boolean },
+		opts: { service: string; peerId: string; role?: ShareRole; create?: boolean; target?: ShareTarget; permanent?: boolean; exportable?: boolean },
 	): CreatedShareInvite {
 		if (!this.provider) throw new PeerError("internal", "share provider is not configured");
 		if (!this.provider.hasAgent(agent)) throw new PeerError("bad_request", `unknown agent "${agent}"`);
@@ -2818,6 +2962,11 @@ export class ShareManager {
 				if (!found) {
 					throw new PeerError("bad_request", `board "${target.board || "default"}" does not exist`);
 				}
+			} else if (target.kind === "artifacts" && target.artifactId) {
+				const found = this.listTargetArtifacts(agent, effectiveSession, target);
+				if (!found.length) {
+					throw new PeerError("bad_request", `artifact "${target.artifactId}" does not exist`);
+				}
 			}
 		}
 
@@ -2838,12 +2987,14 @@ export class ShareManager {
 		// Standalone surfaces default to permanent revocable links (`expiresAt: 0`) unless explicitly requested with `permanent: false`.
 		const isPermanent = Boolean(target && opts.permanent !== false);
 		const expiresAt = isPermanent ? 0 : createdAt + SHARE_INVITE_TTL_MS;
+		const exportable = Boolean(opts.exportable && isForkableTarget(target));
 		const rec: ShareInviteRecord = {
 			id,
 			agent,
 			session: effectiveSession,
 			role,
 			...(target ? { target } : {}),
+			...(exportable ? { exportable: true } : {}),
 			secretHash: hashShareSecret(secret),
 			createdAt,
 			expiresAt,
@@ -2864,10 +3015,35 @@ export class ShareManager {
 			session: effectiveSession,
 			role,
 			...(target ? { target } : {}),
+			...(exportable ? { exportable: true } : {}),
 			link: `${service}/#share=${opts.peerId}.${secret}`,
 			createdAt,
 			expiresAt,
 		};
+	}
+
+	/** Owner-only: toggle `exportable` (Fork in Pine) on an active standalone surface invite or guest grant. */
+	updateExportable(kind: "invite" | "grant", id: string, exportable: boolean): boolean {
+		if (kind === "invite") {
+			const inv = this.invites.get(id);
+			if (!inv) return false;
+			if (!isForkableTarget(inv.target)) {
+				throw new PeerError("bad_request", "forking is only available for shared canvas, design, or board links");
+			}
+			inv.exportable = exportable ? true : undefined;
+			this.save();
+			this.emitChanged(inv.agent, inv.session);
+			return true;
+		}
+		const g = this.grants.get(id);
+		if (!g) return false;
+		if (!isForkableTarget(g.target)) {
+			throw new PeerError("bad_request", "forking is only available for shared canvas, design, or board grants");
+		}
+		g.exportable = exportable ? true : undefined;
+		this.save();
+		this.notifyAgentsChanged(g.agent, g.session);
+		return true;
 	}
 
 	/** Owner-only: cancel a pending invite link before it is opened. */
@@ -3291,6 +3467,7 @@ export class ShareManager {
 				session: inv.session,
 				role: inv.role,
 				...(inv.target ? { target: inv.target } : {}),
+				...(inv.exportable && isForkableTarget(inv.target) ? { exportable: true } : {}),
 				publicKey: pending.publicKey,
 				guestId: pending.guestId,
 				device: pending.device,
@@ -3363,6 +3540,13 @@ export class ShareManager {
 						scope: current.target.scope,
 					})?.name || current.target.workspace
 				);
+			}
+			if (current.target.kind === "artifacts") {
+				if (current.target.artifactId) {
+					const found = this.listTargetArtifacts(current.agent, current.session, current.target)[0];
+					if (found?.name) return found.name;
+				}
+				return "Shared files";
 			}
 			return current.target.board || "Board";
 		};
@@ -3495,6 +3679,7 @@ export class ShareManager {
 						shareId: current.id,
 						role: current.role,
 						target: current.target,
+						...(current.exportable ? { exportable: true } : {}),
 						title: surfaceTitleOf(current),
 						hostName: hostNameOf(),
 						agent: agentMeta,
@@ -3526,6 +3711,7 @@ export class ShareManager {
 						shareId: current.id,
 						role: current.role,
 						target: current.target,
+						...(current.exportable ? { exportable: true } : {}),
 						title: surfaceTitleOf(current),
 						hostName: hostNameOf(),
 						agent: agentMeta,
@@ -3537,7 +3723,11 @@ export class ShareManager {
 					if (current.target.kind === "canvas") {
 						const rawState = this.provider.canvasState?.(current.agent, current.session);
 						const canvasId = current.target.canvasId;
-						const items = rawState ? rawState.items.filter((i) => i.id === canvasId) : [];
+						const items = rawState
+							? rawState.items
+									.filter((i) => i.id === canvasId)
+									.map((i) => (i.publishedVersion !== undefined ? { ...i, version: i.publishedVersion } : i))
+							: [];
 						snapshot.canvas = { open: items.length > 0, activeId: items[0]?.id, items };
 						const cursors = (this.provider.canvasListCursors?.(current.agent, current.session) ?? []).filter(
 							(c) => c.surface === "canvas" && c.targetId === canvasId,
@@ -3554,6 +3744,8 @@ export class ShareManager {
 						if (cursors.length) snapshot.cursors = cursors;
 					} else if (current.target.kind === "board") {
 						snapshot.boards = this.listTargetBoardBriefs(current.agent, current.session, current.target);
+					} else if (current.target.kind === "artifacts") {
+						snapshot.artifacts = this.listTargetArtifacts(current.agent, current.session, current.target);
 					}
 					conn.allowedMedia = new Set();
 					conn.wsMedia = new Map();
@@ -3589,7 +3781,9 @@ export class ShareManager {
 				const rawCursors = this.provider?.canvasListCursors?.(current.agent, current.session) ?? [];
 				if (current.target?.kind === "canvas") {
 					const cid = current.target.canvasId;
-					const items = rawState.items.filter((i) => i.id === cid);
+					const items = rawState.items
+						.filter((i) => i.id === cid)
+						.map((i) => (i.publishedVersion !== undefined ? { ...i, version: i.publishedVersion } : i));
 					return {
 						state: { open: items.length > 0, activeId: items[0]?.id, items },
 						cursors: rawCursors.filter((c) => c.surface === "canvas" && c.targetId === cid),
@@ -3604,7 +3798,11 @@ export class ShareManager {
 				if (current.target?.kind === "canvas" && cid !== current.target.canvasId) {
 					throw new PeerError("forbidden", `canvas "${cid}" is not part of this share`);
 				}
-				const rawDoc = this.provider?.canvasGet?.(current.agent, current.session, cid);
+				const rawDoc =
+					current.target?.kind === "canvas"
+						? (this.provider?.canvasGetPublished?.(current.agent, current.session, cid) ??
+							this.provider?.canvasGet?.(current.agent, current.session, cid))
+						: this.provider?.canvasGet?.(current.agent, current.session, cid);
 				if (!rawDoc) throw new PeerError("bad_request", `no such canvas "${cid}"`);
 				const doc = rawDoc.dir !== undefined ? { ...rawDoc, dir: undefined } : rawDoc;
 				const cursors = (this.provider?.canvasListCursors?.(current.agent, current.session) ?? []).filter(
@@ -4533,6 +4731,17 @@ export class ShareManager {
 				if (!rate.ok) {
 					throw new PeerError("rate_limited", "artifact download rate limit exceeded; try again later");
 				}
+				if (current.target?.kind === "artifacts") {
+					const artifactId = typeof p.artifactId === "string" ? p.artifactId.trim() : "";
+					if (!artifactId) throw new PeerError("bad_request", "artifactId is required");
+					if (current.target.artifactId && artifactId !== current.target.artifactId) {
+						throw new PeerError("forbidden", `artifact "${artifactId}" is not part of this share`);
+					}
+					return readArtifactChunk(this.artifacts, p, {
+						conversation: { agent: current.agent, session: current.session },
+						isSafeLocalPath: this.provider?.isSafeLocalArtifactPath,
+					});
+				}
 				if (current.target?.kind === "board") {
 					const boards = this.provider?.boards;
 					if (!boards) throw new PeerError("internal", "room board is unavailable on host");
@@ -5110,6 +5319,119 @@ export class ShareManager {
 					}
 				}
 				throw new PeerError("bad_request", `unknown room board op "${op}"`);
+			}
+			if (method === "share.fork_bundle") {
+				if (!current.target || !isForkableTarget(current.target)) {
+					throw new PeerError("forbidden", "forking is only supported on shared canvas, design, or board surfaces");
+				}
+				if (!current.exportable) {
+					throw new PeerError("forbidden", "forking is disabled by the host");
+				}
+				const rate = this.rateLimiter.consume(`fork:${current.id}`, 10);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "fork rate limit exceeded; try again later");
+				}
+				if (current.target.kind === "canvas") {
+					const cid = current.target.canvasId;
+					const doc =
+						this.provider?.canvasGetPublished?.(current.agent, current.session, cid) ??
+						this.provider?.canvasGet?.(current.agent, current.session, cid);
+					if (!doc) throw new PeerError("bad_request", `canvas "${cid}" is unavailable`);
+					const assets: Array<{ path: string; dataBase64: string }> = [];
+					let totalBytes = Buffer.byteLength(doc.html, "utf8");
+					for (const entry of doc.assets ?? []) {
+						if (assets.length >= MAX_FORK_BUNDLE_FILES) break;
+						const asset = this.provider?.canvasAsset?.(current.agent, current.session, cid, entry.path);
+						if (!asset) continue;
+						if (totalBytes + asset.bytes.length > MAX_FORK_BUNDLE_BYTES) continue;
+						totalBytes += asset.bytes.length;
+						assets.push({ path: asset.path, dataBase64: asset.bytes.toString("base64") });
+					}
+					const bundle: ShareForkBundle = {
+						kind: "canvas",
+						title: doc.title,
+						html: doc.html,
+						state: doc.state,
+						assets,
+					};
+					return bundle;
+				}
+				if (current.target.kind === "design") {
+					const snap = this.provider?.designSnapshot?.(current.agent, current.session, {
+						workspace: current.target.workspace,
+						scope: current.target.scope,
+					});
+					if (!snap) throw new PeerError("bad_request", `design "${current.target.workspace}" is unavailable`);
+					const files: Array<{ path: string; dataBase64: string }> = [];
+					const seenPaths = new Set<string>();
+					let totalBytes = 0;
+					const pushFile = (relPath: string, bytes: Buffer) => {
+						const clean = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+						if (!clean || seenPaths.has(clean) || files.length >= MAX_FORK_BUNDLE_FILES) return;
+						if (totalBytes + bytes.length > MAX_FORK_BUNDLE_BYTES) return;
+						seenPaths.add(clean);
+						totalBytes += bytes.length;
+						files.push({ path: clean, dataBase64: bytes.toString("base64") });
+					};
+					const frames: Extract<ShareForkBundle, { kind: "design" }>["frames"] = [];
+					for (const f of snap.frames) {
+						frames.push({
+							file: f.file,
+							...(f.label ? { title: f.label } : {}),
+							width: f.width,
+							height: f.height,
+							x: f.x,
+							y: f.y,
+							kind: f.kind,
+						});
+						if (f.kind === "html" && typeof f.html === "string") {
+							pushFile(f.file, Buffer.from(f.html, "utf8"));
+							if (f.assets) {
+								for (const [assetPath, entry] of Object.entries(f.assets)) {
+									if (typeof entry?.data === "string") {
+										pushFile(assetPath, Buffer.from(entry.data, "base64"));
+									}
+								}
+							}
+						} else if (f.kind === "image" && typeof f.imageDataUrl === "string") {
+							const comma = f.imageDataUrl.indexOf(";base64,");
+							if (comma > 0) {
+								pushFile(f.file, Buffer.from(f.imageDataUrl.slice(comma + ";base64,".length), "base64"));
+							}
+						}
+					}
+					const bundle: ShareForkBundle = {
+						kind: "design",
+						name: snap.name || current.target.workspace,
+						...(snap.activeFile ? { activeFile: snap.activeFile } : {}),
+						frames,
+						files,
+					};
+					return bundle;
+				}
+				if (current.target.kind !== "board") {
+					throw new PeerError("forbidden", "forking is only supported on shared canvas, design, or board surfaces");
+				}
+				const boards = this.provider?.boards;
+				if (!boards) throw new PeerError("internal", "board is unavailable on host");
+				const found = boards.find(
+					current.target.scope,
+					current.agent,
+					current.target.scope === "local" ? current.session : "",
+					current.target.board,
+				);
+				if (!found) throw new PeerError("bad_request", "board is unavailable");
+				const rawItems = boards.items(found.id).slice(0, MAX_FORK_BOARD_ITEMS);
+				const bundle: ShareForkBundle = {
+					kind: "board",
+					name: found.name || "Board",
+					items: rawItems.map((it) => ({
+						kind: it.kind,
+						text: this.provider?.redact ? this.provider.redact(it.text) : it.text,
+						...(it.state ? { state: it.state } : {}),
+					})),
+				};
+				return bundle;
 			}
 			throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
 		}, (method, params) => {

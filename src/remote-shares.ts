@@ -25,6 +25,7 @@ import {
 	ArtifactStore,
 	type ConversationArtifactMeta,
 	requiresLargeArtifactApproval,
+	safeLocalArtifactEntryPath,
 	sanitizeArtifactMetaList,
 	type StagedArtifactRecord,
 } from "./artifacts.ts";
@@ -94,6 +95,7 @@ import {
 	type RoomBoardRemoveResponse,
 	type RoomBoardUpdateEvent,
 	type ShareAgentMeta,
+	type ShareForkBundle,
 	sniffShareMedia,
 } from "./shares.ts";
 import { silent } from "./silent.ts";
@@ -114,6 +116,8 @@ export interface RemoteShareRecord {
 	role: ShareRole;
 	/** Optional standalone surface target (undefined = full conversation share). */
 	target?: ShareTarget;
+	/** Host opt-in flag allowing Fork in Pine (`share.fork_bundle`). */
+	exportable?: boolean;
 	grantId: string;
 	service: string;
 	hostPeerId: string;
@@ -141,6 +145,7 @@ export interface RemoteShareSummary {
 	id: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	grantId: string;
 	hostPeerId: string;
 	hostName: string;
@@ -171,6 +176,16 @@ export interface CachedRemoteBoard {
 	counts: Counts;
 	items: BoardItem[];
 	cachedAt: number;
+}
+
+export interface ForkSurfaceResult {
+	agent: string;
+	session: string;
+	title: string;
+	surface: "canvas" | "design" | "board";
+	canvasId?: string;
+	workspace?: string;
+	boardName?: string;
 }
 
 export interface TakeOverBoardResult {
@@ -254,6 +269,13 @@ export interface RemoteShareProvider {
 		artifactFiles: Map<string, { path: string; name: string; mediaType: string; bytes: number; sha256: string }>;
 		offline: boolean;
 	}): Promise<TakeOverBoardResult>;
+	/** Fork an exportable standalone surface bundle into a brand-new local conversation owned by the user. */
+	createForkedSurface?(opts: {
+		sourceTitle: string;
+		sourceHostName: string;
+		agent?: string;
+		bundle: ShareForkBundle;
+	}): Promise<ForkSurfaceResult>;
 }
 
 interface RemoteShareStoreFile {
@@ -420,6 +442,7 @@ export class RemoteShareManager {
 			id: rec.id,
 			role: rec.role,
 			...(rec.target ? { target: rec.target } : {}),
+			...(rec.exportable ? { exportable: true } : {}),
 			grantId: rec.grantId,
 			hostPeerId: rec.hostPeerId,
 			hostName: rec.hostName,
@@ -514,10 +537,12 @@ export class RemoteShareManager {
 			}
 			const id = existing ? existing.id : idRef.id;
 			const target = sanitizeShareTarget(info?.target ?? snapshot.target);
+			const exportable = Boolean(info?.exportable ?? snapshot.exportable);
 			const rec: RemoteShareRecord = {
 				id,
 				role,
 				...(target ? { target } : {}),
+				...(exportable ? { exportable: true } : {}),
 				grantId,
 				service: parsed.service,
 				hostPeerId: parsed.peerId,
@@ -595,6 +620,7 @@ export class RemoteShareManager {
 				if (isShareRole(info?.role)) rec.role = info.role;
 				const nextTarget = sanitizeShareTarget(info?.target);
 				if (nextTarget) rec.target = nextTarget;
+				if (typeof info?.exportable === "boolean") rec.exportable = info.exportable || undefined;
 				if (typeof info?.ownerRoom === "boolean") rec.ownerRoom = info.ownerRoom;
 				if (typeof info?.ownerPeer === "boolean") rec.ownerPeer = info.ownerPeer;
 				rec.exposedBoards =
@@ -607,6 +633,7 @@ export class RemoteShareManager {
 			rec.lastSeenAt = this.now();
 			if (snapshot.title) rec.title = snapshot.title;
 			if (isShareRole(snapshot.role)) rec.role = snapshot.role;
+			if (typeof snapshot.exportable === "boolean") rec.exportable = snapshot.exportable || undefined;
 			const snapTarget = sanitizeShareTarget(snapshot.target);
 			if (snapTarget) rec.target = snapTarget;
 			this.save();
@@ -1076,6 +1103,7 @@ export class RemoteShareManager {
 					if (typeof m.agent === "string" && m.agent) rec.remoteAgent = m.agent;
 					if (typeof m.session === "string") rec.remoteSession = m.session;
 					if (role) rec.role = role;
+					if (typeof m.exportable === "boolean") rec.exportable = m.exportable || undefined;
 					if (typeof m.ownerRoom === "boolean") rec.ownerRoom = m.ownerRoom;
 					if (typeof m.ownerPeer === "boolean") rec.ownerPeer = m.ownerPeer;
 					if (exposedBoards !== undefined) {
@@ -1107,7 +1135,9 @@ export class RemoteShareManager {
 							...rec.lastSnapshot,
 							...(title ? { title } : {}),
 							...(role ? { role } : {}),
+							...(typeof m.exportable === "boolean" ? { exportable: m.exportable || undefined } : {}),
 							...(agents ? { agents } : {}),
+							...(Array.isArray(m.artifacts) ? { artifacts: m.artifacts as ConversationArtifactMeta[] } : {}),
 							...boardsPatch,
 						};
 					}
@@ -1119,7 +1149,9 @@ export class RemoteShareManager {
 							kind: "meta",
 							...(title ? { title } : {}),
 							...(role ? { role } : {}),
+							...(typeof m.exportable === "boolean" ? { exportable: m.exportable } : {}),
 							...(agents ? { agents } : {}),
+							...(Array.isArray(m.artifacts) ? { artifacts: m.artifacts } : {}),
 							...(typeof m.ownerRoom === "boolean" ? { ownerRoom: m.ownerRoom } : {}),
 							...(typeof m.ownerPeer === "boolean" ? { ownerPeer: m.ownerPeer } : {}),
 							...(exposedBoards !== undefined ? { exposedBoards } : {}),
@@ -1943,6 +1975,10 @@ export class RemoteShareManager {
 	}
 
 	private findArtifactMetaInSnapshot(rec: RemoteShareRecord, artifactId: string): ConversationArtifactMeta | undefined {
+		const standaloneArtifacts = rec.lastSnapshot?.artifacts ?? [];
+		for (const item of standaloneArtifacts) {
+			if (item.id === artifactId) return item;
+		}
 		const turns = rec.lastSnapshot?.turns ?? [];
 		for (let i = turns.length - 1; i >= 0; i--) {
 			const list = turns[i]?.artifacts;
@@ -1978,8 +2014,11 @@ export class RemoteShareManager {
 		channel: PeerChannel,
 		meta: ConversationArtifactMeta,
 		signal?: AbortSignal,
+		entry?: string,
 	): Promise<StagedArtifactRecord> {
-		const existing = this.artifacts.get(meta.id);
+		const cleanEntry = entry ? safeLocalArtifactEntryPath(entry) : undefined;
+		if (entry && !cleanEntry) throw new PeerError("bad_request", "invalid folder entry path");
+		const existing = !cleanEntry && meta.sha256 ? this.artifacts.get(meta.id) : undefined;
 		if (
 			existing &&
 			existing.scope.kind === "remote-cache" &&
@@ -1989,23 +2028,25 @@ export class RemoteShareManager {
 		) {
 			return existing;
 		}
-		const key = `${shareId}\0${meta.id}`;
+		const key = `${shareId}\0${meta.id}\0${cleanEntry ?? ""}`;
 		const inflight = this.artifactInFlight.get(key);
 		if (inflight) return inflight;
-		if (!meta.sha256) throw new Error("remote artifact metadata is missing sha256");
+		const entryMeta = cleanEntry ? meta.entries?.find((e) => e.name === cleanEntry) : undefined;
+		const entryName = cleanEntry ? cleanEntry.split("/").pop() || meta.name : meta.name;
 		const run = pullArtifactFromChannel(
 			this.artifacts,
 			channel,
 			{
 				artifactId: meta.id,
-				name: meta.name,
-				mediaType: meta.mediaType,
-				bytes: meta.bytes,
-				sha256: meta.sha256,
+				...(cleanEntry ? { entry: cleanEntry } : {}),
+				name: entryName,
+				mediaType: entryMeta?.mediaType ?? (cleanEntry ? "application/octet-stream" : meta.mediaType),
+				bytes: entryMeta?.bytes ?? meta.bytes,
+				...(meta.sha256 && !cleanEntry ? { sha256: meta.sha256 } : {}),
 			},
 			{
 				scope: { kind: "remote-cache", shareId },
-				preserveId: !existing,
+				preserveId: Boolean(!existing && !cleanEntry && meta.sha256),
 				signal,
 			},
 		);
@@ -2017,25 +2058,30 @@ export class RemoteShareManager {
 		}
 	}
 
-	/** Fetch a room artifact on demand from a connected `"viewer"` or `"chat"` remote share (disk-cached + SHA-256 verified). */
-	async fetchArtifact(id: string, artifactId: string, signal?: AbortSignal): Promise<StagedArtifactRecord> {
+	/** Fetch a room or standalone shared artifact on demand from a connected remote share (disk-cached + SHA-256 verified when staged). */
+	async fetchArtifact(id: string, artifactId: string, signal?: AbortSignal, entry?: string): Promise<StagedArtifactRecord> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
 		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
 		if (!ARTIFACT_ID_RE.test(artifactId)) throw new PeerError("bad_request", "invalid artifactId");
+		const cleanEntry = entry ? safeLocalArtifactEntryPath(entry) : undefined;
+		if (entry && !cleanEntry) throw new PeerError("bad_request", "invalid folder entry path");
 		const meta = this.findArtifactMetaInSnapshot(rec, artifactId);
 		if (!meta) throw new PeerError("bad_request", "artifact not found in room");
-		const existing = this.artifacts.get(artifactId);
-		if (
-			existing &&
-			existing.scope.kind === "remote-cache" &&
-			existing.scope.shareId === id &&
-			existing.sha256 === meta.sha256 &&
-			fs.existsSync(this.artifacts.blobPath(existing.id))
-		) {
-			return existing;
+		if (!cleanEntry && meta.sha256) {
+			const existing = this.artifacts.get(artifactId);
+			if (
+				existing &&
+				existing.scope.kind === "remote-cache" &&
+				existing.scope.shareId === id &&
+				existing.sha256 === meta.sha256 &&
+				fs.existsSync(this.artifacts.blobPath(existing.id))
+			) {
+				return existing;
+			}
 		}
-		const check = requiresLargeArtifactApproval([{ bytes: meta.bytes }]);
+		const entryBytes = cleanEntry ? meta.entries?.find((e) => e.name === cleanEntry)?.bytes ?? meta.bytes : meta.bytes;
+		const check = requiresLargeArtifactApproval([{ bytes: entryBytes }]);
 		if (check.exceedsHardCap) {
 			throw new PeerError("bad_request", "artifact exceeds 2 GiB hard size limit");
 		}
@@ -2044,7 +2090,7 @@ export class RemoteShareManager {
 				await this.provider?.approveLargeArtifact?.({
 					direction: "receive",
 					peerName: rec.hostName,
-					files: [{ filename: meta.name, bytes: meta.bytes }],
+					files: [{ filename: cleanEntry ? cleanEntry.split("/").pop() || meta.name : meta.name, bytes: entryBytes }],
 					totalBytes: check.totalBytes,
 					reason: "large room file download",
 				}),
@@ -2052,7 +2098,7 @@ export class RemoteShareManager {
 			if (!ok) throw new PeerError("forbidden", "large artifact download declined by owner");
 		}
 		const channel = await this.ensureChannel(rec);
-		return await this.pullArtifactFromHostChannel(id, channel, meta, signal);
+		return await this.pullArtifactFromHostChannel(id, channel, meta, signal, cleanEntry);
 	}
 
 	/** Return cached A2A v1.0 AgentCards last fetched for a shared room, if any. */
@@ -2705,6 +2751,33 @@ export class RemoteShareManager {
 			items: activeItems,
 			artifactFiles,
 			offline,
+		});
+	}
+
+	/** Fork an exportable standalone surface (Canvas, Design, or Board) into a brand-new local conversation. */
+	async fork(id: string, opts: { agent?: string; signal?: AbortSignal } = {}): Promise<ForkSurfaceResult> {
+		if (!this.provider?.createForkedSurface) {
+			throw new PeerError("internal", "surface fork is not configured");
+		}
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
+		if (!rec.target || (rec.target.kind !== "canvas" && rec.target.kind !== "design" && rec.target.kind !== "board")) {
+			throw new PeerError("bad_request", "only shared canvas, design, or board surfaces can be forked");
+		}
+		if (!rec.exportable) {
+			throw new PeerError("forbidden", "forking is disabled by the host");
+		}
+		const channel = await this.ensureChannel(rec);
+		const bundle = await channel.call<ShareForkBundle>("share.fork_bundle", {}, opts.signal);
+		if (!bundle || typeof bundle !== "object" || bundle.kind !== rec.target.kind) {
+			throw new PeerError("internal", "host returned an invalid fork bundle");
+		}
+		return await this.provider.createForkedSurface({
+			sourceTitle: rec.title,
+			sourceHostName: rec.hostName,
+			agent: opts.agent,
+			bundle,
 		});
 	}
 

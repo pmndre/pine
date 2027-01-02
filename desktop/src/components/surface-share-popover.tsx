@@ -5,7 +5,9 @@ import {
 	ClipboardListIcon,
 	ClockIcon,
 	CopyIcon,
+	DownloadIcon,
 	EyeIcon,
+	GitForkIcon,
 	HandIcon,
 	InfinityIcon,
 	Link2Icon,
@@ -24,6 +26,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -47,7 +50,12 @@ interface RoleChoice {
 function surfaceHeading(target: ShareTarget): string {
 	if (target.kind === "canvas") return "Share this Canvas app";
 	if (target.kind === "design") return "Share this Design";
+	if (target.kind === "artifacts") return target.artifactId ? "Share this file" : "Share these files";
 	return "Share this Board";
+}
+
+function isForkableSurface(target: ShareTarget): boolean {
+	return target.kind === "canvas" || target.kind === "design" || target.kind === "board";
 }
 
 function roleChoicesFor(target: ShareTarget): RoleChoice[] {
@@ -84,6 +92,17 @@ function roleChoicesFor(target: ShareTarget): RoleChoice[] {
 				shortLabel: "Viewer",
 				desc: "Inspect frames and live cursors, read-only",
 				icon: EyeIcon,
+			},
+		];
+	}
+	if (target.kind === "artifacts") {
+		return [
+			{
+				role: "viewer",
+				title: "View & download",
+				shortLabel: "Download",
+				desc: "Preview safe media and download files directly over P2P",
+				icon: DownloadIcon,
 			},
 		];
 	}
@@ -126,7 +145,9 @@ function SurfaceShareBody({
 	const { invites, grants } = s.sharesForTarget(agent, session, target);
 	const choices = roleChoicesFor(target);
 	const allowed = allowedRolesForTarget(target);
+	const forkable = isForkableSurface(target);
 	const [selectedRole, setSelectedRole] = useState<ShareRole>(() => defaultRoleForTarget(target));
+	const [allowFork, setAllowFork] = useState(false);
 	const [creating, setCreating] = useState(false);
 	const [busyId, setBusyId] = useState<string | undefined>();
 	const canNativeShare = canShareText();
@@ -136,7 +157,9 @@ function SurfaceShareBody({
 		if (creating) return;
 		setCreating(true);
 		try {
-			await store.createAndCopySurfaceShareLink(agent, session, target, selectedRole, label);
+			await store.createAndCopySurfaceShareLink(agent, session, target, selectedRole, label, {
+				exportable: forkable && allowFork,
+			});
 		} finally {
 			setCreating(false);
 		}
@@ -146,12 +169,23 @@ function SurfaceShareBody({
 		if (creating) return;
 		setCreating(true);
 		try {
-			const inv = await store.createAndCopySurfaceShareLink(agent, session, target, selectedRole, label);
+			const inv = await store.createAndCopySurfaceShareLink(agent, session, target, selectedRole, label, {
+				exportable: forkable && allowFork,
+			});
 			if (inv) {
 				await shareUrl(inv.link, { title: label || surfaceHeading(target), anchor: anchorOf(el) });
 			}
 		} finally {
 			setCreating(false);
+		}
+	};
+
+	const toggleExportable = async (kind: "invite" | "grant", id: string, next: boolean) => {
+		setBusyId(`fork:${kind}:${id}`);
+		try {
+			await store.setShareExportable(kind, id, next);
+		} finally {
+			setBusyId(undefined);
 		}
 	};
 
@@ -226,6 +260,27 @@ function SurfaceShareBody({
 				})}
 			</div>
 
+			{forkable ? (
+				<label
+					className="mx-3.5 mb-2.5 flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2"
+					data-slot="surface-share-exportable"
+				>
+					<span className="flex min-w-0 items-center gap-2">
+						<GitForkIcon className="size-3.5 shrink-0 text-muted-foreground" />
+						<span className="min-w-0">
+							<span className="block text-xs font-medium leading-snug text-foreground">Allow Fork in Pine</span>
+							<span className="block text-[11px] leading-snug text-muted-foreground">Pine guests can copy into their own workspace</span>
+						</span>
+					</span>
+					<Switch
+						size="sm"
+						checked={allowFork}
+						onCheckedChange={(checked) => setAllowFork(Boolean(checked))}
+						aria-label="Allow Fork in Pine"
+					/>
+				</label>
+			) : null}
+
 			<div className="flex items-center gap-1.5 px-3.5 pb-3">
 				<Button
 					size="sm"
@@ -282,29 +337,50 @@ function SurfaceShareBody({
 											{g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}
 										</div>
 									</div>
-									<Select
-										items={roleSelectItems}
-										value={g.role}
-										disabled={busyId === `role:${g.id}` || busyId === g.id}
-										onValueChange={(v) => {
-											if (v && allowed.includes(v as ShareRole)) {
-												void updateGrantRole(g.id, v as ShareRole);
-											}
-										}}
-									>
-										<SelectTrigger size="sm" aria-label={`Role for ${g.device}`} className="h-7 shrink-0 text-xs">
-											<SelectValue>{shortRoleFor(target, g.role)}</SelectValue>
-										</SelectTrigger>
-										<SelectContent align="end" alignItemWithTrigger={false}>
-											<SelectGroup>
-												{roleSelectItems.map((o) => (
-													<SelectItem key={o.value} value={o.value}>
-														{o.label}
-													</SelectItem>
-												))}
-											</SelectGroup>
-										</SelectContent>
-									</Select>
+									{choices.length > 1 ? (
+										<Select
+											items={roleSelectItems}
+											value={g.role}
+											disabled={busyId === `role:${g.id}` || busyId === g.id}
+											onValueChange={(v) => {
+												if (v && allowed.includes(v as ShareRole)) {
+													void updateGrantRole(g.id, v as ShareRole);
+												}
+											}}
+										>
+											<SelectTrigger size="sm" aria-label={`Role for ${g.device}`} className="h-7 shrink-0 text-xs">
+												<SelectValue>{shortRoleFor(target, g.role)}</SelectValue>
+											</SelectTrigger>
+											<SelectContent align="end" alignItemWithTrigger={false}>
+												<SelectGroup>
+													{roleSelectItems.map((o) => (
+														<SelectItem key={o.value} value={o.value}>
+															{o.label}
+														</SelectItem>
+													))}
+												</SelectGroup>
+											</SelectContent>
+										</Select>
+									) : null}
+									{forkable ? (
+										<HoverTooltip>
+											<TooltipTrigger
+												render={
+													<Button
+														variant={g.exportable ? "secondary" : "ghost"}
+														size="icon-xs"
+														disabled={busyId === `fork:grant:${g.id}` || busyId === g.id}
+														aria-label={g.exportable ? `Disable Fork in Pine for ${g.device}` : `Allow Fork in Pine for ${g.device}`}
+														className="shrink-0"
+														onClick={() => void toggleExportable("grant", g.id, !g.exportable)}
+													/>
+												}
+											>
+												{busyId === `fork:grant:${g.id}` ? <Spinner /> : <GitForkIcon />}
+											</TooltipTrigger>
+											<TooltipContent>{g.exportable ? "Fork in Pine enabled (click to disable)" : "Allow Fork in Pine"}</TooltipContent>
+										</HoverTooltip>
+									) : null}
 									<HoverTooltip>
 										<TooltipTrigger
 											render={
@@ -351,9 +427,28 @@ function SurfaceShareBody({
 											</div>
 											<div className="truncate text-[11px] leading-4 text-muted-foreground">
 												{inv.uses ? `${plural(inv.uses, "join")} · ` : ""}
+												{inv.exportable ? "Forkable · " : ""}
 												{isPermanent ? "Permanent" : `Expires ${until(inv.expiresAt)}`}
 											</div>
 										</div>
+										{forkable ? (
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<Button
+															variant={inv.exportable ? "secondary" : "ghost"}
+															size="icon-xs"
+															disabled={busyId === `fork:invite:${inv.id}` || busyId === inv.id}
+															aria-label={inv.exportable ? "Disable Fork in Pine on this link" : "Allow Fork in Pine on this link"}
+															onClick={() => void toggleExportable("invite", inv.id, !inv.exportable)}
+														/>
+													}
+												>
+													{busyId === `fork:invite:${inv.id}` ? <Spinner /> : <GitForkIcon />}
+												</TooltipTrigger>
+												<TooltipContent>{inv.exportable ? "Fork in Pine enabled" : "Allow Fork in Pine"}</TooltipContent>
+											</HoverTooltip>
+										) : null}
 										{cachedLink ? (
 											<HoverTooltip>
 												<TooltipTrigger

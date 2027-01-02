@@ -1797,6 +1797,8 @@ export const api = {
 		post<{ ok: boolean }>(`${a(agent)}/canvas/run-result`, { session, ...body }),
 	canvasTrust: (agent: string, session: string, id: string) =>
 		post<{ doc: CanvasDoc; capabilities: CanvasCapabilities }>(`${a(agent)}/canvas/trust`, { session, id }),
+	canvasPublish: (agent: string, session: string, body: { id: string; version?: number; unpublish?: boolean }) =>
+		post<{ doc: CanvasDoc; state: CanvasSessionState }>(`${a(agent)}/canvas/publish`, { session, ...body }),
 	canvasHostFetch: (agent: string, session: string, req: CanvasHostFetchRequest) =>
 		post<CanvasHostFetchResponse>(`${a(agent)}/canvas/host/fetch`, { session, ...req }),
 	canvasHostExec: (agent: string, session: string, req: CanvasHostExecRequest) =>
@@ -2235,14 +2237,17 @@ export const api = {
 	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
 	shares: () => get<SharesResponse>("/shares"),
-	shareInvite: (agent: string, session: string, role: ShareRole = "viewer", opts?: { target?: ShareTarget; permanent?: boolean }) =>
+	shareInvite: (agent: string, session: string, role: ShareRole = "viewer", opts?: { target?: ShareTarget; permanent?: boolean; exportable?: boolean }) =>
 		post<CreatedShareInvite>("/shares/invite", {
 			agent,
 			session,
 			role,
 			...(opts?.target ? { target: opts.target } : {}),
 			...(opts?.permanent !== undefined ? { permanent: opts.permanent } : {}),
+			...(opts?.exportable !== undefined ? { exportable: opts.exportable } : {}),
 		}),
+	shareSetExportable: (kind: "invite" | "grant", id: string, exportable: boolean) =>
+		post<{ ok: boolean }>("/shares/exportable", { kind, id, exportable }),
 	shareUpdateGrant: (id: string, role: ShareRole) => post<{ ok: boolean; grant: ShareGrantSummary }>("/shares/grant/update", { id, role }),
 	shareSetRoomBoards: (agent: string, session: string, boards: string[]) => post<{ ok: boolean; exposedBoards: string[] }>("/shares/room/boards", { agent, session, boards }),
 	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
@@ -2257,6 +2262,11 @@ export const api = {
 	remoteShare: (id: string) => get<RemoteShareSummary>(`/shares/remote/${e(id)}`),
 	remoteShareRedeem: (body: { link: string; displayName?: string }) => post<RemoteShareSummary>("/shares/remote/redeem", body),
 	remoteShareConnect: (id: string) => post<RemoteShareSummary>("/shares/remote/connect", { id }),
+	remoteShareFork: (id: string, agent?: string) =>
+		post<{ agent: string; session: string; title: string; surface: "canvas" | "design" | "board"; canvasId?: string; workspace?: string; boardName?: string }>(
+			"/shares/remote/fork",
+			{ id, ...(agent ? { agent } : {}) },
+		),
 	remoteShareSend: (id: string, text: string, media?: string[]) =>
 		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/send", { id, text, ...(media?.length ? { media } : {}) }),
 	remoteShareUpload: (id: string, data: string) =>
@@ -2476,6 +2486,7 @@ export interface ShareInviteSummary {
 	session: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	createdAt: number;
 	expiresAt: number;
 	uses?: number;
@@ -2487,6 +2498,7 @@ export interface ShareGrantSummary {
 	session: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	guestId: string;
 	device: string;
 	createdAt: number;
@@ -2521,6 +2533,7 @@ export interface RemoteShareSummary {
 	id: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	grantId: string;
 	hostPeerId: string;
 	hostName: string;
@@ -2558,6 +2571,7 @@ export interface CreatedShareInvite {
 	session: string;
 	role: ShareRole;
 	target?: ShareTarget;
+	exportable?: boolean;
 	link: string;
 	createdAt: number;
 	expiresAt: number;

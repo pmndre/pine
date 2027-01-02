@@ -830,7 +830,8 @@ export class HttpServer {
 						};
 						res.once("close", onClose);
 						try {
-							const rec = await this.remoteShares.fetchArtifact(parts[2], artifactId, gone.signal);
+							const entry = q.get("entry") || undefined;
+							const rec = await this.remoteShares.fetchArtifact(parts[2], artifactId, gone.signal, entry);
 							res.off("close", onClose);
 							return await this.sendArtifactFile(req, res, rec, this.remoteShares.artifacts.blobPath(rec.id), q.get("inline") === "1");
 						} catch (err) {
@@ -2259,6 +2260,17 @@ export class HttpServer {
 						const capabilities = this.manager.canvasCapabilities(agentId, session, doc.id);
 						return send(200, { doc, capabilities });
 					}
+					if (parts[3] === "publish" && parts.length === 4) {
+						if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+						const version = typeof body.version === "number" && Number.isInteger(body.version) ? body.version : undefined;
+						const unpublish = body.unpublish === true;
+						const doc = this.manager.canvas.publish(agentId, session, body.id.trim(), {
+							...(version !== undefined ? { version } : {}),
+							...(unpublish ? { unpublish: true } : {}),
+							source: "pine",
+						});
+						return send(200, { doc, state: this.manager.canvas.sessionState(agentId, session) });
+					}
 					if (parts[3] === "host" && parts.length === 5) {
 						if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
 						res.setTimeout(0);
@@ -2570,9 +2582,17 @@ export class HttpServer {
 							...(role !== undefined ? { role } : {}),
 							...(target ? { target } : {}),
 							...(typeof body.permanent === "boolean" ? { permanent: body.permanent } : {}),
+							...(typeof body.exportable === "boolean" ? { exportable: body.exportable } : {}),
 							create: !target,
 						});
 						return send(200, invite);
+					}
+					if (url.pathname === "/shares/exportable") {
+						const kind = body.kind === "invite" || body.kind === "grant" ? body.kind : undefined;
+						if (!kind) throw new HttpError(400, 'kind must be "invite" or "grant"');
+						if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id required");
+						if (typeof body.exportable !== "boolean") throw new HttpError(400, "exportable boolean required");
+						return send(200, { ok: this.shares.updateExportable(kind, body.id, body.exportable) });
 					}
 					if (url.pathname === "/shares/grant/update") {
 						if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id required");
@@ -2637,6 +2657,22 @@ export class HttpServer {
 						if (typeof body.id !== "string") throw new HttpError(400, "id required");
 						res.setTimeout(0);
 						return send(200, await this.remoteShares.connect(body.id));
+					}
+					if (url.pathname === "/shares/remote/fork") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || !body.id) throw new HttpError(400, "id required");
+						res.setTimeout(0);
+						const ac = new AbortController();
+						req.once("close", () => {
+							if (!res.writableEnded) ac.abort();
+						});
+						return send(
+							200,
+							await this.remoteShares.fork(body.id, {
+								...(typeof body.agent === "string" && body.agent.trim() ? { agent: body.agent.trim() } : {}),
+								signal: ac.signal,
+							}),
+						);
 					}
 					if (url.pathname === "/shares/remote/upload") {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");

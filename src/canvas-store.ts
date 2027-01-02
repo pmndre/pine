@@ -129,6 +129,9 @@ interface StoredCanvasDoc {
 	diskSig?: string;
 	/** True when a shared-room guest wrote or edited this canvas; cleared when the owner trusts or overwrites it. */
 	guestModified?: boolean;
+	/** When set, standalone guests stay on this version until the owner publishes a newer draft. */
+	publishedVersion?: number;
+	publishedAt?: number;
 	state: Record<string, unknown>;
 	errors: CanvasError[];
 	versions: StoredCanvasVersion[];
@@ -378,7 +381,19 @@ function toItem(doc: StoredCanvasDoc): CanvasItem {
 		updatedBy: doc.updatedBy,
 		errorCount: doc.errors.length,
 		...(doc.guestModified ? { guestModified: true } : {}),
+		...(doc.publishedVersion !== undefined ? { publishedVersion: doc.publishedVersion } : {}),
+		...(doc.publishedAt !== undefined ? { publishedAt: doc.publishedAt } : {}),
 	};
+}
+
+function trimVersions(versions: StoredCanvasVersion[], publishedVersion?: number): void {
+	while (versions.length > MAX_CANVAS_VERSIONS) {
+		const idx = publishedVersion !== undefined
+			? versions.findIndex((v) => v.version !== publishedVersion)
+			: 0;
+		if (idx < 0) break;
+		versions.splice(idx, 1);
+	}
 }
 
 export class CanvasStore {
@@ -480,6 +495,8 @@ export class CanvasStore {
 				updatedBy: doc.updatedBy,
 				...(doc.diskSig ? { diskSig: doc.diskSig } : {}),
 				...(doc.guestModified ? { guestModified: true } : {}),
+				...(doc.publishedVersion !== undefined ? { publishedVersion: doc.publishedVersion } : {}),
+				...(doc.publishedAt !== undefined ? { publishedAt: doc.publishedAt } : {}),
 				state: doc.state,
 				errors: doc.errors,
 				versions: doc.versions.map((v) => ({ version: v.version, at: v.at, by: v.by })),
@@ -625,6 +642,68 @@ export class CanvasStore {
 		return this.toPublicDoc(loaded);
 	}
 
+	/** Read the published snapshot for standalone P2P guests (or current version when not pinned). */
+	getPublished(agent: string, session: string, id: string): CanvasDoc | undefined {
+		const loaded = this.readDoc(agent, session, id);
+		if (!loaded) return undefined;
+		const pubVer = loaded.doc.publishedVersion;
+		if (typeof pubVer === "number" && Number.isInteger(pubVer) && pubVer !== loaded.doc.version) {
+			try {
+				return this.get(agent, session, id, pubVer);
+			} catch {
+				// Fall back to latest if the pinned version file was manually removed on disk.
+			}
+		}
+		return this.toPublicDoc(loaded);
+	}
+
+	/** Pin the current (or specified) version as published for standalone P2P guests, or clear the pin with `unpublish: true`. */
+	publish(
+		agent: string,
+		session: string,
+		id: string,
+		opts?: { version?: number; unpublish?: boolean; source?: string },
+	): CanvasDoc {
+		const loaded = this.readDoc(agent, session, id);
+		if (!loaded) throw new Error(`no such canvas "${id}"`);
+		const doc = { ...loaded.doc };
+		if (opts?.unpublish) {
+			delete doc.publishedVersion;
+			delete doc.publishedAt;
+		} else {
+			const targetVersion =
+				typeof opts?.version === "number" && Number.isInteger(opts.version)
+					? opts.version
+					: doc.version;
+			if (!doc.versions.some((v) => v.version === targetVersion)) {
+				throw new Error(`canvas "${doc.id}" has no saved version ${targetVersion}`);
+			}
+			doc.publishedVersion = targetVersion;
+			doc.publishedAt = this.now();
+		}
+		this.writeDoc(agent, session, doc);
+		const pub = this.toPublicDoc({ ...loaded, doc });
+		const sessState = this.sessionState(agent, session);
+		this.emit(agent, session, { kind: "doc", doc: pub, sessionState: sessState, publishedChange: true }, opts?.source);
+		return pub;
+	}
+
+	/** Write a bounded safe relative asset file inside a disk-backed canvas folder (used by Fork in Pine). */
+	writeAsset(agent: string, session: string, id: string, relPath: string, bytes: Buffer): boolean {
+		const root = this.resolveDir?.(agent, session);
+		if (!root) return false;
+		const cleanId = cleanCanvasId(id);
+		if (!cleanId) return false;
+		const clean = cleanAssetRel(relPath);
+		if (!clean || clean === INDEX_FILE) return false;
+		if (INSTRUCTION_NAMES.has(path.basename(clean).toLowerCase())) return false;
+		if (!CANVAS_ASSET_MIME[path.extname(clean).toLowerCase()]) return false;
+		if (bytes.length > MAX_CANVAS_ASSET_BYTES) return false;
+		const dir = ensureCanvasDir(root, cleanId);
+		writeAtomicRegularFile(dir, clean, bytes);
+		return true;
+	}
+
 	/** Read one relative binary/text asset file strictly inside a canvas's on-disk folder. */
 	readAsset(agent: string, session: string, id: string, relPath: string): { path: string; mime: string; bytes: Buffer; hash: string } | undefined {
 		const root = this.resolveDir?.(agent, session);
@@ -690,7 +769,7 @@ export class CanvasStore {
 		const root = this.resolveDir?.(agent, session);
 		const versions: StoredCanvasVersion[] = existing ? [...existing.doc.versions] : [];
 		versions.push({ version: nextVersion, at: ts, by: opts.actor.name, ...(root ? {} : { html }) });
-		while (versions.length > MAX_CANVAS_VERSIONS) versions.shift();
+		trimVersions(versions, existing?.doc.publishedVersion);
 
 		let dir: string | undefined;
 		let assets: CanvasAssetEntry[] | undefined;
@@ -714,6 +793,8 @@ export class CanvasStore {
 			...(root ? {} : { html }),
 			...(diskSig ? { diskSig } : {}),
 			...(guestModified ? { guestModified: true } : {}),
+			...(existing?.doc.publishedVersion !== undefined ? { publishedVersion: existing.doc.publishedVersion } : {}),
+			...(existing?.doc.publishedAt !== undefined ? { publishedAt: existing.doc.publishedAt } : {}),
 			state: nextState,
 			errors: [], // Writing a new version clears errors from the previous version.
 			versions,
@@ -770,7 +851,7 @@ export class CanvasStore {
 		const title = existing?.doc.title ?? cleanCanvasTitle(extractHtmlTitle(html), humanizeCanvasId(clean));
 		const versions: StoredCanvasVersion[] = existing ? [...existing.doc.versions] : [];
 		versions.push({ version: nextVersion, at: ts, by: opts.actor.name });
-		while (versions.length > MAX_CANVAS_VERSIONS) versions.shift();
+		trimVersions(versions, existing?.doc.publishedVersion);
 		this.writeDiskHtml(root, clean, nextVersion, html, versions.map((v) => v.version));
 		const rescan = scanCanvasAssets(dir, html);
 
@@ -785,6 +866,8 @@ export class CanvasStore {
 			updatedBy: opts.actor,
 			diskSig: rescan.sig,
 			...(guestModified ? { guestModified: true } : {}),
+			...(existing?.doc.publishedVersion !== undefined ? { publishedVersion: existing.doc.publishedVersion } : {}),
+			...(existing?.doc.publishedAt !== undefined ? { publishedAt: existing.doc.publishedAt } : {}),
 			state: existing?.doc.state ?? {},
 			errors: [],
 			versions,

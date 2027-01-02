@@ -2,12 +2,14 @@
 // Rendered inside Pine's real `OwnerApp` -> `LiveShareTab` -> `CodePanel` for BOTH:
 // 1. Web browser guests (`store.guestShareMode === true`, inside opaque `sandbox="allow-scripts"` iframe)
 // 2. Pine Desktop live-share tabs (`tab.kind === "live-share"` when `share.target` is set)
-import { Link2OffIcon, RefreshCwIcon, ShieldCheckIcon, UnplugIcon } from "lucide-react";
+import { GitForkIcon, Link2OffIcon, RefreshCwIcon, ShieldCheckIcon, UnplugIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { HoverTooltip } from "@/components/hover-tooltip";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { RemoteShareSummary } from "./api.ts";
 import { bridge, type GuestShareState } from "./bridge.ts";
 import { CodePanel } from "./CodePanel.tsx";
@@ -24,8 +26,49 @@ export function GuestSurfaceView({ tab, share }: { tab: Tab; share: RemoteShareS
 	const target = share.target ?? snapshot?.target;
 	const hostName = share.hostName || snapshot?.hostName || "Pine";
 	const online = share.online && !share.revoked;
+	const exportable = Boolean(share.exportable ?? snapshot?.exportable);
+	const isForkableSurface = Boolean(target && (target.kind === "canvas" || target.kind === "design" || target.kind === "board"));
+	const [forking, setForking] = useState(false);
 
 	if (!target) return null;
+
+	const canForkNow = isForkableSurface && !isWebGuest && exportable && online && !forking;
+	const forkTooltip = !exportable
+		? "Fork in Pine is disabled by the host."
+		: isWebGuest
+			? "Open this link in Pine Desktop to fork a local editable copy."
+			: !online
+				? "Host must be online to fork."
+				: "Copy into a new local conversation in Pine";
+
+	const forkAction = isForkableSurface ? (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						size="xs"
+						variant={canForkNow ? "secondary" : "ghost"}
+						disabled={!canForkNow}
+						data-action="fork-in-pine"
+						onClick={async () => {
+							if (!canForkNow) return;
+							setForking(true);
+							try {
+								await store.forkRemoteShare(share.id);
+							} finally {
+								setForking(false);
+							}
+						}}
+						className="h-6 gap-1 px-2 text-xs"
+					/>
+				}
+			>
+				{forking ? <Spinner className="size-3" /> : <GitForkIcon className="size-3" />}
+				<span>Fork in Pine</span>
+			</TooltipTrigger>
+			<TooltipContent side="bottom">{forkTooltip}</TooltipContent>
+		</HoverTooltip>
+	) : null;
 
 	return (
 		<div
@@ -60,7 +103,7 @@ export function GuestSurfaceView({ tab, share }: { tab: Tab; share: RemoteShareS
 				</div>
 			) : null}
 
-			<CodePanel tab={tab} standalone borderless />
+			<CodePanel tab={tab} standalone borderless extraAction={forkAction} />
 		</div>
 	);
 }

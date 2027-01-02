@@ -159,11 +159,12 @@ export const METHODS = {
 		(args[2] === undefined || typeof args[2] === "boolean"),
 	guestShareBoardArtifact: (args: unknown[]) =>
 		args.length >= 1 &&
-		args.length <= 2 &&
+		args.length <= 3 &&
 		typeof args[0] === "string" &&
 		args[0].length > 0 &&
 		args[0].length <= 128 &&
-		(args[1] === undefined || typeof args[1] === "boolean"),
+		(args[1] === undefined || typeof args[1] === "boolean") &&
+		(args[2] === undefined || (typeof args[2] === "string" && args[2].length <= 512)),
 	guestShareCursor: (args: unknown[]) => args.length === 1 && Boolean(args[0]) && typeof args[0] === "object" && !Array.isArray(args[0]),
 } satisfies Record<string, (args: unknown[]) => boolean>;
 

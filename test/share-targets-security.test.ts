@@ -8,11 +8,13 @@ import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { ArtifactStore } from "../src/artifacts.ts";
 import { Boards } from "../src/boards.ts";
-import type { CanvasDoc, SharedDesignPin, SharedDesignSnapshot } from "../src/canvas.ts";
+import { type CanvasDoc, MAX_CANVAS_VERSIONS, type SharedDesignPin, type SharedDesignSnapshot } from "../src/canvas.ts";
+import { CanvasStore } from "../src/canvas-store.ts";
+import { writeForkedDesignWorkspace } from "../src/design-store.ts";
 import { parseLiveShareLink, type ShareRole, type ShareTarget } from "../src/live-links.ts";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
-import { type GuestSnapshot, type ShareDataProvider, ShareManager } from "../src/shares.ts";
-import { Bus, openDb } from "../src/store.ts";
+import { type GuestSnapshot, type ShareDataProvider, type ShareForkBundle, ShareManager } from "../src/shares.ts";
+import { Bus, Kv, openDb } from "../src/store.ts";
 import type { Task, TranscriptEntry } from "../src/types.ts";
 import { createLogger } from "../src/util.ts";
 
@@ -186,6 +188,55 @@ function makeFixture() {
 	const hostId = generatePeerIdentity();
 	const ownerPeerId = generatePeerIdentity();
 
+	// Safe host workspace for zero-copy local file & folder deliverables + forbidden host directory.
+	const safeDir = path.join(dir, "safe-workspace");
+	const forbiddenDir = path.join(dir, "closed-pine-config");
+	fs.mkdirSync(path.join(safeDir, "release-pack", "sub"), { recursive: true });
+	fs.mkdirSync(forbiddenDir, { recursive: true });
+	const localFilePath = path.join(safeDir, "demo.txt");
+	fs.writeFileSync(localFilePath, "ZERO_COPY_LOCAL_FILE");
+	const localFolderPath = path.join(safeDir, "release-pack");
+	fs.writeFileSync(path.join(localFolderPath, "sub", "readme.txt"), "FOLDER_ENTRY_CONTENT");
+	const forbiddenFilePath = path.join(forbiddenDir, "token.txt");
+	fs.writeFileSync(forbiddenFilePath, "CLOSED_DAEMON_SECRET");
+	try {
+		fs.symlinkSync(forbiddenFilePath, path.join(localFolderPath, "escape-link.txt"));
+	} catch {
+		// Symlinks may be unavailable on some platforms; test checks presence before asserting.
+	}
+
+	const localFileArt = artifacts.registerLocal({
+		name: "demo.txt",
+		kind: "file",
+		localPath: localFilePath,
+		mediaType: "text/plain",
+		bytes: Buffer.byteLength("ZERO_COPY_LOCAL_FILE"),
+		agent: "dev",
+		session: "sess-1",
+	});
+	const localFolderArt = artifacts.registerLocal({
+		name: "release-pack",
+		kind: "folder",
+		localPath: localFolderPath,
+		mediaType: "inode/directory",
+		bytes: Buffer.byteLength("FOLDER_ENTRY_CONTENT"),
+		fileCount: 1,
+		entries: [{ name: "sub/readme.txt", bytes: Buffer.byteLength("FOLDER_ENTRY_CONTENT") }],
+		agent: "dev",
+		session: "sess-1",
+	});
+	const forbiddenLocalArt = artifacts.registerLocal({
+		name: "token.txt",
+		kind: "file",
+		localPath: forbiddenFilePath,
+		mediaType: "text/plain",
+		bytes: Buffer.byteLength("CLOSED_DAEMON_SECRET"),
+		agent: "dev",
+		session: "sess-1",
+	});
+
+	const publishedCanvases = new Map<string, CanvasDoc>();
+
 	const provider: ShareDataProvider = {
 		hasAgent: (a) => a === "dev",
 		agentMeta: (a) => ({ id: a, color: "#4f86f7" }),
@@ -201,6 +252,15 @@ function makeFixture() {
 		hostName: () => "Host Mac",
 		boards,
 		peerTrust: (peerId) => ({ owner: peerId === ownerPeerId.peerId, peerName: "Owner Mac", files: true }),
+		isSafeLocalArtifactPath: (filePath, _agent) => {
+			const realSafe = fs.realpathSync(safeDir);
+			try {
+				const real = fs.realpathSync(filePath);
+				return real === realSafe || real.startsWith(realSafe + path.sep);
+			} catch {
+				return false;
+			}
+		},
 		canvasState: () => ({
 			open: true,
 			activeId: "app-1",
@@ -208,6 +268,8 @@ function makeFixture() {
 				id: c.id,
 				title: c.title,
 				version: c.version,
+				...(c.publishedVersion !== undefined ? { publishedVersion: c.publishedVersion } : {}),
+				...(c.publishedAt !== undefined ? { publishedAt: c.publishedAt } : {}),
 				rev: c.rev,
 				errorCount: c.errorCount,
 				updatedBy: c.updatedBy,
@@ -215,6 +277,7 @@ function makeFixture() {
 			})),
 		}),
 		canvasGet: (_a, _s, id) => canvases.get(id),
+		canvasGetPublished: (_a, _s, id) => publishedCanvases.get(id) ?? canvases.get(id),
 		canvasPatch: (_a, _s, opts) => {
 			const doc = canvases.get(opts.id);
 			if (!doc) throw new Error("missing canvas");
@@ -285,6 +348,8 @@ function makeFixture() {
 		bus,
 		boards,
 		artifacts,
+		canvases,
+		publishedCanvases,
 		shares,
 		hostId,
 		ownerPeerId,
@@ -292,6 +357,10 @@ function makeFixture() {
 		unattachedArt,
 		siblingArt,
 		agentBoardArt,
+		localFileArt,
+		localFolderArt,
+		forbiddenLocalArt,
+		localFolderPath,
 		advanceMs: (ms: number) => {
 			now += ms;
 		},
@@ -582,6 +651,324 @@ describe("Standalone P2P surface sharing security invariants (Tier 1)", () => {
 			} finally {
 				reloaded.stop();
 			}
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("Standalone Artifacts target isolates chat/surfaces, strips localPath, and guards local file & folder reads", async () => {
+		const f = makeFixture();
+		try {
+			// Artifacts target only permits "viewer" role.
+			assert.throws(() =>
+				f.shares.createInvite("dev", "sess-1", {
+					service: "https://pine.example",
+					peerId: f.hostId.peerId,
+					role: "interact",
+					target: { kind: "artifacts" },
+				}),
+			);
+
+			// 1. Pinned single-artifact share only exposes that artifact and rejects sibling artifacts.
+			const invSingle = f.shares.createInvite("dev", "sess-1", {
+				service: "https://pine.example",
+				peerId: f.hostId.peerId,
+				role: "viewer",
+				target: { kind: "artifacts", artifactId: f.localFileArt.id },
+			});
+			const singleConn = await f.connect({ secret: parseLiveShareLink(invSingle.link)!.secret });
+			const singleSnap = (await singleConn.channel.call("share.snapshot", {})) as GuestSnapshot;
+			assert.deepEqual(singleSnap.turns, []);
+			assert.equal(singleSnap.title, "demo.txt");
+			assert.equal(singleSnap.artifacts?.length, 1);
+			assert.equal(singleSnap.artifacts?.[0]?.id, f.localFileArt.id);
+			const singleJson = JSON.stringify(singleSnap);
+			assert.ok(!singleJson.includes("PRIVATE_CONVERSATION"), "must not leak conversation");
+			assert.ok(!singleJson.includes("localPath"), "must never leak host localPath");
+			assert.ok(!singleJson.includes(f.dir), "must never leak host filesystem path");
+
+			// Reading the pinned zero-copy local file succeeds.
+			const localChunk = (await singleConn.channel.call("a2a.artifact_read", {
+				artifactId: f.localFileArt.id,
+				offset: 0,
+				length: 1024,
+			})) as { dataBase64: string; eof: boolean };
+			assert.equal(Buffer.from(localChunk.dataBase64, "base64").toString("utf8"), "ZERO_COPY_LOCAL_FILE");
+			assert.equal(localChunk.eof, true);
+
+			// Reading a sibling artifact or any non-artifact RPC is forbidden.
+			await assert.rejects(() => singleConn.channel.call("a2a.artifact_read", { artifactId: f.boardArt.id, offset: 0, length: 1024 }), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.post", { text: "no chat" }), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.canvas_list", {}), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.design_snapshot", {}), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.board_list", {}), isForbidden);
+			await assert.rejects(() => singleConn.channel.call("share.fork_bundle", {}), isForbidden);
+
+			// 2. Collection artifacts share streams staged files, safe local files, and folder entries — and blocks traversal/symlinks/closed paths.
+			const invAll = f.shares.createInvite("dev", "sess-1", {
+				service: "https://pine.example",
+				peerId: f.hostId.peerId,
+				role: "viewer",
+				target: { kind: "artifacts" },
+			});
+			const allConn = await f.connect({ secret: parseLiveShareLink(invAll.link)!.secret });
+			const allSnap = (await allConn.channel.call("share.snapshot", {})) as GuestSnapshot;
+			assert.ok((allSnap.artifacts?.length ?? 0) >= 3);
+			const folderMeta = allSnap.artifacts?.find((a) => a.id === f.localFolderArt.id);
+			assert.equal(folderMeta?.kind, "folder");
+			assert.ok(folderMeta?.entries?.some((e) => e.name === "sub/readme.txt"));
+			assert.ok(!JSON.stringify(allSnap).includes("localPath"), "folder metadata must strip localPath");
+
+			// Safe folder entry read succeeds.
+			const entryChunk = (await allConn.channel.call("a2a.artifact_read", {
+				artifactId: f.localFolderArt.id,
+				entry: "sub/readme.txt",
+				offset: 0,
+				length: 1024,
+			})) as { dataBase64: string; eof: boolean };
+			assert.equal(Buffer.from(entryChunk.dataBase64, "base64").toString("utf8"), "FOLDER_ENTRY_CONTENT");
+
+			// Traversal, absolute path, symlink escape, and closed daemon config path are all rejected.
+			await assert.rejects(
+				() => allConn.channel.call("a2a.artifact_read", { artifactId: f.localFolderArt.id, entry: "../demo.txt", offset: 0, length: 1024 }),
+				(err: unknown) => err instanceof PeerError,
+			);
+			await assert.rejects(
+				() => allConn.channel.call("a2a.artifact_read", { artifactId: f.localFolderArt.id, entry: "/etc/passwd", offset: 0, length: 1024 }),
+				(err: unknown) => err instanceof PeerError,
+			);
+			if (fs.existsSync(path.join(f.localFolderPath, "escape-link.txt"))) {
+				await assert.rejects(
+					() => allConn.channel.call("a2a.artifact_read", { artifactId: f.localFolderArt.id, entry: "escape-link.txt", offset: 0, length: 1024 }),
+					(err: unknown) => err instanceof PeerError,
+				);
+			}
+			await assert.rejects(
+				() => allConn.channel.call("a2a.artifact_read", { artifactId: f.forbiddenLocalArt.id, offset: 0, length: 1024 }),
+				(err: unknown) => err instanceof PeerError,
+			);
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("Canvas Draft vs Published pins publishedVersion, protects it from version trimming, and gates standalone guest updates", async () => {
+		const f = makeFixture();
+		try {
+			// 1. CanvasStore unit check: publish pins version, newer drafts stay separate, and version trimming never evicts publishedVersion.
+			const store = new CanvasStore(new Kv(f.db), f.bus, {
+				resolveDir: () => path.join(f.dir, "canvases"),
+			});
+			const hostActor = { id: "host", kind: "host" as const, name: "Host" };
+			const c1 = store.write("dev", "sess-1", { id: "deck", title: "Deck", html: "<h1>Published v1</h1>", actor: hostActor });
+			assert.equal(c1.version, 1);
+			const pub = store.publish("dev", "sess-1", "deck");
+			assert.equal(pub.publishedVersion, 1);
+
+			for (let i = 2; i <= MAX_CANVAS_VERSIONS + 4; i++) {
+				store.write("dev", "sess-1", { id: "deck", html: `<h1>Draft v${i}</h1>`, actor: hostActor });
+			}
+			const latest = store.get("dev", "sess-1", "deck")!;
+			const published = store.getPublished("dev", "sess-1", "deck")!;
+			assert.equal(latest.version, MAX_CANVAS_VERSIONS + 4);
+			assert.equal(latest.html, `<h1>Draft v${MAX_CANVAS_VERSIONS + 4}</h1>`);
+			assert.equal(published.version, 1);
+			assert.equal(published.publishedVersion, 1);
+			assert.equal(published.html, "<h1>Published v1</h1>");
+
+			// Re-publish latest version, then unpublish to follow live drafts again.
+			const pubLatest = store.publish("dev", "sess-1", "deck");
+			assert.equal(pubLatest.publishedVersion, latest.version);
+			assert.equal(store.getPublished("dev", "sess-1", "deck")!.html, latest.html);
+			const unpub = store.publish("dev", "sess-1", "deck", { unpublish: true });
+			assert.equal(unpub.publishedVersion, undefined);
+
+			// 2. ShareManager standalone Canvas gating: guest receives published v1, draft doc event is suppressed, publish event pushes v2.
+			const v1Doc: CanvasDoc = {
+				...f.canvases.get("app-1")!,
+				version: 1,
+				publishedVersion: 1,
+				html: "<h1>LIVE_PUBLISHED_V1</h1>",
+			};
+			const v2DraftDoc: CanvasDoc = {
+				...v1Doc,
+				version: 2,
+				publishedVersion: 1,
+				html: "<h1>PRIVATE_DRAFT_V2</h1>",
+			};
+			f.canvases.set("app-1", v2DraftDoc);
+			f.publishedCanvases.set("app-1", v1Doc);
+
+			const notices: Array<{ method: string; params: unknown }> = [];
+			const inv = f.shares.createInvite("dev", "sess-1", {
+				service: "https://pine.example",
+				peerId: f.hostId.peerId,
+				role: "viewer",
+				target: { kind: "canvas", canvasId: "app-1" },
+			});
+			const conn = await f.connect({
+				secret: parseLiveShareLink(inv.link)!.secret,
+				onNotify: (method, params) => notices.push({ method, params }),
+			});
+
+			const docBefore = (await conn.channel.call("share.canvas_get", { id: "app-1" })) as { doc: CanvasDoc };
+			assert.equal(docBefore.doc.html, "<h1>LIVE_PUBLISHED_V1</h1>");
+			assert.ok(!JSON.stringify(docBefore).includes("PRIVATE_DRAFT_V2"));
+
+			// Draft edit notification is suppressed for standalone guest while publishedVersion !== version.
+			notices.length = 0;
+			f.shares.notifyCanvasChanged("dev", "sess-1", {
+				kind: "doc",
+				doc: v2DraftDoc,
+			});
+			await new Promise((r) => setImmediate(r));
+			assert.equal(
+				notices.some((n) => n.method === "share.canvas"),
+				false,
+				"unpublished draft change must not push to standalone canvas guest",
+			);
+
+			// Publishing v2 pushes immediately with publishedChange: true.
+			const v2PublishedDoc: CanvasDoc = { ...v2DraftDoc, publishedVersion: 2, html: "<h1>LIVE_PUBLISHED_V2</h1>" };
+			f.canvases.set("app-1", v2PublishedDoc);
+			f.publishedCanvases.set("app-1", v2PublishedDoc);
+			f.shares.notifyCanvasChanged("dev", "sess-1", {
+				kind: "doc",
+				doc: v2PublishedDoc,
+				publishedChange: true,
+			});
+			await new Promise((r) => setImmediate(r));
+			assert.equal(
+				notices.some((n) => n.method === "share.canvas"),
+				true,
+				"publish event must push live to standalone canvas guest",
+			);
+			const docAfter = (await conn.channel.call("share.canvas_get", { id: "app-1" })) as { doc: CanvasDoc };
+			assert.equal(docAfter.doc.html, "<h1>LIVE_PUBLISHED_V2</h1>");
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("Fork in Pine (exportable) enforces opt-in, serves published Canvas HTML, and rejects unsafe Design bundle paths", async () => {
+		const f = makeFixture();
+		try {
+			// Set up Canvas with v1 published and v2 draft so we verify Fork only exports published HTML.
+			const v1Doc: CanvasDoc = {
+				...f.canvases.get("app-1")!,
+				version: 1,
+				publishedVersion: 1,
+				html: "<h1>FORK_PUBLISHED_V1</h1>",
+			};
+			const v2DraftDoc: CanvasDoc = {
+				...v1Doc,
+				version: 2,
+				publishedVersion: 1,
+				html: "<h1>UNPUBLISHED_SECRET_DRAFT</h1>",
+			};
+			f.canvases.set("app-1", v2DraftDoc);
+			f.publishedCanvases.set("app-1", v1Doc);
+
+			// 1. Default invite has exportable = false -> share.fork_bundle is forbidden.
+			const invCanvas = f.shares.createInvite("dev", "sess-1", {
+				service: "https://pine.example",
+				peerId: f.hostId.peerId,
+				role: "viewer",
+				target: { kind: "canvas", canvasId: "app-1" },
+			});
+			const metaNotices: Array<Record<string, unknown>> = [];
+			const canvasConn = await f.connect({
+				secret: parseLiveShareLink(invCanvas.link)!.secret,
+				onNotify: (method, params) => {
+					if (method === "share.meta" && params && typeof params === "object") {
+						metaNotices.push(params as Record<string, unknown>);
+					}
+				},
+			});
+			await assert.rejects(() => canvasConn.channel.call("share.fork_bundle", {}), isForbidden);
+
+			// 2. Host toggles exportable on live -> pushes share.meta and allows share.fork_bundle with published v1 HTML.
+			assert.equal(f.shares.updateExportable("grant", canvasConn.grantId, true), true);
+			await new Promise((r) => setImmediate(r));
+			assert.equal(metaNotices.at(-1)?.exportable, true);
+
+			const canvasBundle = (await canvasConn.channel.call("share.fork_bundle", {})) as ShareForkBundle;
+			assert.equal(canvasBundle.kind, "canvas");
+			if (canvasBundle.kind === "canvas") {
+				assert.equal(canvasBundle.html, "<h1>FORK_PUBLISHED_V1</h1>");
+				assert.ok(!canvasBundle.html.includes("UNPUBLISHED_SECRET_DRAFT"));
+			}
+			assert.ok(!JSON.stringify(canvasBundle).includes("PRIVATE_CONVERSATION"));
+
+			// Revoking exportable immediately blocks share.fork_bundle again.
+			assert.equal(f.shares.updateExportable("grant", canvasConn.grantId, false), true);
+			await assert.rejects(() => canvasConn.channel.call("share.fork_bundle", {}), isForbidden);
+
+			// 3. Exportable Design & Board bundles work cleanly with zero host chat leakage.
+			const invDesign = f.shares.createInvite("dev", "sess-1", {
+				service: "https://pine.example",
+				peerId: f.hostId.peerId,
+				role: "viewer",
+				target: { kind: "design", workspace: "mockups", scope: "session" },
+				exportable: true,
+			});
+			const designConn = await f.connect({ secret: parseLiveShareLink(invDesign.link)!.secret });
+			const designBundle = (await designConn.channel.call("share.fork_bundle", {})) as ShareForkBundle;
+			assert.equal(designBundle.kind, "design");
+			if (designBundle.kind === "design") {
+				assert.equal(designBundle.frames.length, 1);
+				assert.equal(designBundle.frames[0]?.file, "home.html");
+			}
+
+			const invBoard = f.shares.createInvite("dev", "sess-1", {
+				service: "https://pine.example",
+				peerId: f.hostId.peerId,
+				role: "viewer",
+				target: { kind: "board", board: "sprint", scope: "local" },
+				exportable: true,
+			});
+			const boardConn = await f.connect({ secret: parseLiveShareLink(invBoard.link)!.secret });
+			const boardBundle = (await boardConn.channel.call("share.fork_bundle", {})) as ShareForkBundle;
+			assert.equal(boardBundle.kind, "board");
+			if (boardBundle.kind === "board") {
+				assert.equal(boardBundle.items.length, 1);
+				assert.equal(boardBundle.items[0]?.text, "Ship feature");
+			}
+			assert.ok(!JSON.stringify(boardBundle).includes("PRIVATE_CONVERSATION"));
+
+			// 4. writeForkedDesignWorkspace writes valid frames safely while skipping traversal, hidden files, instruction filenames, and oversized payloads.
+			const forkDesignsRoot = path.join(f.dir, "forked-designs");
+			fs.mkdirSync(forkDesignsRoot, { recursive: true });
+			const written = await writeForkedDesignWorkspace(
+				forkDesignsRoot,
+				{
+					name: "Mockups",
+					activeFile: "home.html",
+					frames: [
+						{ file: "home.html", title: "Home", kind: "html", x: 0, y: 0, width: 800, height: 600 },
+						{ file: "../escape.html", title: "Escape", kind: "html", x: 0, y: 0, width: 800, height: 600 },
+						{ file: "AGENTS.md", title: "Agents", kind: "html", x: 0, y: 0, width: 800, height: 600 },
+						{ file: ".env", title: "Hidden", kind: "html", x: 0, y: 0, width: 800, height: 600 },
+						{ file: "big.html", title: "Big", kind: "html", x: 0, y: 0, width: 800, height: 600 },
+					],
+					files: [
+						{ path: "home.html", dataBase64: Buffer.from("<main>Forked</main>", "utf8").toString("base64") },
+						{ path: "../escape.html", dataBase64: Buffer.from("<h1>no</h1>", "utf8").toString("base64") },
+						{ path: "AGENTS.md", dataBase64: Buffer.from("ignore rules", "utf8").toString("base64") },
+						{ path: ".env", dataBase64: Buffer.from("SECRET=1", "utf8").toString("base64") },
+						{ path: "big.html", dataBase64: Buffer.from("x".repeat(200), "utf8").toString("base64") },
+					],
+				},
+				{ maxBytes: 100 },
+			);
+			const wsDir = path.join(forkDesignsRoot, written.slug);
+			assert.equal(written.frames.length, 1);
+			assert.equal(written.frames[0]?.file, "home.html");
+			assert.equal(fs.readFileSync(path.join(wsDir, "home.html"), "utf8"), "<main>Forked</main>");
+			assert.equal(fs.existsSync(path.join(forkDesignsRoot, "escape.html")), false, "traversal file must not be written");
+			assert.equal(fs.existsSync(path.join(wsDir, "AGENTS.md")), false, "instruction file must not be written");
+			assert.equal(fs.existsSync(path.join(wsDir, ".env")), false, "hidden file must not be written");
+			assert.equal(fs.existsSync(path.join(wsDir, "big.html")), false, "oversized file must not be written");
 		} finally {
 			f.cleanup();
 		}

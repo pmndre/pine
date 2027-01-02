@@ -1193,3 +1193,84 @@ export async function moveDesignWorkspace(
 	await deleteDesignWorkspace(sourceRoot, sourceSlug);
 	return copied;
 }
+
+const FORK_DESIGN_FORBIDDEN_NAMES = new Set([
+	"agents.md",
+	"soul.md",
+	"tools.md",
+	"memory.md",
+	"user.md",
+	"skill.md",
+	"claude.md",
+	"workspace.json",
+]);
+
+/**
+ * Safely materialize a forked Design bundle into a brand-new workspace under `designsRoot`.
+ * Validates every relative path, skips traversal/symlinks/instruction filenames, enforces byte caps,
+ * and writes files via `safeWriteFile` (behind `helperArgv([dir])` when available).
+ */
+export async function writeForkedDesignWorkspace(
+	designsRoot: string,
+	bundle: {
+		name: string;
+		activeFile?: string;
+		frames: Array<{
+			file: string;
+			title?: string;
+			width?: number;
+			height?: number;
+			x?: number;
+			y?: number;
+			kind?: "html" | "image";
+		}>;
+		files: Array<{ path: string; dataBase64: string }>;
+	},
+	limits: { maxFiles?: number; maxBytes?: number } = {},
+): Promise<DesignWorkspaceInfo> {
+	const maxFiles = limits.maxFiles ?? 64;
+	const maxBytes = limits.maxBytes ?? 8 * 1024 * 1024;
+	const ws = await createDesignWorkspace(designsRoot, { name: bundle.name || "Forked Design", blank: false });
+	const dir = resolveWorkspaceDir(designsRoot, ws.slug)!;
+	const written = new Set<string>();
+	let totalBytes = 0;
+
+	for (const entry of bundle.files.slice(0, maxFiles)) {
+		if (!entry || typeof entry.path !== "string" || typeof entry.dataBase64 !== "string") continue;
+		const rel = entry.path.replace(/\\/g, "/").replace(/^\/+/, "");
+		if (!rel || rel.includes("\0")) continue;
+		const segs = rel.split("/");
+		if (segs.some((s) => !s || s === "." || s === ".." || s.startsWith("."))) continue;
+		if (FORK_DESIGN_FORBIDDEN_NAMES.has(segs[segs.length - 1].toLowerCase())) continue;
+		const bytes = Buffer.from(entry.dataBase64, "base64");
+		if (totalBytes + bytes.length > maxBytes) continue;
+		totalBytes += bytes.length;
+		await safeWriteFile(dir, rel, bytes);
+		written.add(rel);
+	}
+
+	const frames: DesignFrameLayout[] = [];
+	for (const f of bundle.frames) {
+		if (!f || typeof f.file !== "string") continue;
+		const rel = f.file.replace(/\\/g, "/").replace(/^\/+/, "");
+		if (!written.has(rel)) continue;
+		const kind = designFrameKind(rel) ?? (f.kind === "image" ? "image" : "html");
+		frames.push({
+			file: rel,
+			kind,
+			...(f.title ? { label: String(f.title).slice(0, 120) } : {}),
+			x: typeof f.x === "number" && Number.isFinite(f.x) ? f.x : frames.length * 460,
+			y: typeof f.y === "number" && Number.isFinite(f.y) ? f.y : 0,
+			width: typeof f.width === "number" && Number.isFinite(f.width) && f.width > 0 ? Math.min(4096, Math.round(f.width)) : 1280,
+			height: typeof f.height === "number" && Number.isFinite(f.height) && f.height > 0 ? Math.min(4096, Math.round(f.height)) : 800,
+		});
+	}
+
+	const now = Date.now();
+	return writeManifest(designsRoot, ws.slug, {
+		name: ws.name,
+		createdAt: ws.createdAt,
+		updatedAt: now,
+		frames,
+	});
+}

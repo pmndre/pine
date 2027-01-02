@@ -2130,6 +2130,13 @@ export class Store extends Model {
 		if (target?.kind === "board") {
 			return snap.boards?.[0]?.name || target.board || snap.title || "Shared board";
 		}
+		if (target?.kind === "artifacts") {
+			if (target.artifactId) {
+				const found = snap.artifacts?.find((a) => a.id === target.artifactId) ?? snap.artifacts?.[0];
+				if (found?.name) return found.name;
+			}
+			return snap.title || "Shared files";
+		}
 		return snap.title || fallback || "Shared surface";
 	}
 
@@ -2155,6 +2162,7 @@ export class Store extends Model {
 			remoteSession: effectiveSnap?.session ?? prev?.remoteSession ?? "",
 			title,
 			role,
+			...(effectiveSnap?.exportable ? { exportable: true } : {}),
 			addedAt: prev?.addedAt ?? now,
 			lastSeenAt: now,
 			online,
@@ -2209,7 +2217,9 @@ export class Store extends Model {
 				if (update.title !== undefined) snap.title = update.title;
 				if (update.role !== undefined) snap.role = update.role;
 				if (update.target !== undefined) snap.target = update.target;
+				if (update.exportable !== undefined) snap.exportable = update.exportable || undefined;
 				if (update.boards !== undefined) snap.boards = update.boards ?? undefined;
+				if (update.artifacts !== undefined) snap.artifacts = update.artifacts;
 			}
 			const nextTitle = snap ? this.guestShareSurfaceTitle(snap, share.title) : (update.title ?? share.title);
 			this.remoteShares = [
@@ -2218,6 +2228,7 @@ export class Store extends Model {
 					title: nextTitle,
 					...(update.role !== undefined ? { role: update.role } : {}),
 					...(update.target !== undefined ? { target: update.target } : {}),
+					...(update.exportable !== undefined ? { exportable: update.exportable || undefined } : {}),
 				},
 			];
 			if (Array.isArray(update.boards)) this.seedLiveShareBoards(shareId, update.boards);
@@ -4909,24 +4920,40 @@ export class Store extends Model {
 		target: LiveShareTarget,
 		role: ShareRole,
 		label?: string,
+		opts?: { exportable?: boolean },
 	): Promise<CreatedShareInvite | undefined> {
 		try {
 			const isAgentScoped = (target.kind === "design" || target.kind === "board") && target.scope === "agent";
-			const invite = await api.shareInvite(agent, isAgentScoped ? "" : session, role, { target, permanent: true });
-			const kindLabel = target.kind === "canvas" ? "Canvas" : target.kind === "design" ? "Design" : "Board";
+			const invite = await api.shareInvite(agent, isAgentScoped ? "" : session, role, {
+				target,
+				permanent: true,
+				...(opts?.exportable ? { exportable: true } : {}),
+			});
+			const kindLabel =
+				target.kind === "canvas"
+					? "Canvas"
+					: target.kind === "design"
+						? "Design"
+						: target.kind === "artifacts"
+							? target.artifactId
+								? "File"
+								: "Files"
+							: "Board";
 			const roleDesc =
-				role === "collaborator"
-					? "Permanent revocable link · collaborator access · no chat access"
-					: role === "interact"
-						? target.kind === "design"
-							? "Permanent revocable link · view + review pins · no chat access"
-							: "Permanent revocable link · live interactive state · no chat access"
-						: "Permanent revocable link · read-only · no chat access";
+				target.kind === "artifacts"
+					? "Permanent revocable link · preview & download · no chat access"
+					: role === "collaborator"
+						? "Permanent revocable link · collaborator access · no chat access"
+						: role === "interact"
+							? target.kind === "design"
+								? "Permanent revocable link · view + review pins · no chat access"
+								: "Permanent revocable link · live interactive state · no chat access"
+							: "Permanent revocable link · read-only · no chat access";
 			return await this.finishCreatedShareInvite(invite, {
 				shareTitle: label || kindLabel,
 				copiedTitle: `${kindLabel} link copied`,
 				createdTitle: `${kindLabel} link created`,
-				description: roleDesc,
+				description: opts?.exportable ? `${roleDesc} · forkable` : roleDesc,
 			});
 		} catch (err) {
 			return this.reportShareInviteError(err, { title: "Could not create share link", noun: "live surfaces" });
@@ -5218,6 +5245,29 @@ export class Store extends Model {
 		await this.attempt(async () => {
 			await api.shareUpdateGrant(id, role);
 			await this.refreshShares();
+		});
+	}
+
+	async setShareExportable(kind: "invite" | "grant", id: string, exportable: boolean): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareSetExportable(kind, id, exportable);
+			await this.refreshShares();
+		});
+	}
+
+	async forkRemoteShare(shareId: string, agent?: string): Promise<void> {
+		await this.attempt(async () => {
+			const res = await api.remoteShareFork(shareId, agent);
+			await this.refreshSidebar();
+			await this.openTab(res.agent, res.session);
+			this.setCodeView(res.surface);
+			if (!this.shown("code")) this.open("code");
+			toast.add({
+				title: `Forked ${res.surface} into Pine`,
+				description: res.title,
+				type: "success",
+				timeout: 5000,
+			});
 		});
 	}
 
@@ -8799,7 +8849,13 @@ export class Store extends Model {
 		const out: ConversationArtifactMeta[] = [];
 		const seen = new Set<string>();
 		if (tab.kind === "live-share" && tab.liveShareId) {
-			const turns = this.liveShareSnapshotOf(tab.liveShareId)?.turns ?? [];
+			const snap = this.liveShareSnapshotOf(tab.liveShareId);
+			for (const art of snap?.artifacts ?? []) {
+				if (!art?.id || seen.has(art.id)) continue;
+				seen.add(art.id);
+				out.push(art);
+			}
+			const turns = snap?.turns ?? [];
 			for (let i = turns.length - 1; i >= 0; i--) {
 				const arts = turns[i]?.artifacts;
 				if (!arts?.length) continue;
@@ -15523,7 +15579,9 @@ export class Store extends Model {
 						...cur,
 						...(typeof p.title === "string" && p.title ? { title: p.title } : {}),
 						...(rawRole ? { role: rawRole } : {}),
+						...(typeof p.exportable === "boolean" ? { exportable: p.exportable || undefined } : {}),
 						...(Array.isArray(p.agents) ? { agents: p.agents as import("./api.ts").RoomAgentInfo[] } : {}),
+						...(Array.isArray(p.artifacts) ? { artifacts: p.artifacts as ConversationArtifactMeta[] } : {}),
 						...(boardsVal === null ? { boards: undefined } : Array.isArray(boardsVal) ? { boards: boardsVal } : {}),
 					};
 					this.liveShareSnapshots.set(id, next);

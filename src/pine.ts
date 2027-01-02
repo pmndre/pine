@@ -9,6 +9,7 @@ import { AwakeClock } from "./awake.ts";
 import { DaemonAccess } from "./access/daemon.ts";
 import { type BoardArtifactRef, Boards, normalizeBoardArtifacts } from "./boards.ts";
 import { loadConfig, mainAgentId, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "./config.ts";
+import { writeForkedDesignWorkspace } from "./design-store.ts";
 import { shareRoleCanChat } from "./live-links.ts";
 import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
@@ -19,12 +20,12 @@ import { PeerManager } from "./peers.ts";
 import { PushService } from "./push.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { RemoteShareManager } from "./remote-shares.ts";
-import { ShareManager } from "./shares.ts";
+import { MAX_FORK_BOARD_ITEMS, MAX_FORK_BUNDLE_BYTES, MAX_FORK_BUNDLE_FILES, ShareManager } from "./shares.ts";
 import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
 import { pineVersion } from "./service.ts";
 import { SourceHost } from "./sources.ts";
-import { Approvals, audit, findTools, Redactor } from "./security.ts";
+import { Approvals, audit, findTools, isInside, realish, Redactor } from "./security.ts";
 import { Bus, compact, Kv, openDb, State, TaskStore } from "./store.ts";
 import { rollLog } from "./cleanup.ts";
 import { Scheduler } from "./timers.ts";
@@ -350,7 +351,14 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			askGuestAgent: (o) => agents.askGuestAgent(o),
 			canvasState: (agentId, session) => agents.canvas.sessionState(agentId, session),
 			canvasGet: (agentId, session, id) => agents.canvas.get(agentId, session, id),
+			canvasGetPublished: (agentId, session, id) => agents.canvas.getPublished(agentId, session, id),
 			canvasAsset: (agentId, session, id, file) => agents.canvas.readAsset(agentId, session, id, file),
+			isSafeLocalArtifactPath: (realTarget, agentId) => {
+				const home = realish(cfg.home);
+				if (!isInside(home, realTarget)) return true;
+				const ws = cfg.agents[agentId]?.workspace;
+				return Boolean(ws && isInside(realish(ws), realTarget));
+			},
 			canvasWrite: (agentId, session, opts) =>
 				opts.edits?.length
 					? agents.canvas.edit(agentId, session, { id: opts.id ?? "", edits: opts.edits, title: opts.title, open: opts.open, actor: opts.actor, source: "shares" })
@@ -557,6 +565,109 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 					missingArtifacts: missingArtIds.size,
 					offline: o.offline,
 				};
+			},
+			createForkedSurface: async (o) => {
+				const agentId =
+					o.agent && cfg.agents[o.agent]
+						? o.agent
+						: cfg.agents[mainAgentId(cfg)]
+							? mainAgentId(cfg)
+							: Object.keys(cfg.agents)[0];
+				if (!agentId) throw new Error("no local agent configured to fork into");
+				const baseName =
+					o.bundle.kind === "canvas"
+						? o.bundle.title
+						: o.bundle.kind === "design"
+							? o.bundle.name
+							: o.bundle.name;
+				const slug =
+					(baseName || o.sourceTitle || o.bundle.kind)
+						.toLowerCase()
+						.replace(/[^a-z0-9]+/g, "-")
+						.replace(/^-|-$/g, "")
+						.slice(0, 28) || o.bundle.kind;
+				const session = `fork-${slug}-${crypto.randomBytes(3).toString("hex")}`;
+				const title = baseName || o.sourceTitle || `Forked ${o.bundle.kind}`;
+
+				if (o.bundle.kind === "canvas") {
+					// Rule 1/3: mark forked remote Canvas HTML as guest-modified so host bridges stay off until local owner clicks Trust.
+					const doc = agents.canvas.write(agentId, session, {
+						title: o.bundle.title || title,
+						html: o.bundle.html,
+						state: o.bundle.state && typeof o.bundle.state === "object" ? o.bundle.state : undefined,
+						open: true,
+						actor: { kind: "guest", id: "fork", name: o.sourceHostName || "Remote host" },
+						source: "pine",
+					});
+					let totalAssetBytes = 0;
+					for (const asset of (o.bundle.assets ?? []).slice(0, MAX_FORK_BUNDLE_FILES)) {
+						if (!asset || typeof asset.path !== "string" || typeof asset.dataBase64 !== "string") continue;
+						const bytes = Buffer.from(asset.dataBase64, "base64");
+						if (totalAssetBytes + bytes.length > MAX_FORK_BUNDLE_BYTES) continue;
+						if (agents.canvas.writeAsset(agentId, session, doc.id, asset.path, bytes)) {
+							totalAssetBytes += bytes.length;
+						}
+					}
+					agents.recordNotice({
+						agent: agentId,
+						session,
+						label: "canvas: forked from shared link",
+						body: `Forked "${doc.title}" from ${o.sourceHostName} into a local conversation.`,
+						meta: ["untrusted until trusted", `${doc.id}`],
+					});
+					return { agent: agentId, session, title: doc.title, surface: "canvas", canvasId: doc.id };
+				}
+
+				if (o.bundle.kind === "design") {
+					const designsRoot = agents.designsDir(agentId, session, "session");
+					if (!designsRoot) throw new Error("session design storage is unavailable");
+					const ws = await writeForkedDesignWorkspace(designsRoot, o.bundle, {
+						maxFiles: MAX_FORK_BUNDLE_FILES,
+						maxBytes: MAX_FORK_BUNDLE_BYTES,
+					});
+					const files = ws.frames.map((f) => f.file);
+					const activeFile =
+						o.bundle.activeFile && files.includes(o.bundle.activeFile) ? o.bundle.activeFile : (files[0] ?? null);
+					agents.setDesign(
+						agentId,
+						session,
+						{ open: true, workspace: ws.slug, scope: "session", files, activeFile, pins: [], selection: null },
+						"owner",
+					);
+					agents.recordNotice({
+						agent: agentId,
+						session,
+						label: "design: forked from shared link",
+						body: `Forked "${ws.name}" from ${o.sourceHostName} (${ws.frames.length} frame${ws.frames.length === 1 ? "" : "s"}).`,
+						meta: [ws.slug],
+					});
+					return { agent: agentId, session, title: ws.name, surface: "design", workspace: ws.slug };
+				}
+
+				const boardLabel = o.bundle.name && o.bundle.name !== "Board" ? o.bundle.name : "";
+				const board = boards.ensure("local", agentId, session, boardLabel);
+				let copied = 0;
+				for (const item of (o.bundle.items ?? []).slice(0, MAX_FORK_BOARD_ITEMS)) {
+					if (!item || typeof item.text !== "string" || !item.text.trim()) continue;
+					// Rule 3/14: forked remote board items carry untrusted trust mark.
+					boards.post(board, {
+						kind: item.kind === "note" ? "note" : "task",
+						text: item.text,
+						by: o.sourceHostName || "remote",
+						trust: "untrusted",
+						tainted: "fork",
+						long: true,
+					});
+					copied++;
+				}
+				agents.recordNotice({
+					agent: agentId,
+					session,
+					label: "board: forked from shared link",
+					body: `Forked "${o.bundle.name || "Board"}" from ${o.sourceHostName} (${copied} item${copied === 1 ? "" : "s"}).`,
+					meta: ["untrusted items"],
+				});
+				return { agent: agentId, session, title: o.bundle.name || title, surface: "board", boardName: board.name };
 			},
 		},
 	});

@@ -8,6 +8,7 @@
 //   in 256 KiB chunks via `a2a.artifact_read`, streamed disk-to-disk with streaming SHA-256 verification.
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { parseA2AArtifactUrl, PINE_A2A_ARTIFACT_SCHEME } from "./a2a-sanitize.ts";
 import type { A2AArtifact, A2APart, A2ATask } from "./a2a-webrtc.ts";
 import {
@@ -15,10 +16,13 @@ import {
 	type ArtifactScope,
 	type ArtifactStore,
 	safeArtifactFilename,
+	safeLocalArtifactEntryPath,
+	sniffArtifactMime,
 	type StagedArtifactRecord,
 } from "./artifacts.ts";
 import { ARTIFACT_HARD_BYTES, HAND_FILES } from "./handover.ts";
 import { type PeerChannel, PeerError } from "./peer-protocol.ts";
+import { isInside } from "./security.ts";
 
 /** Inline base64 threshold inside an A2A v1.0 `A2APart.raw` (256 KiB). Larger files use chunked pull. */
 export const INLINE_A2A_ARTIFACT_BYTES = 256 * 1024;
@@ -54,6 +58,8 @@ export interface A2AArtifactReadRequest {
 	artifactId: string;
 	offset: number;
 	length?: number;
+	/** Relative POSIX path inside a local folder deliverable. */
+	entry?: string;
 }
 
 export interface A2AArtifactReadResponse {
@@ -159,6 +165,8 @@ export function readArtifactChunk(
 		grantId?: string;
 		conversation?: { agent: string; session: string };
 		agentBoards?: ReadonlyArray<{ agent: string; board: string }>;
+		/** Required to serve zero-copy local deliverables (never reads closed pine config/data). */
+		isSafeLocalPath?: (realTarget: string, agentId: string) => boolean;
 	},
 ): A2AArtifactReadResponse {
 	const artifactId = typeof params.artifactId === "string" ? params.artifactId.trim() : "";
@@ -174,49 +182,119 @@ export function readArtifactChunk(
 		throw new PeerError("bad_request", `length must be between 1 and ${MAX_A2A_ARTIFACT_CHUNK_BYTES}`);
 	}
 	const length = Math.floor(rawLen);
-	if (!store.canRead(artifactId, access)) {
-		throw new PeerError("forbidden", "artifact not accessible for this grant or room");
-	}
-	const rec = store.get(artifactId);
-	if (!rec) {
-		throw new PeerError("forbidden", "artifact not found");
-	}
-	if (offset > rec.bytes) {
-		throw new PeerError("bad_request", "offset exceeds artifact size");
-	}
-	store.touch(rec.id);
-	const remaining = rec.bytes - offset;
-	const toRead = Math.min(length, remaining);
-	if (toRead <= 0) {
+	if (store.canRead(artifactId, access)) {
+		const rec = store.get(artifactId);
+		if (!rec) {
+			throw new PeerError("forbidden", "artifact not found");
+		}
+		if (offset > rec.bytes) {
+			throw new PeerError("bad_request", "offset exceeds artifact size");
+		}
+		store.touch(rec.id);
+		const remaining = rec.bytes - offset;
+		const toRead = Math.min(length, remaining);
+		if (toRead <= 0) {
+			return {
+				artifactId: rec.id,
+				name: rec.name,
+				mediaType: rec.mediaType,
+				offset,
+				dataBase64: "",
+				totalBytes: rec.bytes,
+				sha256: rec.sha256,
+				eof: true,
+			};
+		}
+		const buf = Buffer.allocUnsafe(toRead);
+		const fd = fs.openSync(store.blobPath(rec.id), "r");
+		let bytesRead = 0;
+		try {
+			bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+		} finally {
+			fs.closeSync(fd);
+		}
+		const slice = bytesRead === toRead ? buf : buf.subarray(0, bytesRead);
 		return {
 			artifactId: rec.id,
 			name: rec.name,
 			mediaType: rec.mediaType,
 			offset,
-			dataBase64: "",
+			dataBase64: slice.toString("base64"),
 			totalBytes: rec.bytes,
 			sha256: rec.sha256,
-			eof: true,
+			eof: offset + bytesRead >= rec.bytes,
 		};
 	}
-	const buf = Buffer.allocUnsafe(toRead);
-	const fd = fs.openSync(store.blobPath(rec.id), "r");
+
+	// Zero-copy local deliverable fallback (strictly scoped to the authorized conversation + safe path guard).
+	const local = access.conversation && access.isSafeLocalPath ? store.getLocal(artifactId) : undefined;
+	if (!local || local.agent !== access.conversation!.agent || local.session !== access.conversation!.session) {
+		throw new PeerError("forbidden", "artifact not accessible for this grant or room");
+	}
+	let targetFile: string;
+	let displayName: string;
+	try {
+		const realRoot = fs.realpathSync(local.localPath);
+		if (!access.isSafeLocalPath!(realRoot, local.agent)) {
+			throw new PeerError("forbidden", "local artifact path is closed");
+		}
+		const rootStat = fs.statSync(realRoot);
+		if (local.kind === "folder") {
+			if (!rootStat.isDirectory()) throw new PeerError("bad_request", "local folder missing");
+			const safeEntry = safeLocalArtifactEntryPath(typeof params.entry === "string" ? params.entry : undefined);
+			if (!safeEntry) throw new PeerError("bad_request", "entry is required for folder deliverables");
+			const realFile = fs.realpathSync(path.resolve(realRoot, safeEntry));
+			if (!isInside(realRoot, realFile) || !access.isSafeLocalPath!(realFile, local.agent)) {
+				throw new PeerError("forbidden", "entry escapes folder");
+			}
+			const fileStat = fs.statSync(realFile);
+			if (!fileStat.isFile()) throw new PeerError("bad_request", "entry not found");
+			targetFile = realFile;
+			displayName = safeArtifactFilename(path.basename(safeEntry));
+		} else {
+			if (!rootStat.isFile()) throw new PeerError("bad_request", "local file missing");
+			targetFile = realRoot;
+			displayName = safeArtifactFilename(local.name);
+		}
+	} catch (err) {
+		if (err instanceof PeerError) throw err;
+		throw new PeerError("bad_request", "local artifact missing");
+	}
+	const st = fs.statSync(targetFile);
+	if (st.size > ARTIFACT_HARD_BYTES) {
+		throw new PeerError("bad_request", "artifact exceeds hard size limit");
+	}
+	if (offset > st.size) {
+		throw new PeerError("bad_request", "offset exceeds artifact size");
+	}
+	store.touchLocal(local.id);
+	const fd = fs.openSync(targetFile, "r");
+	let head = Buffer.alloc(0);
+	let slice = Buffer.alloc(0);
 	let bytesRead = 0;
 	try {
-		bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+		const headBuf = Buffer.alloc(64);
+		const hn = fs.readSync(fd, headBuf, 0, 64, 0);
+		head = headBuf.subarray(0, hn);
+		const toRead = Math.min(length, st.size - offset);
+		if (toRead > 0) {
+			const buf = Buffer.allocUnsafe(toRead);
+			bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+			slice = bytesRead === toRead ? buf : buf.subarray(0, bytesRead);
+		}
 	} finally {
 		fs.closeSync(fd);
 	}
-	const slice = bytesRead === toRead ? buf : buf.subarray(0, bytesRead);
+	const mediaType = sniffArtifactMime(head, displayName);
 	return {
-		artifactId: rec.id,
-		name: rec.name,
-		mediaType: rec.mediaType,
+		artifactId: local.id,
+		name: displayName,
+		mediaType,
 		offset,
 		dataBase64: slice.toString("base64"),
-		totalBytes: rec.bytes,
-		sha256: rec.sha256,
-		eof: offset + bytesRead >= rec.bytes,
+		totalBytes: st.size,
+		sha256: "",
+		eof: offset + bytesRead >= st.size,
 	};
 }
 
@@ -232,8 +310,9 @@ export async function pullArtifactFromChannel(
 		name: string;
 		mediaType?: string;
 		bytes: number;
-		sha256: string;
+		sha256?: string;
 		inlineBase64?: string;
+		entry?: string;
 	},
 	opts: {
 		scope: ArtifactScope;
@@ -249,8 +328,8 @@ export async function pullArtifactFromChannel(
 	if (!Number.isFinite(part.bytes) || part.bytes < 0 || part.bytes > maxBytes) {
 		throw new PeerError("bad_request", `artifact "${part.name}" exceeds maximum allowed size`);
 	}
-	const expectedSha = part.sha256.toLowerCase();
-	if (!SHA256_HEX_RE.test(expectedSha)) {
+	const expectedSha = typeof part.sha256 === "string" && part.sha256.trim() ? part.sha256.trim().toLowerCase() : "";
+	if (expectedSha && !SHA256_HEX_RE.test(expectedSha)) {
 		throw new PeerError("bad_request", `artifact "${part.name}" has invalid sha256`);
 	}
 
@@ -260,7 +339,7 @@ export async function pullArtifactFromChannel(
 			throw new PeerError("bad_request", `inline artifact "${part.name}" size mismatch`);
 		}
 		const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
-		if (actualSha !== expectedSha) {
+		if (expectedSha && actualSha !== expectedSha) {
 			throw new PeerError("bad_request", `inline artifact "${part.name}" sha256 mismatch`);
 		}
 		return store.stageFromBuffer(buf, {
@@ -276,6 +355,9 @@ export async function pullArtifactFromChannel(
 	const headChunks: Buffer[] = [];
 	let headLen = 0;
 	let received = 0;
+	let expectedBytes = part.bytes;
+	let resolvedName = part.name;
+	let resolvedMime = part.mediaType;
 	const fd = fs.openSync(tmp, "w", 0o600);
 	let closed = false;
 	const closeQuiet = () => {
@@ -290,21 +372,31 @@ export async function pullArtifactFromChannel(
 			opts.signal?.throwIfAborted();
 			const res = await channel.call<A2AArtifactReadResponse>(
 				"a2a.artifact_read",
-				{ artifactId: part.artifactId, offset: received, length: A2A_ARTIFACT_CHUNK_BYTES },
+				{
+					artifactId: part.artifactId,
+					offset: received,
+					length: A2A_ARTIFACT_CHUNK_BYTES,
+					...(part.entry ? { entry: part.entry } : {}),
+				},
 				opts.signal,
 			);
 			if (!res || typeof res.dataBase64 !== "string" || res.offset !== received) {
 				throw new PeerError("bad_request", "malformed a2a.artifact_read chunk response");
 			}
-			if (res.totalBytes !== part.bytes || (res.sha256 && res.sha256.toLowerCase() !== expectedSha)) {
-				throw new PeerError("bad_request", `artifact "${part.name}" metadata mismatch during pull`);
+			if (received === 0 && !expectedSha && Number.isFinite(res.totalBytes) && res.totalBytes >= 0 && res.totalBytes <= maxBytes) {
+				expectedBytes = res.totalBytes;
+				if (res.name) resolvedName = safeArtifactFilename(res.name, resolvedName);
+				if (res.mediaType) resolvedMime = res.mediaType;
+			}
+			if (res.totalBytes !== expectedBytes || (expectedSha && res.sha256 && res.sha256.toLowerCase() !== expectedSha)) {
+				throw new PeerError("bad_request", `artifact "${resolvedName}" metadata mismatch during pull`);
 			}
 			if (res.dataBase64.length > Math.ceil((MAX_A2A_ARTIFACT_CHUNK_BYTES * 4) / 3) + 16) {
 				throw new PeerError("bad_request", "a2a.artifact_read chunk exceeds maximum size");
 			}
 			const chunk = Buffer.from(res.dataBase64, "base64");
-			if (received + chunk.length > part.bytes || received + chunk.length > maxBytes) {
-				throw new PeerError("bad_request", `artifact "${part.name}" exceeded declared size`);
+			if (received + chunk.length > expectedBytes || received + chunk.length > maxBytes) {
+				throw new PeerError("bad_request", `artifact "${resolvedName}" exceeded declared size`);
 			}
 			if (chunk.length > 0) {
 				fs.writeSync(fd, chunk, 0, chunk.length, received);
@@ -316,23 +408,23 @@ export async function pullArtifactFromChannel(
 					headLen += slice.length;
 				}
 			}
-			if (res.eof || received >= part.bytes) break;
+			if (res.eof || received >= expectedBytes) break;
 			if (chunk.length === 0) {
-				throw new PeerError("bad_request", `artifact "${part.name}" transfer stalled (empty non-EOF chunk)`);
+				throw new PeerError("bad_request", `artifact "${resolvedName}" transfer stalled (empty non-EOF chunk)`);
 			}
 		}
 		closeQuiet();
-		if (received !== part.bytes) {
-			throw new PeerError("bad_request", `artifact "${part.name}" truncated (${received}/${part.bytes} bytes)`);
+		if (received !== expectedBytes) {
+			throw new PeerError("bad_request", `artifact "${resolvedName}" truncated (${received}/${expectedBytes} bytes)`);
 		}
 		const actualSha = hash.digest("hex");
-		if (actualSha !== expectedSha) {
-			throw new PeerError("bad_request", `artifact "${part.name}" sha256 mismatch`);
+		if (expectedSha && actualSha !== expectedSha) {
+			throw new PeerError("bad_request", `artifact "${resolvedName}" sha256 mismatch`);
 		}
 		return store.stageFromTempFile(tmp, {
 			...(opts.preserveId ? { id: part.artifactId } : {}),
-			name: part.name,
-			mediaType: part.mediaType,
+			name: resolvedName,
+			mediaType: resolvedMime,
 			head: Buffer.concat(headChunks).subarray(0, 64),
 			bytes: received,
 			sha256: actualSha,

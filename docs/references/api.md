@@ -203,6 +203,7 @@ Manages per-conversation interactive HTML playgrounds, shared JSON state, runtim
 | `GET /agents/<id>/canvas/asset?session=&id=&file=` | Read one relative asset file from a canvas folder as `{ path, mime, hash, data }` (base64) |
 | `POST /agents/<id>/canvas` | `{ session?, open?, activeId? }`: open/close the Canvas tab or switch the active canvas |
 | `POST /agents/<id>/canvas/write` | `{ session?, id?, title?, html?, edits?, state?, open? }`: create, write, or search/replace edit a canvas HTML version |
+| `POST /agents/<id>/canvas/publish` | `{ session?, id, version?, unpublish? }`: pin `publishedVersion` for standalone P2P Canvas shares (or clear it to follow live drafts) |
 | `POST /agents/<id>/canvas/sync` | `{ session?, id, open?, force? }`: sync on-disk `index.html` and asset changes and broadcast live to viewers |
 | `POST /agents/<id>/canvas/import-folder` | `{ session?, sourceDir, title?, id?, open? }`: import an owner-chosen folder containing a root `index.html` into the conversation's canvases |
 | `POST /agents/<id>/canvas/patch` | `{ session?, id, ops }`: apply atomic `set`/`delete`/`merge`/`push` ops to shared `pine.state` |
@@ -310,8 +311,10 @@ Owner-only endpoints for pairing, permissions, LAN discovery, and direct peer ch
 | `GET /peers/chats`, `GET /peers/chat?peer=&agent=&session=`, `POST /peers/chat`, `POST /peers/chat/cancel`, `POST /peers/chat/delete` | List, read, send a direct owner message (`{ peer, agent, session?, text, title?, attachments?, wait? }`, zero local model turns; `wait: false` returns `202` immediately and streams completion on `peer/chat-updated`), cancel an in-flight turn, or delete a persisted peer chat transcript |
 | `GET /peers/stdio` (WebSocket) | Loopback bearer-authenticated stream upgrade used by `pine peer stdio` over SSH |
 | `GET /shares` | List active conversation shares (pending invites, paired guests with live online status, `viewer`/`chat`/`collaborator` role, `ownerPeer` flag, `exposedBoards`, and `availableAgentBoards`; optional `?agent=&session=`) |
-| `POST /shares/invite` | Create a single-use 24 h P2P share link (`https://<service>/#share=<peerId>.<secret>`) for `{ agent, session, role?: "viewer" \| "chat" \| "collaborator" }` |
-| `POST /shares/grant/update` | Change a non-owner guest's role live (`{ id, role: "viewer" \| "chat" \| "collaborator" }`); demotion immediately releases remote board leases and pushes `share.meta` |
+| `POST /shares/invite` | Create a P2P share link (`https://<service>/#share=<peerId>.<secret>`) for `{ agent, session, role?, target?, permanent?, exportable? }` |
+| `POST /shares/grant/update` | Change a non-owner guest's role live (`{ id, role }`); demotion immediately releases remote board leases and pushes `share.meta` |
+| `POST /shares/exportable` | Toggle `exportable` (Fork in Pine) live on an invite or grant (`{ kind: "invite" \| "grant", id, exportable }`) |
+| `POST /shares/remote/fork` | Fork an `exportable` standalone Canvas, Design, or Board share (`{ id, agent? }`) into a fresh local conversation (`share.fork_bundle`) |
 | `POST /shares/room/boards` | Set the room's host-exposed `scope: "agent"` board allowlist (`{ agent, session, boards: string[] }`); unexposing releases collaborator leases and pushes `share.meta` |
 | `POST /shares/invite/revoke`, `POST /shares/grant/revoke`, `POST /shares/stop` | Cancel a pending link (`{ id }`), revoke a paired guest immediately (`{ id }`), or revoke all shares for `{ agent, session }` |
 | `GET /shares/remote/<id>/canvas/{doc,asset}`, `POST /shares/remote/cursor`, `POST /shares/remote/canvas/{write,patch,errors,send}` | Proxy live cursors, on-demand canvas assets, and Canvas mutations from a connected Pine guest tab (`{ shareId, … }`) to the host room |

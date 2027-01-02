@@ -57,6 +57,10 @@ export interface CanvasItem {
 	errorCount: number;
 	/** True when a shared-room guest wrote or edited this canvas; disables host bridges until the owner trusts or overwrites it. */
 	guestModified?: boolean;
+	/** When set, standalone P2P guests see this pinned published version while the owner iterates on newer drafts. */
+	publishedVersion?: number;
+	/** Timestamp when `publishedVersion` was published. */
+	publishedAt?: number;
 }
 
 /** Live host-bridge capabilities available to the currently viewing Canvas frame. */
@@ -216,7 +220,7 @@ export interface SurfaceCursor {
 /** Live Canvas event broadcast to connected clients and shared rooms. */
 export type CanvasUpdateEvent =
 	| { kind: "list"; state: CanvasSessionState }
-	| { kind: "doc"; doc: CanvasDoc; sessionState?: CanvasSessionState; open?: boolean }
+	| { kind: "doc"; doc: CanvasDoc; sessionState?: CanvasSessionState; open?: boolean; publishedChange?: boolean }
 	| { kind: "state"; id: string; rev: number; state: Record<string, unknown>; ops?: CanvasStateOp[]; by: CanvasActor }
 	| { kind: "errors"; id: string; version: number; errors: CanvasError[] }
 	| { kind: "delete"; id: string; state: CanvasSessionState };

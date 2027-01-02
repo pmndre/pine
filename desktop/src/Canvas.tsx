@@ -7,6 +7,7 @@ import {
 	AlertTriangleIcon,
 	CodeIcon,
 	FolderInputIcon,
+	GlobeIcon,
 	Maximize2Icon,
 	Minimize2Icon,
 	PlusIcon,
@@ -75,6 +76,7 @@ export interface CanvasTransport {
 	sendToAgent?: (payload: { id: string; text?: string; data?: unknown; target?: string }) => Promise<unknown>;
 	runResult?: (payload: { runId: string; ok: boolean; value?: unknown; error?: string }) => void;
 	trustCanvas?: (id: string) => Promise<{ doc: CanvasDoc; capabilities: CanvasCapabilities }>;
+	publishCanvas?: (body: { id: string; version?: number; unpublish?: boolean }) => Promise<{ doc: CanvasDoc; state: CanvasSessionState }>;
 	hostFetch?: (req: CanvasHostFetchRequest) => Promise<CanvasHostFetchResponse>;
 	hostExec?: (req: CanvasHostExecRequest) => Promise<CanvasHostExecResponse>;
 	hostFs?: (req: CanvasHostFsRequest) => Promise<CanvasHostFsResponse>;
@@ -139,6 +141,7 @@ export function CanvasSurface({
 	const [reloadKey, setReloadKey] = useState(0);
 	const [capabilities, setCapabilities] = useState<CanvasCapabilities>(EMPTY_CANVAS_CAPABILITIES);
 	const [trusting, setTrusting] = useState(false);
+	const [publishing, setPublishing] = useState(false);
 
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
 	const portRef = useRef<MessagePort | null>(null);
@@ -802,6 +805,98 @@ export function CanvasSurface({
 					</>
 				) : null}
 
+				{doc && transport.mode === "owner" && transport.publishCanvas ? (
+					doc.publishedVersion === doc.version ? (
+						<Popover>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<PopoverTrigger
+											render={
+												<Button
+													variant="secondary"
+													size="xs"
+													disabled={publishing}
+													data-action="canvas-publish"
+													data-published-version={doc.publishedVersion}
+													className="h-6 gap-1 px-2 text-xs"
+												/>
+											}
+										/>
+									}
+								>
+									<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
+									<span>Published v{doc.publishedVersion}</span>
+								</TooltipTrigger>
+								<TooltipContent>Shared guests see published v{doc.publishedVersion}. Click to manage.</TooltipContent>
+							</HoverTooltip>
+							<PopoverContent align="end" className="w-64 p-3 text-xs">
+								<div className="font-medium text-foreground">Published v{doc.publishedVersion}</div>
+								<p className="mt-1 text-muted-foreground">
+									Standalone P2P Canvas guests stay on v{doc.publishedVersion} while you iterate on new drafts.
+								</p>
+								<Button
+									variant="outline"
+									size="xs"
+									disabled={publishing}
+									className="mt-2.5 w-full"
+									onClick={async () => {
+										if (!transport.publishCanvas || publishing) return;
+										setPublishing(true);
+										try {
+											const res = await transport.publishCanvas({ id: doc.id, unpublish: true });
+											setDoc(res.doc);
+											setSessionState(res.state);
+										} catch (e) {
+											setError(e instanceof Error ? e.message : String(e));
+										} finally {
+											setPublishing(false);
+										}
+									}}
+								>
+									Follow live drafts (unpublish)
+								</Button>
+							</PopoverContent>
+						</Popover>
+					) : (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant={doc.publishedVersion !== undefined ? "secondary" : "outline"}
+										size="xs"
+										disabled={publishing}
+										data-action="canvas-publish"
+										data-published-version={doc.publishedVersion}
+										onClick={async () => {
+											if (!transport.publishCanvas || publishing) return;
+											setPublishing(true);
+											try {
+												const res = await transport.publishCanvas({ id: doc.id, version: doc.version });
+												setDoc(res.doc);
+												setSessionState(res.state);
+											} catch (e) {
+												setError(e instanceof Error ? e.message : String(e));
+											} finally {
+												setPublishing(false);
+											}
+										}}
+										className="h-6 gap-1 px-2 text-xs"
+									/>
+								}
+							>
+								<GlobeIcon className="size-3" />
+								<span>{doc.publishedVersion !== undefined ? `Publish v${doc.version}` : "Publish"}</span>
+							</TooltipTrigger>
+							<TooltipContent>
+								{doc.publishedVersion !== undefined
+									? `Draft v${doc.version} — shared guests still see published v${doc.publishedVersion}. Click to publish v${doc.version} live.`
+									: `Pin v${doc.version} as published so future edits stay in draft until published.`}
+							</TooltipContent>
+						</HoverTooltip>
+					)
+				) : null}
+
 				{doc && renderShareControl ? renderShareControl(doc) : null}
 
 				{onToggleFullscreen ? (
@@ -1063,6 +1158,7 @@ export function CanvasPanel({ tab, active = true }: { tab: Tab; active?: boolean
 			sendToAgent: (payload) => api.canvasSend(tab.agent, tab.session, payload),
 			runResult: (payload) => void api.canvasRunResult(tab.agent, tab.session, payload).catch(() => {}),
 			trustCanvas: (id) => api.canvasTrust(tab.agent, tab.session, id),
+			publishCanvas: (body) => api.canvasPublish(tab.agent, tab.session, body),
 			hostFetch: (req) => api.canvasHostFetch(tab.agent, tab.session, req),
 			hostExec: (req) => api.canvasHostExec(tab.agent, tab.session, req),
 			hostFs: (req) => api.canvasHostFs(tab.agent, tab.session, req),
