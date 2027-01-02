@@ -77,6 +77,8 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedia, Video, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { resolveSilentEventGroups, type SilentEventGroup, silentGroupTimeSpan, silentGroupToolSummary } from "./silent-event-groups.ts";
+import { resolveToolMediaGroups, type ToolMediaGroup } from "./tool-media-groups.ts";
+import { ToolMediaGrid } from "@/components/tool-media-grid";
 import { runs, type ToolCallsMode, transcriptItems, workShown } from "./work-runs.ts";
 import { type Bookmark, COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
@@ -245,11 +247,22 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 				) : output || error ? (
 					<Printed sm text={(error ?? output)!} failed={Boolean(error)} />
 				) : null}
-				{(images ?? []).map((id) => (
-					<div className={MEDIA.box.image} key={id}>
-						<ImageLightbox src={media.tool(id, peer)} ariaLabel="Enlarge the picture" />
-					</div>
-				))}
+				{images?.length ? (
+					images.length >= 2 ? (
+						<ToolMediaGrid
+							images={images.map((id) => ({
+								url: media.tool(id, peer),
+								name: `from ${tool}`,
+								tool,
+							}))}
+							showFooter={false}
+						/>
+					) : (
+						<div className={MEDIA.box.image}>
+							<ImageLightbox src={media.tool(images[0], peer)} ariaLabel="Enlarge the picture" />
+						</div>
+					)
+				) : null}
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
 	);
@@ -363,8 +376,11 @@ function workHead(parts: Part[], done: boolean): string {
 type WorkItem = Extract<Item, { t: "work" }>;
 
 /** Keep spoken updates between the groups of calls they describe. Compact and nested silent runs keep one disclosure. */
-function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab?: Tab; where?: Where; single?: boolean }) {
+function Work({ item, tab, where: explicitWhere, single, parts: explicitParts, done: explicitDone, ms: explicitMs }: { item: WorkItem; tab?: Tab; where?: Where; single?: boolean; parts?: Part[]; done?: boolean; ms?: number }) {
 	const mode = useSyncExternalStore(store.subscribe, () => store.toolCalls);
+	const parts = explicitParts ?? item.parts;
+	const done = explicitDone ?? item.done;
+	const ms = explicitMs !== undefined ? explicitMs : item.ms;
 	const rootDir = tab?.kind === "chat" ? (tab.worktree?.path ?? tab.folder ?? tab.workspace ?? store.agent(tab.agent)?.workspace) : undefined;
 	const where: Where = explicitWhere ?? {
 		agent: tab?.agent ?? "",
@@ -372,9 +388,9 @@ function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab
 		folder: tab?.kind === "chat" ? tab.viewFolder : undefined,
 		localFiles: tab?.kind === "chat" ? true : undefined,
 	};
-	if (single || mode === "compact" || !item.parts.some((part) => part.p === "words" && part.text.trim()))
-		return <WorkGroup item={item} parts={item.parts} done={item.done} mode={mode} where={where} rootDir={rootDir} />;
-	const groups = runs(item.parts, 0);
+	if (single || mode === "compact" || !parts.some((part) => part.p === "words" && part.text.trim()))
+		return <WorkGroup item={item} parts={parts} done={done} ms={ms} mode={mode} where={where} rootDir={rootDir} />;
+	const groups = runs(parts, 0);
 	return (
 		<div className="flex min-w-0 flex-col gap-3.5">
 			{groups.map((run, i) =>
@@ -390,7 +406,8 @@ function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab
 						item={item}
 						group={run.key}
 						parts={run.steps.map((step) => step.part)}
-						done={item.done || i < groups.length - 1}
+						done={done || i < groups.length - 1}
+						ms={ms}
 						mode={mode}
 						where={where}
 						rootDir={rootDir}
@@ -402,7 +419,7 @@ function Work({ item, tab, where: explicitWhere, single }: { item: WorkItem; tab
 }
 
 /** Each group folds independently. Only the last one can still be receiving steps. */
-function WorkGroup({ item, parts, done, mode, where, rootDir, group }: { item: WorkItem; parts: Part[]; done: boolean; mode: ToolCallsMode; where: Where; rootDir?: string; group?: string }) {
+function WorkGroup({ item, parts, done, ms, mode, where, rootDir, group }: { item: WorkItem; parts: Part[]; done: boolean; ms?: number; mode: ToolCallsMode; where: Where; rootDir?: string; group?: string }) {
 	// The initial group inherits a manual choice made before the first update arrived.
 	const manual = group === undefined ? item.open : item.openGroups?.[group] ?? (group === "s-1" ? item.open : undefined);
 	const [, redraw] = useState(0);
@@ -421,7 +438,7 @@ function WorkGroup({ item, parts, done, mode, where, rootDir, group }: { item: W
 		);
 	const head = workHead(parts, done) || "working";
 	// Only the entire block has a measured duration, not its individual groups.
-	const description = done ? (group === undefined && item.ms !== undefined ? took(item.ms) : "") : !open && parts.length > shown.length ? "show all" : "";
+	const description = done ? (group === undefined && ms !== undefined ? took(ms) : "") : !open && parts.length > shown.length ? "show all" : "";
 	// While a turn runs, temporarily show compact diffs under the latest 2 non-instruction edit/write calls.
 	const autoPreviewAt = new Set<number>();
 	if (!done) {
@@ -1444,8 +1461,23 @@ function RoomHumanAvatar({ name }: { name: string }) {
 }
 
 /** One item of a conversation, drawn as what it is. */
-export const Row = memo(function Row({ item, tab, last, lastAnswer, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; /** The last settled assistant answer in the conversation (keeps its footer metrics visible at rest). */ lastAnswer?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
-	const body = rowContent(item, tab, last, lastAnswer, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips);
+export const Row = memo(function Row({ item, tab, last, lastAnswer, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, toolMediaGroup, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; /** The last settled assistant answer in the conversation (keeps its footer metrics visible at rest). */ lastAnswer?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; toolMediaGroup?: ToolMediaGroup; toolMediaGroupSig?: string; hideDesignFrameChips?: boolean }) {
+	const body = toolMediaGroup ? (
+		<div className="flex min-w-0 flex-col gap-3" data-item="tool-media-group">
+			{toolMediaGroup.anchorWork ? (
+				<Work
+					item={toolMediaGroup.anchorWork}
+					parts={toolMediaGroup.parts}
+					done={toolMediaGroup.done}
+					ms={toolMediaGroup.ms}
+					tab={tab}
+				/>
+			) : null}
+			<ToolMediaGrid images={toolMediaGroup.images} />
+		</div>
+	) : (
+		rowContent(item, tab, last, lastAnswer, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup, hideDesignFrameChips)
+	);
 	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
 });
 
@@ -1594,13 +1626,13 @@ function rowContent(item: Item, tab: Tab, last?: boolean, lastAnswer?: boolean, 
 			const answerImages = item.images ?? [];
 			const bodyNode = (
 				<>
-					{answerImages.length > 0 ? (
-						<div className="mb-2 flex flex-wrap gap-2">
-							{answerImages.map((img) => (
-								<div className={MEDIA.box.image} key={img.url}>
-									<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
-								</div>
-							))}
+					{answerImages.length >= 2 ? (
+						<ToolMediaGrid images={answerImages} showFooter={false} className="mb-2" />
+					) : answerImages.length === 1 ? (
+						<div className="mb-2">
+							<div className={MEDIA.box.image}>
+								<ImageLightbox src={answerImages[0].url} alt={answerImages[0].name} ariaLabel="Enlarge generated image" />
+							</div>
 						</div>
 					) : null}
 					{item.text ? <Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} /> : null}
@@ -1826,12 +1858,12 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, lastAnswer, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; lastAnswer?: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; hideDesignFrameChips?: boolean }) {
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, lastAnswer, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig, toolMediaGroup, toolMediaGroupSig, hideDesignFrameChips }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; lastAnswer?: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string; toolMediaGroup?: ToolMediaGroup; toolMediaGroupSig?: string; hideDesignFrameChips?: boolean }) {
 	const streamV = useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
 	return (
 		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
-			<Row item={item} v={item.v || v} tab={tab} last={last} lastAnswer={lastAnswer} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} hideDesignFrameChips={hideDesignFrameChips} />
+			<Row item={item} v={item.v || v} tab={tab} last={last} lastAnswer={lastAnswer} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} toolMediaGroup={toolMediaGroup} toolMediaGroupSig={toolMediaGroup ? `${toolMediaGroupSig ?? toolMediaGroup.sig}:${live ? streamV : 0}` : undefined} hideDesignFrameChips={hideDesignFrameChips} />
 		</ChatScrollItem>
 	);
 });
@@ -3044,6 +3076,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const openQTask = tab.kind === "chat" ? store.openQuestions(tab)?.task : undefined;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
 	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
+	const toolMedia = resolveToolMediaGroups(tab.items);
 	const owner = lastOwnerMessage(tab.items);
 	const ownerAnchor = owner >= 0 ? (absorbedInto.get(owner) ?? owner) : -1;
 	// The owner's last message that can be taken back: the one ⇧⌘Z takes back, whose tooltip says so.
@@ -3085,8 +3118,16 @@ export function Conversation({ tab }: { tab: Tab }) {
 		for (const [idx, anchor] of silentEvents.absorbedInto) {
 			if (idx >= visibleStart && anchor < visibleStart) visibleStart = anchor;
 		}
+		for (const [idx, anchor] of toolMedia.absorbedInto) {
+			if (idx >= visibleStart && anchor < visibleStart) visibleStart = anchor;
+		}
 	}
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
+	const resolveRenderedIdx = (idx: number): number => {
+		if (idx < 0) return idx;
+		const abs = toolMedia.absorbedInto.get(visibleStart + idx);
+		return abs !== undefined ? abs - visibleStart : idx;
+	};
 	// Anchor the inline computer preview card right after the latest computer-use work block so the assistant's reply streams below it without pushing the card down.
 	const showComputerPreview = Boolean(chat && !tab.computerPreviewHidden && (tab.computerUse || tab.computerPreviewApp));
 	let computerPreviewAfter = -1;
@@ -3094,13 +3135,16 @@ export function Conversation({ tab }: { tab: Tab }) {
 		for (let idx = visibleItems.length - 1; idx >= 0; idx--) {
 			const it = visibleItems[idx];
 			if (it.t === "work" && it.parts.some((p) => p.p === "tool" && COMPUTER_USE_TOOL.test(p.tool))) {
-				computerPreviewAfter = idx;
+				computerPreviewAfter = resolveRenderedIdx(idx);
 				break;
 			}
 		}
 	}
 	// Latest turn's touched Design frames render as an inline preview card / adaptive Bento, mirroring ComputerPreviewSlot.
-	const designPreview = chat ? selectLatestDesignPreview(visibleItems, tab) : undefined;
+	const rawDesignPreview = chat ? selectLatestDesignPreview(visibleItems, tab) : undefined;
+	const designPreview = rawDesignPreview
+		? { ...rawDesignPreview, anchorAfterIndex: resolveRenderedIdx(rawDesignPreview.anchorAfterIndex) }
+		: undefined;
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
 	const lastOwnerItem = chat && !checkpointIsAnswer && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
 	const stickyConv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
@@ -3264,7 +3308,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 								) : (
 									visibleItems.map((item, idx) => {
 										const i = visibleStart + idx;
-										if (silentEvents.absorbedInto.has(i)) return null;
+										if (silentEvents.absorbedInto.has(i) || toolMedia.absorbedInto.has(i)) return null;
 										if (absorbedInto.has(i)) {
 											return i === checkpoint ? (
 												<ChatScrollItem key={item.id}>
@@ -3273,7 +3317,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 											) : null;
 										}
 										const silentGroup = item.t === "event" ? silentEvents.groups.get(item.id) : undefined;
-										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done) || (item.t === "btw" && item.live) || Boolean(silentGroup?.running);
+										const toolMediaGroup = item.t === "work" || item.t === "media" ? toolMedia.groups.get(item.id) : undefined;
+										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done) || (item.t === "btw" && item.live) || Boolean(silentGroup?.running) || Boolean(toolMediaGroup?.running);
 										const openQ = item.t === "questions" && item.task === openQTask;
 										const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
 										const isLast = (match?.absorbed ? match.answer.id : item.id) === lastOwner;
@@ -3300,6 +3345,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 													seenReceipt={isLast && item.t === "user" ? lastOwnerSeenReceipt : undefined}
 													silentGroup={silentGroup}
 													silentGroupSig={silentGroup?.sig}
+													toolMediaGroup={toolMediaGroup}
+													toolMediaGroupSig={toolMediaGroup?.sig}
 													hideDesignFrameChips={Boolean(
 														designPreview &&
 														item.t === "answer" &&

@@ -32,6 +32,8 @@ import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, Ch
 import { EventRow } from "@/components/event-row";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
+import { ToolMediaGrid } from "@/components/tool-media-grid";
+import { toolMediaLabel } from "./tool-media-groups.ts";
 import { Logo } from "@/components/logo";
 import { Printed } from "@/components/printed";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
@@ -138,9 +140,31 @@ const GuestToolCall = memo(function GuestToolCall({ entry }: { entry: GuestShare
 			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent className="flex flex-col gap-2">
 				{result ? <Printed sm text={result} failed={status === "fail"} /> : null}
-				{images.map((ref) => (
-					<SharedMedia key={ref} src={guestMediaUrl(ref)} kind={mediaKind(ref)} ariaLabel="Enlarge image" />
-				))}
+				{(() => {
+					const imageRefs = images.filter((ref) => mediaKind(ref) === "image");
+					const otherRefs = images.filter((ref) => mediaKind(ref) !== "image");
+					const label = toolMediaLabel(entry.subject);
+					return (
+						<>
+							{imageRefs.length >= 2 ? (
+								<ToolMediaGrid
+									images={imageRefs.map((ref) => ({
+										url: guestMediaUrl(ref),
+										name: entry.tool ? `from ${entry.tool}` : "Tool image",
+										label,
+										tool: entry.tool,
+									}))}
+									showFooter={false}
+								/>
+							) : (
+								imageRefs.map((ref) => <SharedMedia key={ref} src={guestMediaUrl(ref)} kind="image" ariaLabel="Enlarge image" />)
+							)}
+							{otherRefs.map((ref) => (
+								<SharedMedia key={ref} src={guestMediaUrl(ref)} kind={mediaKind(ref)} ariaLabel="Enlarge image" />
+							))}
+						</>
+					);
+				})()}
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
 	);

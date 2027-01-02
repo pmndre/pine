@@ -6,6 +6,7 @@
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
 import { type ToolCallsMode, transcriptItems } from "./work-runs.ts";
+import { toolMediaLabel } from "./tool-media-groups.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type A2ATask, type A2ATaskArtifactUpdateEvent, type A2ATaskStatusUpdateEvent, type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationArtifactMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type InstructionScope, instructionUpdateKey, type KeptQuestion, type MemoryUpdate, normalizeInstructionUpdates, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type ToolEditDiff, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo } from "./api.ts";
@@ -239,7 +240,7 @@ export type Item = Base &
 		/** The questions a turn asked the owner (its `question` calls), by their place in the turn. */
 		| { t: "questions"; task: number; agent: string; asked: AskedQuestion[] }
 		| { t: "steps"; task: number; items: Todo[] }
-		| { t: "media"; name: string; url: string; kind: "image" | "video" | "audio" }
+		| { t: "media"; name: string; url: string; kind: "image" | "video" | "audio"; tool?: string; label?: string }
 		| { t: "goal"; goal: GoalInfo; full?: boolean }
 		| { t: "swarm"; swarm: SwarmInfo; full?: boolean }
 		| { t: "btw"; btwId: string; question: string; text: string; live: boolean; model?: string; error?: string; at: number }
@@ -16586,7 +16587,19 @@ export class Store extends Model {
 					if (images.length) {
 						// A picture a tool returned is for the owner: it stands where it happened, not folded away.
 						this.endWork(tab, at);
-						for (const id of images) tab.add({ t: "media", kind: "image", name: `from ${p.tool}`, url: media.tool(id, tab.peerName) });
+						const toolName = typeof p.tool === "string" && p.tool ? p.tool : undefined;
+						const label = toolMediaLabel(part.subject);
+						const name = label ? `${label} · from ${p.tool}` : `from ${p.tool}`;
+						for (const id of images) {
+							tab.add({
+								t: "media",
+								kind: "image",
+								name,
+								...(toolName ? { tool: toolName } : {}),
+								...(label ? { label } : {}),
+								url: media.tool(id, tab.peerName),
+							});
+						}
 					}
 					tab.codeTick++;
 				}
