@@ -117,7 +117,7 @@ import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, restoreAttachments, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
-import { maybeSilent, silent } from "./silent.ts";
+import { maybeSilent, silent, stripGoalMarkers, stripLeadingGoalMarkers } from "./silent.ts";
 import { buildRegenerateTitlePrompt, CHAT_TITLE_NOTE, chatTitleRefreshNote, createReplyStreamFilter, fallbackReplySuggestion, hasTitleSubstance, normalizeChatTitle, normalizeReplySuggestion, splitReplySuggestion, type StoredTitle, type TitleAction, titleCheck } from "./reply-suggest.ts";
 import { attachedFiles } from "./attached.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
@@ -4003,7 +4003,7 @@ export class AgentManager {
 				for (const part of m.content) {
 					if (part.type === "thinking" && part.thinking) entries.push({ kind: "thinking", text: truncate(String(part.thinking), 4000) });
 					else if (part.type === "text" && part.text) {
-						const cleaned = splitReplySuggestion(String(part.text)).text;
+						const cleaned = splitReplySuggestion(stripGoalMarkers(String(part.text))).text;
 						if (cleaned && !silent(cleaned)) entries.push({ kind: "text", text: truncate(cleaned, 20_000) });
 					}
 					else if (part.type === "toolCall") {
@@ -8941,14 +8941,14 @@ export class AgentManager {
 				if (pendingThought) this.publishLive(task, `agent/${agent.id}/thinking`, { ...ids, text: pendingThought }, live_);
 				pendingThought = "";
 				if (ended && !spoke) {
-					const { text: cleaned } = splitReplySuggestion(pendingText);
-					if (silent(cleaned)) {
+					const { text: cleaned } = splitReplySuggestion(stripGoalMarkers(pendingText));
+					if (silent(cleaned) || silent(pendingText)) {
 						pendingText = "";
 						replyFilter.reset();
 					}
 				}
 				if (pendingText && (spoke || ended || !maybeSilent(pendingText))) {
-					replyFilter.push(pendingText);
+					replyFilter.push(spoke ? pendingText : stripLeadingGoalMarkers(pendingText));
 					pendingText = "";
 				}
 				const chunk = replyFilter.take(ended);
@@ -9144,7 +9144,7 @@ export class AgentManager {
 						ctx.errored = false;
 						live!.steering = live!.steering.filter((x) => !x.read);
 						if (e.message.stopReason !== "toolUse") {
-							const said = assistantTextOf(e.message);
+							const said = stripGoalMarkers(assistantTextOf(e.message));
 							if (said.trim() && !silent(said)) replyBeforeSteer = replyBeforeSteer ? `${replyBeforeSteer}\n\n${said}` : said;
 						}
 					} else if (e.message.stopReason === "error") {
@@ -9515,10 +9515,17 @@ export class AgentManager {
 			let extractedSuggestion: string | undefined;
 			let extractedTitle: string | undefined;
 			if (status === "done" && !compacted) {
-				const split = splitReplySuggestion(text);
+				const rawText = text;
+				const split = splitReplySuggestion(stripGoalMarkers(text));
 				text = split.text;
 				extractedSuggestion = split.suggestion;
 				extractedTitle = split.title;
+				// Bare goal-control marker(s) with no visible text stay silent (never fail owesAnswer or render "(no answer)").
+				if (!text.trim() && silent(rawText)) {
+					text = rawText.trim();
+					extractedSuggestion = undefined;
+					extractedTitle = undefined;
+				}
 			}
 			const acpNoticeOnly = this.isAcp(live) ? this.acp.takeNoticeOnly(piSessionId(live.session)) : undefined;
 			const settledBoard = task.meta.boardTask !== undefined && !this.boards.heldBy(task.id).some((item) => item.id === task.meta.boardTask);
@@ -12097,21 +12104,22 @@ export class AgentManager {
 			if (turn.kind === "join" || turn.kind === "notice") continue;
 			if (turn.kind === "guest") {
 				const imgTag = turn.images.length ? ` [${turn.images.length === 1 ? "attached image" : `${turn.images.length} attached images`}]` : "";
-				lines.push(`- guest "${turn.participant?.name ?? "guest"}": ${truncate(turn.prompt, 800)}${imgTag}`);
+				lines.push(`- guest "${turn.participant?.name ?? "guest"}": ${indentBullet(truncate(turn.prompt, 800))}${imgTag}`);
 				continue;
 			}
 			if (turn.kind === "room") {
-				lines.push(`- ${opts.hostName}: ${truncate(turn.prompt, 800)}`);
+				lines.push(`- ${opts.hostName}: ${indentBullet(truncate(turn.prompt, 800))}`);
 				continue;
 			}
-			if (turn.prompt) lines.push(`- ${opts.hostName}: ${truncate(turn.prompt, 800)}`);
-			const replyText = turn.answer || turn.entries.filter((e) => e.kind === "text" && e.text).map((e) => e.text!).join("");
+			if (turn.prompt) lines.push(`- ${opts.hostName}: ${indentBullet(truncate(turn.prompt, 800))}`);
+			const rawReply = turn.answer || turn.entries.filter((e) => e.kind === "text" && e.text).map((e) => e.text!).join("");
+			const replyText = rawReply && !silent(rawReply) ? stripGoalMarkers(rawReply).trim() : "";
 			const imgCount = (turn.answerImages?.length ?? 0) + turn.entries.reduce((n, e) => n + (e.images?.length ?? 0), 0);
 			const imgTag = imgCount > 0 ? `[shared ${imgCount === 1 ? "an image" : `${imgCount} images`}]` : "";
 			const combined = replyText && imgTag ? `${imgTag} ${truncate(replyText, 2400)}` : replyText ? truncate(replyText, 2400) : imgTag;
 			if (combined) {
 				const who = turn.responder?.name ?? opts.snapshot?.agent.id ?? "agent";
-				lines.push(`- ${who}: ${combined}`);
+				lines.push(`- ${who}: ${indentBullet(combined)}`);
 			}
 		}
 		const recap = lines.length ? tailLines(lines, 6000) : "";
@@ -12807,26 +12815,26 @@ export class AgentManager {
 				const mediaCount = t.meta?.shareMedia?.length ?? 0;
 				const mediaTag = mediaCount > 0 ? `[${mediaCount === 1 ? "attached image" : `${mediaCount} attached images`}]` : "";
 				const content = body && mediaTag ? `${truncate(body, 500)} ${mediaTag}` : body ? truncate(body, 500) : mediaTag;
-				if (content) lines.push(`- guest "${t.meta?.participant?.name ?? "guest"}": ${content}`);
+				if (content) lines.push(`- guest "${t.meta?.participant?.name ?? "guest"}": ${indentBullet(content)}`);
 				continue;
 			}
 			if (t.kind === "room") {
-				lines.push(`- owner (to room): ${truncate(t.prompt, 500)}`);
+				lines.push(`- owner (to room): ${indentBullet(truncate(t.prompt, 500))}`);
 				continue;
 			}
 			const rawAsked = typeof t.meta?.body === "string" && t.meta.body ? t.meta.body : t.prompt;
 			const asked = stripMeta(rawAsked);
 			const imgTag = t.meta?.images?.length ? `[${t.meta.images.length === 1 ? "attached image" : `${t.meta.images.length} attached images`}]` : "";
 			const askedLine = asked && imgTag ? `${truncate(asked, 500)} ${imgTag}` : asked ? truncate(asked, 500) : imgTag;
-			if (askedLine) lines.push(`- owner: ${askedLine}`);
+			if (askedLine) lines.push(`- owner: ${indentBullet(askedLine)}`);
 			if (t.status === "done") {
-				const ans = t.result && !silent(t.result) && !/^steered into task #\d+$/.test(t.result.trim()) ? t.result : "";
+				const ans = t.result && !silent(t.result) && !/^steered into task #\d+$/.test(t.result.trim()) ? stripGoalMarkers(t.result).trim() : "";
 				const toolImgCount = t.meta?.toolImages?.length ?? 0;
 				const toolImgTag = toolImgCount > 0 ? `[shared ${toolImgCount === 1 ? "an image" : `${toolImgCount} images`}]` : "";
 				const combined = ans && toolImgTag ? `${toolImgTag} ${truncate(ans, 1200)}` : ans ? truncate(ans, 1200) : toolImgTag;
 				if (combined) {
 					const who = t.meta?.responder ? `${t.meta.responder.name}${t.meta.responder.hostName ? ` (${t.meta.responder.hostName})` : ""}` : agentId;
-					lines.push(`- ${who}: ${combined}`);
+					lines.push(`- ${who}: ${indentBullet(combined)}`);
 				}
 			}
 		}
@@ -17028,6 +17036,9 @@ function tailText(text: string, maxChars: number): string {
 	const clean = nl >= 0 && nl < maxChars / 2 ? sliced.slice(nl + 1) : sliced;
 	return `…\n${clean}`;
 }
+
+/** Indent continuation lines in replayed room transcript bullets so embedded `/goal` or slash lines never sit at column 0. */
+export const indentBullet = (s: string): string => s.replace(/\r?\n/g, "\n  ");
 
 /** Join `lines` keeping as many of the newest lines as fit within `maxChars`. */
 function tailLines(lines: string[], maxChars: number): string {

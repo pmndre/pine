@@ -3,6 +3,7 @@
 // sentences, detects spoken language, and formats remote messages, questions, and approval alerts.
 
 import type { VoiceModelsState } from "./bridge.ts";
+import { silent } from "../../src/silent.ts";
 import { toCardinal as n2ar } from "n2words/ar";
 import { toCardinal as n2cs } from "n2words/cs";
 import { toCardinal as n2da } from "n2words/da";
@@ -311,7 +312,7 @@ function punctuateConsecutiveListItems(text: string): string {
 /** Clean a fragment of markdown prose into plain speakable text for an on-device TTS engine. */
 export function stripForSpeech(raw: string): string {
 	const trimmed = raw.trim();
-	if (!trimmed || trimmed === "NO_REPLY") return "";
+	if (!trimmed || silent(trimmed)) return "";
 
 	const s = punctuateConsecutiveListItems(
 		trimmed
@@ -355,7 +356,7 @@ export function stripForSpeech(raw: string): string {
 		.replace(/\s+([,.])/g, "$1")
 		.trim();
 
-	if (s === "NO_REPLY") return "";
+	if (silent(s)) return "";
 	return s;
 }
 

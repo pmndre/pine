@@ -6,7 +6,7 @@
 // leaving the raw pi session untouched so the next turn keeps its full KV-cache prefix.
 // Pure and Node-free.
 
-import { silent } from "./silent.ts";
+import { isPartialGoalMarker, matchGoalMarkerAt, silent } from "./silent.ts";
 
 const DIRECTIVE_TAGS = [
 	{ kind: "next", open: "<pine-next>", close: "</pine-next>" },
@@ -256,7 +256,13 @@ function parseDirectiveTail(
 			pos = closeIdx + matched.close.length;
 			continue;
 		}
-		if (allowPartialPrefix && DIRECTIVE_TAGS.some((t) => t.open.startsWith(rest.slice(pos)))) {
+		const markerLen = matchGoalMarkerAt(rest.slice(pos));
+		if (markerLen > 0) {
+			sawTag = true;
+			pos += markerLen;
+			continue;
+		}
+		if (allowPartialPrefix && (DIRECTIVE_TAGS.some((t) => t.open.startsWith(rest.slice(pos))) || isPartialGoalMarker(rest.slice(pos)))) {
 			return { valid: true, sawTag, suggestion, title };
 		}
 		return { valid: false, sawTag };
@@ -265,13 +271,15 @@ function parseDirectiveTail(
 	return { valid: sawTag, sawTag, suggestion, title };
 }
 
-/** Find the earliest opening tag index in `line` at or after `from`, or -1. */
+/** Find the earliest opening tag or goal-marker index in `line` at or after `from`, or -1. */
 function findNextTagOpen(line: string, from: number): number {
 	let best = -1;
 	for (const tag of DIRECTIVE_TAGS) {
 		const idx = line.indexOf(tag.open, from);
 		if (idx >= 0 && (best < 0 || idx < best)) best = idx;
 	}
+	const commentIdx = line.indexOf("<!--", from);
+	if (commentIdx >= 0 && (best < 0 || commentIdx < best)) best = commentIdx;
 	return best;
 }
 
@@ -281,7 +289,7 @@ function splitAtFence(
 	initialAtLineStart: boolean,
 	initialPartialLine = "",
 ): { text: string; suggestion?: string; title?: string } {
-	if (!DIRECTIVE_TAGS.some((t) => text.includes(t.open))) return { text };
+	if (!text.includes("<!--") && !DIRECTIVE_TAGS.some((t) => text.includes(t.open))) return { text };
 	const fence: FenceState = { ...initialFence };
 	const spans = splitLines(text, initialAtLineStart);
 	for (const span of spans) {
@@ -413,7 +421,7 @@ export function createReplyStreamFilter(): ReplyStreamFilter {
 				}
 				if (isLast) {
 					const lt = span.text.lastIndexOf("<");
-					if (lt >= 0 && DIRECTIVE_TAGS.some((t) => t.open.startsWith(span.text.slice(lt)))) {
+					if (lt >= 0 && (DIRECTIVE_TAGS.some((t) => t.open.startsWith(span.text.slice(lt))) || isPartialGoalMarker(span.text.slice(lt)))) {
 						const ownLine = span.atLineStart && /^[ \t]*$/.test(span.text.slice(0, lt));
 						return ownLine ? (holdCandidate ?? newlineStartBefore(span.start)) : inlineHoldBefore(span.start + lt);
 					}
