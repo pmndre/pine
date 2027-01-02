@@ -1,6 +1,6 @@
 {
 	"v": 1,
-	"lastSha": "54092d34",
+	"lastSha": "8447237f",
 	"ages": [
 		{
 			"id": "I",
@@ -103,6 +103,12 @@
 			"date": "2027-01-01",
 			"label": "Simulators",
 			"pr": 933,
+			"author": "Paul Henschel"
+		},
+		{
+			"date": "2027-01-02",
+			"label": "Canvas WASM",
+			"pr": 957,
 			"author": "Paul Henschel"
 		}
 	],
