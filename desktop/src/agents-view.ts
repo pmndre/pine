@@ -3,6 +3,7 @@
 // task text, and MCP/skill fleet wiring. No React, no DOM.
 import type { AgentInfo, BoardView, Conversation, GoalInfo, SwarmInfo, Todo } from "./api.ts";
 import type { Tab } from "./model.ts";
+import { matchesAllWords } from "./search.ts";
 import { deriveSegments, type SessionSegmentTone } from "./sessions-view.ts";
 import { baseName, oneLine, short } from "./text.ts";
 import type { Holdings } from "./view-state.ts";
@@ -591,4 +592,51 @@ export function inTime(targetMs: number, now: number): string {
 	if (d < 3_600_000) return `in ${Math.round(d / 60_000)}m`;
 	if (d < 86_400_000) return `in ${Math.round(d / 3_600_000)}h`;
 	return `in ${Math.round(d / 86_400_000)}d`;
+}
+
+/** Case-insensitive multi-word match across an agent card's identity, work, conversations, triggers, boards, and capabilities. */
+export function matchesAgentCard(agent: AgentOpCard, query: string, boardsById?: ReadonlyMap<number, BoardOpCard>): boolean {
+	if (!query.trim()) return true;
+	const fields: Array<string | undefined> = [
+		agent.id,
+		agent.main ? "main" : undefined,
+		agent.description,
+		agent.mode,
+		agent.heldMode,
+		agent.modelLabel,
+		agent.thinking,
+		agent.status,
+		...agent.sources,
+		...agent.schedules,
+		...agent.servers,
+		...agent.skills,
+	];
+	for (const w of agent.activeWork) {
+		fields.push(
+			w.label,
+			w.conversationTitle,
+			w.session,
+			w.origin,
+			w.doingText,
+			w.worktreeBranch,
+			w.ask?.summary,
+			w.ask?.tool,
+			w.error,
+			w.steps?.current,
+			w.swarm?.objective,
+			w.goal?.objective,
+		);
+		for (const c of w.children) fields.push(c.agent, c.label, c.doingText);
+		for (const call of w.recentCalls) fields.push(call.tool, call.subject);
+	}
+	for (const r of agent.recentRuns) fields.push(r.label, r.session, r.error);
+	for (const c of agent.conversations) fields.push(c.title, c.session, c.worktreeBranch);
+	if (boardsById) {
+		for (const bid of agent.boardIds) {
+			const b = boardsById.get(bid);
+			if (!b) continue;
+			fields.push(b.label, b.session, ...b.tasks.map((t) => t.text));
+		}
+	}
+	return matchesAllWords(query, ...fields);
 }

@@ -17,6 +17,7 @@ import {
 	LayoutTemplateIcon,
 	MessageSquareTextIcon,
 	RadioIcon,
+	SearchIcon,
 	ShieldAlertIcon,
 	SquareTerminalIcon,
 	XIcon,
@@ -27,7 +28,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { DesignFrameThumbnail } from "@/components/design-chip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -36,10 +37,12 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { api, media, mediaSrcSet, mediaVariant } from "./api.ts";
 import { PREVIEWS, store, useModel } from "./model.ts";
+import { highlightSegments } from "./search.ts";
 import {
 	buildSessionCards,
 	formatElapsed,
 	type ImpressionTile,
+	matchesSessionCard,
 	type SessionCardData,
 	type SessionFilter,
 	type SessionIdentity,
@@ -860,11 +863,31 @@ const STATUS_TONE_CLASS = {
 	good: "text-add",
 } as const;
 
+function MatchText({ text, query }: { text: string; query?: string }) {
+	if (!query) return <>{text}</>;
+	const parts = highlightSegments(text, query);
+	if (parts.length === 1 && !parts[0].hit) return <>{text}</>;
+	return (
+		<>
+			{parts.map((p, i) =>
+				p.hit ? (
+					<mark key={i} className="rounded-[2px] bg-(--find-match) px-0.5 text-(--find-match-ink)">
+						{p.text}
+					</mark>
+				) : (
+					<span key={i}>{p.text}</span>
+				),
+			)}
+		</>
+	);
+}
+
 const SessionCard = memo(function SessionCard({
 	card,
 	selected,
 	now,
 	frameTick,
+	highlight,
 	staticPreviewSrc,
 	onSelect,
 	onOpen,
@@ -874,6 +897,7 @@ const SessionCard = memo(function SessionCard({
 	selected: boolean;
 	now: number;
 	frameTick: number;
+	highlight?: string;
 	staticPreviewSrc?: string;
 	onSelect: () => void;
 	onOpen: () => void;
@@ -987,16 +1011,18 @@ const SessionCard = memo(function SessionCard({
 			<div className="flex min-w-0 flex-col gap-0.5 px-0.5">
 				<div className="flex min-w-0 items-center gap-1.5">
 					<span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={card.title}>
-						{card.title}
+						<MatchText text={card.title} query={highlight} />
 					</span>
 					<span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-faint">
 						<AgentAvatar agent={{ id: card.agent, color: card.agentColor, initials: card.agentInitials, main: card.agentMain }} size="xs" />
-						<span className="max-w-18 truncate">{card.agent}</span>
+						<span className="max-w-18 truncate">
+							<MatchText text={card.agent} query={highlight} />
+						</span>
 					</span>
 				</div>
 				<div className="flex min-w-0 items-center justify-between gap-2 text-[11.5px]">
 					<span className={cn("min-w-0 truncate", STATUS_TONE_CLASS[card.statusTone])} title={card.statusText}>
-						{card.statusText}
+						<MatchText text={card.statusText} query={highlight} />
 					</span>
 					{elapsed !== undefined ? (
 						<span className="shrink-0 text-[11px] text-faint tabular-nums">{formatElapsed(elapsed)}</span>
@@ -1017,9 +1043,13 @@ const SessionCard = memo(function SessionCard({
 				<div data-slot="session-identity" className="flex items-center justify-between gap-2 border-t border-line-soft px-0.5 pt-1 text-[10px] text-faint">
 					<span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[9.5px] tracking-wider">
 						<SessionSigil bits={card.identity.bits} tone={card.identity.tone} />
-						<span>{card.identity.code}</span>
+						<span><MatchText text={card.identity.code} query={highlight} /></span>
 					</span>
-					{card.identity.kindLabel ? <span className="min-w-0 truncate">{card.identity.kindLabel}</span> : null}
+					{card.identity.kindLabel ? (
+						<span className="min-w-0 truncate">
+							<MatchText text={card.identity.kindLabel} query={highlight} />
+						</span>
+					) : null}
 				</div>
 			) : null}
 		</article>
@@ -1055,6 +1085,9 @@ export interface SessionsGridProps {
 	onFilterChange?: (filter: SessionFilter) => void;
 	agentFilter?: string;
 	onAgentFilterChange?: (agent: string) => void;
+	searchQuery?: string;
+	onSearchQueryChange?: (query: string) => void;
+	onMatchSummary?: (summary: { shown: number; total: number }) => void;
 	selectedKey?: string;
 	loading?: boolean;
 	now?: number;
@@ -1074,6 +1107,9 @@ export function SessionsGrid({
 	onFilterChange,
 	agentFilter: controlledAgentFilter,
 	onAgentFilterChange,
+	searchQuery: controlledSearchQuery,
+	onSearchQueryChange,
+	onMatchSummary,
 	selectedKey,
 	loading = false,
 	now = Date.now(),
@@ -1085,9 +1121,13 @@ export function SessionsGrid({
 }: SessionsGridProps) {
 	const [localFilter, setLocalFilter] = useState<SessionFilter>("all");
 	const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
+	const [localSearchQuery, setLocalSearchQuery] = useState("");
 	const filter = controlledFilter ?? localFilter;
 	const rawAgentFilter = controlledAgentFilter ?? localAgentFilter;
 	const agentFilter = rawAgentFilter !== "all" && agents.length > 0 && !agents.some((a) => a.id === rawAgentFilter) ? "all" : rawAgentFilter;
+	const searchQuery = controlledSearchQuery ?? localSearchQuery;
+	const trimmedQuery = searchQuery.trim();
+	const searching = trimmedQuery.length > 0;
 	const setFilter = (next: SessionFilter) => {
 		if (onFilterChange) onFilterChange(next);
 		else setLocalFilter(next);
@@ -1096,20 +1136,49 @@ export function SessionsGrid({
 		if (onAgentFilterChange) onAgentFilterChange(next);
 		else setLocalAgentFilter(next);
 	};
+	const setSearchQuery = (next: string) => {
+		if (onSearchQueryChange) onSearchQueryChange(next);
+		else setLocalSearchQuery(next);
+	};
 
-	const visible = useMemo(() => {
-		return cards.filter((c) => {
-			if (agentFilter !== "all" && c.agent !== agentFilter) return false;
-			if (filter === "active") return c.running;
-			if (filter === "needs") return c.category === "needs";
-			if (filter === "done") return c.category === "done";
-			return true;
-		});
-	}, [cards, filter, agentFilter]);
+	const agentScoped = useMemo(
+		() => (agentFilter === "all" ? cards : cards.filter((c) => c.agent === agentFilter)),
+		[cards, agentFilter],
+	);
+
+	const queryScoped = useMemo(
+		() => (searching ? agentScoped.filter((c) => matchesSessionCard(c, trimmedQuery)) : agentScoped),
+		[agentScoped, searching, trimmedQuery],
+	);
+
+	const matchesFilter = (c: SessionCardData) => {
+		if (filter === "active") return c.running;
+		if (filter === "needs") return c.category === "needs";
+		if (filter === "done") return c.category === "done";
+		return true;
+	};
+
+	const visible = useMemo(() => queryScoped.filter(matchesFilter), [queryScoped, filter]);
+	const filterScopedTotal = useMemo(() => agentScoped.filter(matchesFilter).length, [agentScoped, filter]);
+
+	const tabCounts = useMemo(() => {
+		if (!searching && agentFilter === "all") return stats;
+		return {
+			all: queryScoped.length,
+			active: queryScoped.filter((c) => c.running).length,
+			needs: queryScoped.filter((c) => c.category === "needs").length,
+			done: queryScoped.filter((c) => c.category === "done").length,
+		};
+	}, [searching, agentFilter, queryScoped, stats]);
+
+	useEffect(() => {
+		onMatchSummary?.({ shown: visible.length, total: filterScopedTotal });
+	}, [onMatchSummary, visible.length, filterScopedTotal]);
 
 	const activeCards = useMemo(() => visible.filter((c) => c.category !== "done"), [visible]);
 	const recentCards = useMemo(() => visible.filter((c) => c.category === "done"), [visible]);
 	const splitGroups = filter === "all" && activeCards.length > 0 && recentCards.length > 0;
+	const hasNarrowFilter = filter !== "all" || agentFilter !== "all";
 
 	const agentOptions = useMemo(
 		() => [{ value: "all", label: "All agents" }, ...agents.map((a) => ({ value: a.id, label: a.id }))],
@@ -1130,18 +1199,18 @@ export function SessionsGrid({
 					onValueChange={(next) => next[0] && setFilter(next[0] as SessionFilter)}
 				>
 					<ToggleGroupItem value="all" className="h-6 gap-1 px-2 text-xs">
-						All <span className="text-[10.5px] text-faint tabular-nums">{stats.all}</span>
+						All <span className="text-[10.5px] text-faint tabular-nums">{tabCounts.all}</span>
 					</ToggleGroupItem>
 					<ToggleGroupItem value="active" className="h-6 gap-1 px-2 text-xs">
-						Active <span className="text-[10.5px] text-faint tabular-nums">{stats.active}</span>
+						Active <span className="text-[10.5px] text-faint tabular-nums">{tabCounts.active}</span>
 					</ToggleGroupItem>
-					{stats.needs > 0 || filter === "needs" ? (
+					{tabCounts.needs > 0 || filter === "needs" ? (
 						<ToggleGroupItem value="needs" className="h-6 gap-1 px-2 text-xs">
-							Needs you <span className="text-[10.5px] text-warn-ink tabular-nums">{stats.needs}</span>
+							Needs you <span className="text-[10.5px] text-warn-ink tabular-nums">{tabCounts.needs}</span>
 						</ToggleGroupItem>
 					) : null}
 					<ToggleGroupItem value="done" className="h-6 gap-1 px-2 text-xs">
-						Done <span className="text-[10.5px] text-faint tabular-nums">{stats.done}</span>
+						Done <span className="text-[10.5px] text-faint tabular-nums">{tabCounts.done}</span>
 					</ToggleGroupItem>
 				</ToggleGroup>
 
@@ -1216,15 +1285,46 @@ export function SessionsGrid({
 						<Empty className="py-10">
 							<EmptyHeader>
 								<EmptyMedia variant="icon">
-									{filter === "all" ? <LayoutGridIcon /> : <MessageSquareTextIcon />}
+									{searching ? <SearchIcon /> : filter === "all" ? <LayoutGridIcon /> : <MessageSquareTextIcon />}
 								</EmptyMedia>
-								<EmptyTitle>{filter === "all" ? "No sessions yet" : `No ${filter === "needs" ? "sessions waiting on you" : `${filter} sessions`}`}</EmptyTitle>
+								<EmptyTitle>
+									{searching
+										? "No matching sessions"
+										: filter === "all" && agentFilter === "all"
+											? "No sessions yet"
+											: `No ${filter === "needs" ? "sessions waiting on you" : filter === "all" ? "sessions" : `${filter} sessions`}${agentFilter !== "all" ? ` for ${agentFilter}` : ""}`}
+								</EmptyTitle>
 								<EmptyDescription>
-									{filter === "all"
-										? "Start a conversation or run a task and its live preview will appear here."
-										: "Switch back to All to see your other sessions."}
+									{searching
+										? `No ${filter === "needs" ? "sessions waiting on you" : filter === "all" ? "sessions" : `${filter} sessions`}${agentFilter !== "all" ? ` for ${agentFilter}` : ""} match “${trimmedQuery}”.`
+										: filter === "all" && agentFilter === "all"
+											? "Start a conversation or run a task and its live preview will appear here."
+											: "Switch back to All to see your other sessions."}
 								</EmptyDescription>
 							</EmptyHeader>
+							{searching || hasNarrowFilter ? (
+								<EmptyContent className="flex-row justify-center gap-2">
+									{searching ? (
+										<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => setSearchQuery("")}>
+											Clear search
+										</Button>
+									) : null}
+									{hasNarrowFilter ? (
+										<Button
+											variant={searching ? "ghost" : "outline"}
+											size="sm"
+											data-empty-action="reset-filters"
+											onClick={() => {
+												if (searching) setSearchQuery("");
+												setFilter("all");
+												setAgentFilter("all");
+											}}
+										>
+											{searching ? "Reset filters" : "Show all"}
+										</Button>
+									) : null}
+								</EmptyContent>
+							) : null}
 						</Empty>
 					) : splitGroups ? (
 						<>
@@ -1244,6 +1344,7 @@ export function SessionsGrid({
 											selected={selectedKey === card.key}
 											now={now}
 											frameTick={frameTick}
+											highlight={trimmedQuery || undefined}
 											staticPreviewSrc={staticPreviewSrcs?.[card.key]}
 											onSelect={() => onSelect(card)}
 											onOpen={() => onOpen(card)}
@@ -1264,6 +1365,7 @@ export function SessionsGrid({
 											selected={selectedKey === card.key}
 											now={now}
 											frameTick={frameTick}
+											highlight={trimmedQuery || undefined}
 											staticPreviewSrc={staticPreviewSrcs?.[card.key]}
 											onSelect={() => onSelect(card)}
 											onOpen={() => onOpen(card)}
@@ -1282,6 +1384,7 @@ export function SessionsGrid({
 									selected={selectedKey === card.key}
 									now={now}
 									frameTick={frameTick}
+									highlight={trimmedQuery || undefined}
 									staticPreviewSrc={staticPreviewSrcs?.[card.key]}
 									onSelect={() => onSelect(card)}
 									onOpen={() => onOpen(card)}
@@ -1310,6 +1413,9 @@ export function SessionsView({
 	seeded,
 	colorOf,
 	selectedJobId,
+	searchQuery = "",
+	onSearchQueryChange,
+	onMatchSummary,
 	onSelectJob,
 	onSelectAgent,
 }: {
@@ -1318,6 +1424,9 @@ export function SessionsView({
 	seeded: boolean;
 	colorOf: (agent: string) => string;
 	selectedJobId?: number;
+	searchQuery?: string;
+	onSearchQueryChange?: (query: string) => void;
+	onMatchSummary?: (summary: { shown: number; total: number }) => void;
 	onSelectJob: (jobId: number) => void;
 	onSelectAgent: (agent: string) => void;
 }) {
@@ -1444,9 +1553,16 @@ export function SessionsView({
 		return () => window.clearInterval(id);
 	}, [anyLiveVisual, s.focused]);
 
+	// Hydrate either the active search matches (so older sessions found via search load previews) or the top recent cards.
+	const hydrateTargets = useMemo(() => {
+		const trimmed = searchQuery.trim();
+		const base = trimmed ? cards.filter((c) => matchesSessionCard(c, trimmed)) : cards;
+		return base.slice(0, MAX_FETCH_CARDS);
+	}, [cards, searchQuery]);
+
 	// Rolling cleanup while Overview stays open: evict expired/LRU cache entries outside the active card set.
 	const visibleKeysRef = useRef<Set<string>>(new Set());
-	visibleKeysRef.current = new Set(cards.slice(0, MAX_FETCH_CARDS).map((c) => c.key));
+	visibleKeysRef.current = new Set(hydrateTargets.map((c) => c.key));
 	useEffect(() => {
 		sessionsCache.prune(Date.now(), visibleKeysRef.current);
 		const id = window.setInterval(() => {
@@ -1464,8 +1580,7 @@ export function SessionsView({
 	}, [s.tabs]);
 	const openChatSig = openChatKeys.join("\0");
 	const workLoaded = work.loaded;
-	const hydrateSignature = cards
-		.slice(0, MAX_FETCH_CARDS)
+	const hydrateSignature = hydrateTargets
 		.map((c) => {
 			const surf = work.surfaces.get(c.key);
 			const surfTag = surf ? `${surf.design ? "d" : ""}${surf.canvas ?? 0}${surf.browser ? "b" : ""}` : "";
@@ -1476,7 +1591,7 @@ export function SessionsView({
 	useEffect(() => {
 		const scopeAtStart = cacheScope;
 		const openSet = new Set(openChatSig ? openChatSig.split("\0") : []);
-		const targets = cards.slice(0, MAX_FETCH_CARDS);
+		const targets = hydrateTargets;
 		const ts = Date.now();
 
 		for (const card of targets) {
@@ -1592,6 +1707,9 @@ export function SessionsView({
 			onFilterChange={setFilter}
 			agentFilter={agentFilter}
 			onAgentFilterChange={setAgentFilter}
+			searchQuery={searchQuery}
+			onSearchQueryChange={onSearchQueryChange}
+			onMatchSummary={onMatchSummary}
 			selectedKey={activeSelectedKey}
 			loading={!seeded}
 			now={now}

@@ -1,8 +1,12 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
-import { expect } from "storybook/test";
+import { LayoutGridIcon, SearchIcon } from "lucide-react";
+import { useCallback, useState } from "react";
+import { expect, userEvent } from "storybook/test";
+import { SideSheet } from "@/components/side-sheet";
+import { Button } from "@/components/ui/button";
 import { SessionsGrid } from "./SessionsView.tsx";
 import { sessionIdentity, type SessionCardData, type SessionsStats } from "./sessions-view.ts";
+import { ViewSearchField } from "./View.tsx";
 
 const NOW = 1_770_000_000_000;
 
@@ -539,4 +543,94 @@ export const LoadingSkeleton: Story = {
 			<SessionsGrid {...args} />
 		</div>
 	),
+};
+
+export const WithTopBarSearch: Story = {
+	args: {
+		cards: SAMPLE_CARDS,
+		stats: SAMPLE_STATS,
+		agents: AGENTS,
+		now: NOW,
+		onSelect: () => undefined,
+		onOpen: () => undefined,
+	},
+	render: (args) => {
+		const [query, setQuery] = useState("");
+		const [narrowOpen, setNarrowOpen] = useState(false);
+		const [counts, setCounts] = useState<{ shown: number; total: number }>();
+		const onMatchSummary = useCallback((next: { shown: number; total: number }) => {
+			setCounts((prev) => (prev && prev.shown === next.shown && prev.total === next.total ? prev : next));
+		}, []);
+		const narrowVisible = narrowOpen || query.length > 0;
+		return (
+			<div className="flex h-screen w-full p-2">
+				<SideSheet
+					slot="view-aside"
+					title="Views"
+					sheet={false}
+					className="@container/view-aside"
+					barClassName="pl-3 text-sm font-medium"
+					onClose={() => undefined}
+					bar={
+						<>
+							<LayoutGridIcon className="size-3.5 shrink-0 text-muted-foreground" />
+							<span className="truncate font-medium">overview</span>
+							<span className="min-w-0 flex-1" />
+							<ViewSearchField
+								label="Search sessions"
+								placeholder="Search sessions…"
+								query={query}
+								onChange={setQuery}
+								onClear={() => setQuery("")}
+								counts={counts}
+								className="hidden h-8 w-56 max-w-64 shrink md:h-7 @[420px]/view-aside:flex"
+							/>
+							<Button
+								variant={narrowVisible ? "secondary" : "ghost"}
+								size="icon-xs"
+								data-slot="view-search-trigger"
+								aria-label="Search sessions"
+								className="size-7 shrink-0 @[420px]/view-aside:hidden"
+								onClick={() => setNarrowOpen((o) => !o)}
+							>
+								<SearchIcon />
+							</Button>
+						</>
+					}
+				>
+					{narrowVisible ? (
+						<div data-slot="view-search-strip" className="flex-none border-b border-line-soft px-3 py-1.5 @[420px]/view-aside:hidden">
+							<ViewSearchField
+								label="Search sessions"
+								placeholder="Search sessions…"
+								query={query}
+								onChange={setQuery}
+								onClear={() => (setQuery(""), setNarrowOpen(false))}
+								counts={counts}
+								inputSlot="view-search-narrow"
+								closeMode
+								className="w-full"
+							/>
+						</div>
+					) : null}
+					<SessionsGrid {...args} searchQuery={query} onSearchQueryChange={setQuery} onMatchSummary={onMatchSummary} />
+				</SideSheet>
+			</div>
+		);
+	},
+	play: async ({ canvasElement }) => {
+		const input = canvasElement.querySelector<HTMLInputElement>("[data-slot=view-search]");
+		if (input && input.offsetParent) {
+			await userEvent.type(input, "Chrome");
+			await expect(canvasElement.querySelectorAll("[data-slot=session-card]").length).toBeGreaterThan(0);
+			await expect(canvasElement.querySelectorAll("[data-slot=session-card]").length).toBeLessThan(SAMPLE_CARDS.length);
+			await expect(canvasElement.querySelector("[data-slot=view-search-count]")).not.toBeNull();
+			await userEvent.clear(input);
+			await userEvent.type(input, "no-such-session-xyz");
+			await expect(canvasElement.querySelectorAll("[data-slot=session-card]")).toHaveLength(0);
+			await expect(canvasElement.querySelector("[data-empty-action=clear-search]")).not.toBeNull();
+			await userEvent.click(canvasElement.querySelector<HTMLElement>("[data-empty-action=clear-search]")!);
+			await expect(canvasElement.querySelectorAll("[data-slot=session-card]")).toHaveLength(SAMPLE_CARDS.length);
+		}
+	},
 };

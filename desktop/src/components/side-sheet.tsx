@@ -10,7 +10,7 @@ export const ESCAPE_KEEPERS = ".cm-editor, input, textarea, [contenteditable], [
  * a card in a group of the layout, which says where it lies and how large it is; where it has none (`sheet`) it is a
  * stock sheet over the tab in front, from the right, and putting the sheet away is `onClose`.
  */
-export function SideSheet({ slot, title, sheet, open = true, bar, barClassName, onClose, children }: {
+export function SideSheet({ slot, title, sheet, open = true, bar, barClassName, className, onClose, children }: {
 	/** The frame's `data-slot`. */
 	slot: string;
 	/** Its name, said to a screen reader when it is a sheet. */
@@ -21,11 +21,12 @@ export function SideSheet({ slot, title, sheet, open = true, bar, barClassName, 
 	/** What the bar on top holds. */
 	bar: ReactNode;
 	barClassName?: string;
+	className?: string;
 	onClose: () => void;
 	children: ReactNode;
 }) {
 	const frame = (
-		<div data-slot={slot} className={cn("flex min-w-0 flex-1 flex-col overflow-hidden bg-background", !sheet && "rounded-xl border")}>
+		<div data-slot={slot} className={cn("flex min-w-0 flex-1 flex-col overflow-hidden bg-background", !sheet && "rounded-xl border", className)}>
 			{/* Once the sheet reaches max-w-xl, subtract the uncovered part of the window from the Mac inset.
 			    The sheet always reaches the controls on the right on Windows and Linux. */}
 			<div className={cn(

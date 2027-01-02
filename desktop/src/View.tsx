@@ -5,11 +5,12 @@
 // the view tells the panel what to show or open. Around it the panel keeps what is the owner's to see
 // in full: what asks them, on top, and below the view what happened and what is chosen, in words.
 // Without a view (none in the folder, or `ui.view` "off") the app shows no button for the panel.
-import { BotIcon, ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, LayoutGridIcon, PanelsTopLeftIcon, PenLineIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { BotIcon, ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, LayoutGridIcon, PanelsTopLeftIcon, PenLineIcon, RadioIcon, SearchIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { type Layout, usePanelRef } from "react-resizable-panels";
@@ -31,7 +32,7 @@ import { boardLabel, taskLine, TaskProgress } from "./Board.tsx";
 import { TranscriptEntries } from "./Conversation.tsx";
 import { SessionsView } from "./SessionsView.tsx";
 import { useLoad } from "./use-load.ts";
-import { store, useModel } from "./model.ts";
+import { store, useModel, useSignal } from "./model.ts";
 import { AGENT_COLORS } from "./theme.ts";
 import { type Holdings, happeningsOf, knownTarget, talkHappenings, viewStateOf } from "./view-state.ts";
 import { colorFor, ENDED, type From, fromText, type Job, World } from "./view-world.ts";
@@ -350,14 +351,139 @@ function openJob(j: Job): void {
 
 // ---- the panel ---------------------------------------------------------------------------------------------------------
 
+/** Compact top-bar search controls for built-in Overview & Agents views: inline at `@420px+`, trigger + strip below. */
+export function ViewSearchField({
+	inputRef,
+	label,
+	placeholder,
+	query,
+	onChange,
+	onClear,
+	counts,
+	className,
+	inputSlot = "view-search",
+	closeMode = false,
+	onKeyDown,
+}: {
+	inputRef?: RefObject<HTMLInputElement | null>;
+	label: string;
+	placeholder: string;
+	query: string;
+	onChange: (next: string) => void;
+	onClear: () => void;
+	counts?: { shown: number; total: number };
+	className?: string;
+	inputSlot?: string;
+	/** In the narrow drop-down row, show the × button even when empty so the row can be dismissed. */
+	closeMode?: boolean;
+	onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+}) {
+	const searching = query.trim().length > 0;
+	const showEnd = searching || closeMode;
+	const clearLabel = searching ? (closeMode ? "Clear and close search" : "Clear search") : "Close search";
+	return (
+		<InputGroup data-slot="view-search-group" className={cn("min-w-0", className)}>
+			<InputGroupAddon>
+				<SearchIcon />
+			</InputGroupAddon>
+			<InputGroupInput
+				ref={inputRef}
+				type="search"
+				data-slot={inputSlot}
+				className="[&::-webkit-search-cancel-button]:hidden"
+				aria-label={label}
+				placeholder={placeholder}
+				value={query}
+				onChange={(e) => onChange(e.target.value)}
+				onKeyDown={onKeyDown}
+			/>
+			{showEnd ? (
+				<InputGroupAddon align="inline-end" className="gap-1">
+					{searching && counts ? (
+						<span data-slot="view-search-count" className="text-[11px] font-normal text-faint tabular-nums">
+							{counts.shown}/{counts.total}
+						</span>
+					) : null}
+					<InputGroupButton
+						size="icon-xs"
+						data-slot="view-search-clear"
+						aria-label={clearLabel}
+						onClick={onClear}
+					>
+						<XIcon />
+					</InputGroupButton>
+				</InputGroupAddon>
+			) : null}
+		</InputGroup>
+	);
+}
+
 export function ViewAside() {
 	const s = useModel(store);
 	const id = s.view ?? "";
+	const searchable = id === "overview" || id === "agents";
+	const searchLabel = id === "agents" ? "Search agents" : "Search sessions";
+	const searchPlaceholder = id === "agents" ? "Search agents…" : "Search sessions…";
+	const [query, setQuery] = useState("");
+	const [narrowOpen, setNarrowOpen] = useState(false);
+	const [counts, setCounts] = useState<{ shown: number; total: number }>();
+	const wideField = useRef<HTMLInputElement>(null);
+	const narrowField = useRef<HTMLInputElement>(null);
+	const narrowTrigger = useRef<HTMLButtonElement>(null);
+	const scopeKey = `${id}\0${s.service.host ?? ""}\0${s.home ?? ""}`;
+
+	// Clear ephemeral search when switching view (overview <-> agents <-> custom) or host/home.
+	useEffect(() => {
+		setQuery("");
+		setNarrowOpen(false);
+		setCounts(undefined);
+	}, [scopeKey]);
+
+	const handleMatchSummary = useCallback((next: { shown: number; total: number }) => {
+		setCounts((prev) => (prev && prev.shown === next.shown && prev.total === next.total ? prev : next));
+	}, []);
+
+	// ⌘F focuses the active search input while Views is in front.
+	useSignal("find", () => {
+		if (store.active?.kind !== "view" || !searchable) return;
+		if (wideField.current?.offsetParent) {
+			wideField.current.focus();
+			wideField.current.select();
+		} else {
+			setNarrowOpen(true);
+			window.requestAnimationFrame(() => {
+				narrowField.current?.focus();
+				narrowField.current?.select();
+			});
+		}
+	});
+
+	const narrowVisible = narrowOpen || query.length > 0;
+	const onWideKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+		if (e.key === "Escape" && query) {
+			e.preventDefault();
+			e.stopPropagation();
+			setQuery("");
+		}
+	};
+	const onNarrowKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+		if (e.key === "Escape") {
+			e.preventDefault();
+			e.stopPropagation();
+			if (query) setQuery("");
+			else {
+				setNarrowOpen(false);
+				narrowTrigger.current?.focus();
+			}
+		}
+	};
+
 	return (
 		<SideSheet
 			slot="view-aside"
 			title="Views"
 			sheet={false}
+			className="@container/view-aside"
 			barClassName="pl-3 text-sm font-medium"
 			onClose={() => store.close("view")}
 			bar={
@@ -365,10 +491,81 @@ export function ViewAside() {
 					{id === "overview" ? <LayoutGridIcon className="size-3.5 shrink-0 text-muted-foreground" /> : id === "agents" ? <BotIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <PanelsTopLeftIcon className="size-3.5 shrink-0 text-muted-foreground" />}
 					{s.views.length > 1 ? <ViewSelect id={id} /> : <span className="truncate font-medium">{id}</span>}
 					<span className="min-w-0 flex-1" />
+					{searchable ? (
+						<>
+							<ViewSearchField
+								inputRef={wideField}
+								label={searchLabel}
+								placeholder={searchPlaceholder}
+								query={query}
+								onChange={setQuery}
+								onClear={() => {
+									setQuery("");
+									wideField.current?.focus();
+								}}
+								counts={counts}
+								onKeyDown={onWideKeyDown}
+								className="hidden h-8 w-56 max-w-64 shrink md:h-7 @[420px]/view-aside:flex"
+							/>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											ref={narrowTrigger}
+											variant={narrowVisible ? "secondary" : "ghost"}
+											size="icon-xs"
+											data-slot="view-search-trigger"
+											aria-expanded={narrowVisible}
+											aria-label={query.trim() ? `${searchLabel}: ${query}` : narrowVisible ? "Close search" : searchLabel}
+											className="size-7 shrink-0 @[420px]/view-aside:hidden"
+											onClick={() => {
+												if (narrowVisible && !query) {
+													setNarrowOpen(false);
+												} else {
+													setNarrowOpen(true);
+													window.requestAnimationFrame(() => narrowField.current?.focus());
+												}
+											}}
+										/>
+									}
+								>
+									<SearchIcon />
+								</TooltipTrigger>
+								<TooltipContent side="bottom">{query.trim() ? `Searching “${query}”` : narrowVisible ? "Close search" : searchLabel}</TooltipContent>
+							</HoverTooltip>
+						</>
+					) : null}
 				</>
 			}
 		>
-			<ViewPanel key={`${s.service.host ?? ""}\0${s.home ?? ""}`} id={id} />
+			{searchable && narrowVisible ? (
+				<div data-slot="view-search-strip" className="flex-none border-b border-line-soft px-3 py-1.5 @[420px]/view-aside:hidden">
+					<ViewSearchField
+						inputRef={narrowField}
+						label={searchLabel}
+						placeholder={searchPlaceholder}
+						query={query}
+						onChange={setQuery}
+						onClear={() => {
+							setQuery("");
+							setNarrowOpen(false);
+							narrowTrigger.current?.focus();
+						}}
+						counts={counts}
+						inputSlot="view-search-narrow"
+						closeMode
+						onKeyDown={onNarrowKeyDown}
+						className="w-full"
+					/>
+				</div>
+			) : null}
+			<ViewPanel
+				key={`${s.service.host ?? ""}\0${s.home ?? ""}`}
+				id={id}
+				searchQuery={searchable ? query : ""}
+				onSearchQueryChange={setQuery}
+				onMatchSummary={handleMatchSummary}
+			/>
 		</SideSheet>
 	);
 }
@@ -454,7 +651,17 @@ const keepHeight = (layout: Layout) => {
 	keep((share * room) / 100);
 };
 
-export function ViewPanel({ id }: { id: string }) {
+export function ViewPanel({
+	id,
+	searchQuery = "",
+	onSearchQueryChange,
+	onMatchSummary,
+}: {
+	id: string;
+	searchQuery?: string;
+	onSearchQueryChange?: (query: string) => void;
+	onMatchSummary?: (summary: { shown: number; total: number }) => void;
+}) {
 	useSeed();
 	const s = useModel(store);
 	const w = useWorld();
@@ -477,6 +684,9 @@ export function ViewPanel({ id }: { id: string }) {
 							seeded={isSeeded()}
 							colorOf={colorOf}
 							selectedJobId={chosen?.k === "job" ? chosen.id : undefined}
+							searchQuery={searchQuery}
+							onSearchQueryChange={onSearchQueryChange}
+							onMatchSummary={onMatchSummary}
 							onSelectJob={(jobId) => setSel({ k: "job", id: jobId })}
 							onSelectAgent={(agent) => setSel({ k: "agent", id: agent })}
 						/>
@@ -490,6 +700,9 @@ export function ViewPanel({ id }: { id: string }) {
 							selectedAgentId={chosen?.k === "agent" ? chosen.id : undefined}
 							selectedJobId={chosen?.k === "job" ? chosen.id : undefined}
 							selectedBoard={chosen?.k === "board" ? { id: chosen.id, task: chosen.task } : undefined}
+							searchQuery={searchQuery}
+							onSearchQueryChange={onSearchQueryChange}
+							onMatchSummary={onMatchSummary}
 							onSelectAgent={(agent) => setSel({ k: "agent", id: agent })}
 							onSelectJob={(jobId) => setSel({ k: "job", id: jobId })}
 							onSelectBoard={(boardId, task) => setSel({ k: "board", id: boardId, task })}

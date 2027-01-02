@@ -18,6 +18,7 @@ import type {
 	TranscriptEntry,
 } from "./api.ts";
 import type { Tab } from "./model.ts";
+import { matchesAllWords } from "./search.ts";
 import { baseName, oneLine, short, stripMarkdown } from "./text.ts";
 import { type BoardRow, ENDED, type Job, type World } from "./view-world.ts";
 
@@ -1691,4 +1692,69 @@ export class SessionsCache {
 	get size(): number {
 		return this.entries.size;
 	}
+}
+
+/** Collect searchable text fragments from a session card's live preview payload. */
+function previewSearchFields(preview: SessionPreview): Array<string | undefined> {
+	switch (preview.kind) {
+		case "browser":
+			return [preview.title, preview.url, preview.hostLabel];
+		case "computer":
+			return [preview.app, preview.window];
+		case "design":
+			return [preview.workspace, preview.file, preview.title];
+		case "impressions":
+			return preview.items.flatMap((it) =>
+				it.kind === "design"
+					? [it.workspace, it.file, it.title]
+					: it.kind === "canvas"
+						? [it.id, it.title]
+						: [it.label],
+			);
+		case "code":
+			return [
+				preview.branch,
+				preview.repo,
+				preview.pr ? `#${preview.pr.number}` : undefined,
+				preview.pr?.title,
+				preview.summary,
+				...(preview.files?.map((f) => f.path) ?? []),
+				...(preview.diff?.map((l) => l.text) ?? []),
+			];
+		case "web":
+			return [preview.summary, ...preview.sites.flatMap((s) => [s.host, s.path, s.url])];
+		case "ops":
+			return [preview.command, preview.metric?.value, preview.metric?.unit, ...preview.lines.map((l) => l.text)];
+		case "diff":
+			return [preview.file, ...preview.lines.map((l) => l.text)];
+		case "terminal":
+			return [preview.command, preview.testSummary, ...preview.lines.map((l) => l.text)];
+		case "activity":
+			return preview.items.flatMap((it) => [it.tool, it.subject]);
+		case "chat":
+			return [preview.text, preview.footer];
+	}
+}
+
+/** Case-insensitive multi-word match across a session card's metadata, surfaces, steps, and preview text. */
+export function matchesSessionCard(card: SessionCardData, query: string): boolean {
+	if (!query.trim()) return true;
+	return matchesAllWords(
+		query,
+		card.title,
+		card.agent,
+		card.session,
+		card.statusText,
+		card.worktreeBranch,
+		card.folder,
+		card.badge?.label,
+		card.ask?.summary,
+		card.lastTool?.name,
+		card.lastTool?.subject,
+		card.identity?.code,
+		card.identity?.kindLabel,
+		...(card.surfaces?.map((s) => s.label) ?? []),
+		...(card.steps?.map((s) => s.text) ?? []),
+		...previewSearchFields(card.preview),
+	);
 }
