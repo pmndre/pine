@@ -8313,18 +8313,25 @@ export class Store extends Model {
 
 	/**
 	 * Shows a conversation in the side bar's list: its agent is shown (in place of the one agent shown, or beside the
-	 * several), and whatever holds its row in the grouping is unfolded (its agent's line and its group, its folder and
-	 * its worktree, its day). The filters stay as they are: they are the owner's narrowing, and the menu's button says
-	 * that one is on. The list then scrolls to the row, if none of it is in sight (`revealed`).
+	 * several), any ephemeral folder filter that would hide it is cleared, and whatever holds its row in the grouping is
+	 * unfolded (its agent's line and its group, its folder and its worktree, its day). The filters stay as they are:
+	 * they are the owner's narrowing, and the menu's button says that one is on. The list then scrolls to the row, if
+	 * none of it is in sight (`revealed`).
 	 */
 	revealConversation(agent: string, session: string, silent = false): void {
 		if (this.emptyingArchive > 0 && this.isArchived(agent, session)) return;
-		if (this.scope.length && !this.scope.includes(agent)) {
+		const c = this.agentRows(agent).get(session);
+		const openTab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const scopeChanged = Boolean(this.scope.length && !this.scope.includes(agent));
+		const dir = openTab?.worktree?.repo ?? openTab?.folder ?? c?.worktree?.repo ?? c?.folder;
+		const dropFolder = Boolean(this.folderFilter && (scopeChanged || dir !== this.folderFilter));
+		if (scopeChanged || dropFolder) {
 			this.activeViewOverride = undefined;
-			this.scope = this.scope.length === 1 ? [agent] : [...this.scope, agent];
+			if (scopeChanged) this.scope = this.scope.length === 1 ? [agent] : [...this.scope, agent];
+			if (dropFolder) this.folderFilter = undefined;
+			this.selected = new Set();
 			this.keepSideView();
 		}
-		const c = this.agentRows(agent).get(session);
 		const sole = Boolean(this.soleAgent());
 		const now = Date.now();
 		let changed = false;
@@ -8342,7 +8349,6 @@ export class Store extends Model {
 				}
 			}
 		};
-		const openTab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
 		const draftZone = openTab?.draftSetup?.zone;
 		const zoneId = this.zoneOf(agent, session);
 		const zone = zoneId ? this.zones.find((z) => z.id === zoneId) : undefined;
@@ -10503,21 +10509,26 @@ export class Store extends Model {
 		);
 	}
 
-	/** Whether a tab belongs to the agents currently shown in the side bar's scope. */
+	/** Whether a tab belongs to the agents (and optional folder filter) currently shown in the side bar's scope. */
 	private inCurrentSpace(tab: Tab): boolean {
-		return (tab.kind === "chat" || tab.kind === "task") && inScope(this.scope, tab.agent);
+		if ((tab.kind !== "chat" && tab.kind !== "task") || !inScope(this.scope, tab.agent)) return false;
+		if (!this.folderFilter) return true;
+		if (tab.kind !== "chat") return false;
+		const conv = this.convOf(tab.agent, tab.session);
+		const dir = tab.worktree?.repo ?? tab.folder ?? conv?.worktree?.repo ?? conv?.folder;
+		return dir === this.folderFilter;
 	}
 
 	/**
 	 * The fallback tab to bring to the front after the active tab closed or was removed when back history holds no
-	 * open tab. Prefers the most recently active remaining tab (staying inside the side bar's agent scope when
+	 * open tab. Prefers the most recently active remaining tab (staying inside the side bar's agent/folder scope when
 	 * narrowed), then the neighbour/front tab.
 	 */
 	private nextAfterClose(holder: dock.Group | undefined): { tab?: Tab; reveal: boolean } {
 		const same = holder ? dock.findGroup(this.dock, holder.id) : undefined;
 		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t): t is Tab => Boolean(t));
 		const sameFront = this.tabOf(same?.front);
-		if (this.scope.length) {
+		if (this.scope.length || this.folderFilter) {
 			for (let i = this.recentTabs.length - 1; i >= 0; i--) {
 				const t = this.recentTabs[i];
 				if (this.tabs.includes(t) && this.inCurrentSpace(t)) return { tab: t, reveal: true };
