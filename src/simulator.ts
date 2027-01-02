@@ -77,6 +77,10 @@ export async function quitDevices(dir: string): Promise<void> {
 function linkTarget(sock: string): string | undefined {
 	try {
 		const uid = process.getuid?.() ?? -1;
+		const here = fs.lstatSync(sock);
+		// A short enough folder path: apksim binds the socket in place, no link.
+		if (here.isSocket()) return here.uid === uid ? sock : undefined;
+		if (!here.isSymbolicLink()) return undefined;
 		const real = fs.realpathSync(sock);
 		const own = fs.realpathSync(path.join("/tmp", `droidsim-${uid}`));
 		const st = fs.lstatSync(real);

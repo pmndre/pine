@@ -1107,10 +1107,13 @@ export class ApksimController {
 		}
 		proc.on("exit", (code, signal) => {
 			const why = signal ? `stopped (${signal})` : code === 0 ? "the app finished" : (EXIT_WHY[code ?? -1] ?? `exit ${code}`);
-			fail?.(new Error(`apksim "${name}" exited: ${why}.`));
 			// A device stopped and started again (a copy, a restart) has a newer process by now: this late
-			// exit must not mark it gone or take its sockets.
-			if (inst.proc !== proc) return;
+			// exit must not mark it gone or take its sockets, and its log lines are the new process's.
+			const current = inst.proc === proc;
+			const errors = current ? inst.tail.filter((l) => / [EF] |FATAL|Exception|droidsim: .*(error|fail)/i.test(l)).slice(-6).join("\n") : "";
+			// A start still waiting fails with what the app said before it ended.
+			fail?.(new Error(`apksim "${name}" exited: ${why}.${errors ? `\n${errors}` : ""}`));
+			if (!current) return;
 			inst.exited = why;
 			inst.cmd.close();
 			inst.frames.close();
@@ -1124,8 +1127,6 @@ export class ApksimController {
 			const short = framesDir();
 			if (short && bound !== link && path.dirname(bound) === short) fs.rmSync(bound, { force: true });
 			fs.rmSync(link, { force: true });
-			const errors = inst.tail.filter((l) => / [EF] |FATAL|Exception|droidsim: .*(error|fail)/i.test(l)).slice(-6).join("\n");
-			fail?.(new Error(`apksim "${name}" exited: ${why}.${errors ? `\n${errors}` : ""}`));
 		});
 		proc.on("error", (e) => fail?.(e));
 
