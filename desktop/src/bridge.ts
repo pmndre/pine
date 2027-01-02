@@ -1,6 +1,7 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
 import type { ConversationArtifactMeta } from "./api.ts";
 import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState } from "../../src/live-links.ts";
+import type { RoomBoardWorkerInfo } from "../../src/remote-board-worker.ts";
 import type { CanvasDoc, CanvasSessionState, CanvasStateOp, CanvasUpdateEvent, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
 import type { Bridge } from "../electron/preload.ts";
 import type { NearbyFound } from "./machines.ts";
@@ -201,6 +202,7 @@ export interface GuestShareSnapshot {
 		scope?: "local" | "agent";
 		counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 	}>;
+	boardWorkers?: RoomBoardWorkerInfo[];
 	cursors?: SurfaceCursor[];
 }
 

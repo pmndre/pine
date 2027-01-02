@@ -187,5 +187,8 @@ Authenticated with the owner token ([api.md](api.md)); posts are recorded with `
 | `POST /shares/remote/boards/act` | `{ shareId, id, action, text? }` | Runs `reopen`, `answer`, `done`, or `remove` on a remote board item (`collaborator` is limited to `answer` on blocked tasks). |
 | `POST /shares/remote/boards/remove` | `{ shareId, board?, id? }` | Removes a remote room board or one item (`boardAccess: "owner"` only). |
 | `POST /shares/remote/boards/takeover` | `{ shareId, board?, scope?, agent? }` | Forks a remote board into a new local conversation/board + `collaborator` invite link (pulls missing active artifacts when online; recovers from local cache when offline). |
+| `GET /shares/remote/boards/workers` | `?shareId=` | Lists local autonomous collaborator board workers and their live status (`watching`, `working`, `cooldown`, `paused`, `activeTaskId`). |
+| `POST /shares/remote/boards/worker` | `{ shareId, agent, board?, scope?, enabled, retryNow? }` | Enables, pauses/stops, or retries one local agent working autonomously on one consented shared board (sandboxed `safe` run confined strictly to that board; auto-disarms on unshare, demote, or revoke). |
+| `POST /shares/room/board-worker` | `{ agent, session, board?, scope?, enabled, retryNow? }` | Host-only: enables, pauses/stops, or retries the host room's agent working automatically on a shared board in that conversation. |
 | `GET /agents/<id>/swarm` | `?session=` | Returns current swarm state for the conversation. |
 | `POST /agents/<id>/swarm` | `{ session?, objective }` or `{ session?, action }` | Starts a swarm (`objective`) or runs `action`: `pause`, `resume`, or `clear`. |

@@ -6,6 +6,7 @@ import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
 import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
+import type { BoardWorkerState, RemoteBoardWorkerStatus, RoomBoardWorkerInfo } from "../../src/remote-board-worker.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { CanvasCapabilities, CanvasDoc, CanvasHostExecRequest, CanvasHostExecResponse, CanvasHostFetchRequest, CanvasHostFetchResponse, CanvasHostFsRequest, CanvasHostFsResponse, CanvasHtmlEdit, CanvasSessionState, CanvasStateOp, SharedDesignSnapshot, SurfaceCursor } from "../../src/canvas.ts";
@@ -2205,6 +2206,11 @@ export const api = {
 	shareInvite: (agent: string, session: string, role: ShareRole = "viewer") => post<CreatedShareInvite>("/shares/invite", { agent, session, role }),
 	shareUpdateGrant: (id: string, role: ShareRole) => post<{ ok: boolean; grant: ShareGrantSummary }>("/shares/grant/update", { id, role }),
 	shareSetRoomBoards: (agent: string, session: string, boards: string[]) => post<{ ok: boolean; exposedBoards: string[] }>("/shares/room/boards", { agent, session, boards }),
+	shareSetHostBoardWorker: (
+		agent: string,
+		session: string,
+		opts: { board?: string; scope?: "local" | "agent"; enabled: boolean; retryNow?: boolean },
+	) => post<{ ok: boolean; worker: RemoteBoardWorkerStatus }>("/shares/room/board-worker", { agent, session, ...opts }),
 	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
 	shareRevokeGrant: (id: string) => post<{ ok: boolean }>("/shares/grant/revoke", { id }),
 	shareRemoveAgent: (agent: string, session: string, targetAgent: string, grantId?: string) =>
@@ -2329,6 +2335,12 @@ export const api = {
 			missingArtifacts: number;
 			offline: boolean;
 		}>("/shares/remote/boards/takeover", { shareId, ...(body ?? {}) }),
+	remoteShareBoardWorkers: (id?: string) =>
+		get<{ workers: RemoteBoardWorkerStatus[] }>(`/shares/remote/boards/workers${id ? `?id=${e(id)}` : ""}`),
+	remoteShareSetBoardWorker: (
+		id: string,
+		opts: { agent: string; board?: string; scope?: "local" | "agent"; enabled: boolean; retryNow?: boolean },
+	) => post<{ ok: boolean; worker: RemoteBoardWorkerStatus }>("/shares/remote/boards/worker", { id, ...opts }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 	remoteShareA2ACards: (id: string, agent?: string) =>
@@ -2446,7 +2458,7 @@ export interface DirectPeerMessage {
 	ts: number;
 }
 
-export type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole };
+export type { BoardWorkerState, ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RemoteBoardWorkerStatus, RoomAgentInfo, RoomBoardWorkerInfo, ShareRole };
 
 export interface ShareAgentMeta {
 	id: string;
@@ -2498,6 +2510,10 @@ export interface ConversationShareSummary {
 	exposedBoards?: string[];
 	/** All `scope: "agent"` boards owned by this room's host agent. */
 	availableAgentBoards?: RoomBoardBrief[];
+	/** Live board-worker presence entries (host + collaborator agents) for this room. */
+	boardWorkers?: RoomBoardWorkerInfo[];
+	/** Host-side autonomous board worker statuses for this room. */
+	hostBoardWorkers?: RemoteBoardWorkerStatus[];
 }
 
 export interface RemoteShareSummary {
@@ -2523,6 +2539,8 @@ export interface RemoteShareSummary {
 	boardAccess?: "owner" | "collaborator" | "none";
 	/** `scope: "agent"` boards exposed in this room by the host. */
 	exposedBoards?: string[];
+	/** Local autonomous board workers configured on this remote share. */
+	boardWorkers?: RemoteBoardWorkerStatus[];
 	snapshot?: GuestShareSnapshot;
 }
 

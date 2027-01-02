@@ -130,6 +130,8 @@ export interface TaskMeta {
 	instructionUpdates?: MemoryUpdate[];
 	/** Shared-room conversation whose Canvas this delegated room-agent turn operates on. */
 	canvasTarget?: CanvasTargetRef;
+	/** Local-owner-consented autonomous worker scope: confines tools strictly to workspace + this one remote shared board. */
+	remoteBoardScope?: { shareId: string; boardName: string; boardScope: "local" | "agent" };
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),

@@ -4406,6 +4406,92 @@ export class Store extends Model {
 		}
 	}
 
+	/** Local autonomous board workers configured for a remote shared room. */
+	remoteBoardWorkersOf(shareId: string): import("./api.ts").RemoteBoardWorkerStatus[] {
+		return this.remoteShareOf(shareId)?.boardWorkers ?? [];
+	}
+
+	/** Live read-only board worker presence reported by the host for a remote shared room. */
+	roomBoardWorkersOf(shareId: string): import("./api.ts").RoomBoardWorkerInfo[] {
+		return this.liveShareSnapshots.get(shareId)?.boardWorkers ?? [];
+	}
+
+	/** Toggle or retry a local agent's autonomous worker on one shared board in a remote room. */
+	async setRemoteBoardWorker(
+		shareId: string,
+		opts: { agent: string; board?: string; scope?: "local" | "agent"; enabled: boolean; retryNow?: boolean; boardLabel?: string },
+	): Promise<import("./api.ts").RemoteBoardWorkerStatus | undefined> {
+		try {
+			const res = await api.remoteShareSetBoardWorker(shareId, {
+				agent: opts.agent,
+				...(opts.board !== undefined ? { board: opts.board } : {}),
+				...(opts.scope ? { scope: opts.scope } : {}),
+				enabled: opts.enabled,
+				...(opts.retryNow ? { retryNow: true } : {}),
+			});
+			const w = res.worker;
+			const idx = this.remoteShares.findIndex((r) => r.id === shareId);
+			if (idx >= 0) {
+				const cur = this.remoteShares[idx];
+				const list = [...(cur.boardWorkers ?? [])];
+				const wi = list.findIndex((x) => x.agentId === w.agentId && x.boardScope === w.boardScope && x.boardName === w.boardName);
+				if (wi >= 0) list[wi] = w;
+				else list.push(w);
+				this.remoteShares = this.remoteShares.map((r, i) => (i === idx ? { ...r, boardWorkers: list } : r));
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === shareId);
+				if (open) open.touch();
+				this.touch();
+			}
+			const label = opts.boardLabel || opts.board || "this board";
+			if (opts.enabled) {
+				this.flash(opts.retryNow ? `Retrying ${opts.agent} on ${label}.` : `${opts.agent} is now watching ${label}.`, "good");
+			} else {
+				this.flash(`Paused ${opts.agent} on ${label}.`);
+			}
+			return w;
+		} catch (err) {
+			this.flash(err instanceof Error ? err.message : String(err), "warn", 6000);
+			return undefined;
+		}
+	}
+
+	/** Toggle or retry the host agent's autonomous worker on one shared board in a host room. */
+	async setHostBoardWorker(
+		agent: string,
+		session: string,
+		opts: { board?: string; scope?: "local" | "agent"; enabled: boolean; retryNow?: boolean; boardLabel?: string },
+	): Promise<import("./api.ts").RemoteBoardWorkerStatus | undefined> {
+		try {
+			const res = await api.shareSetHostBoardWorker(agent, session, {
+				...(opts.board !== undefined ? { board: opts.board } : {}),
+				...(opts.scope ? { scope: opts.scope } : {}),
+				enabled: opts.enabled,
+				...(opts.retryNow ? { retryNow: true } : {}),
+			});
+			const w = res.worker;
+			const key = `${agent}:${session}`;
+			const cur = this.shares.get(key);
+			if (cur) {
+				const list = [...(cur.hostBoardWorkers ?? [])];
+				const wi = list.findIndex((x) => x.boardScope === w.boardScope && x.boardName === w.boardName);
+				if (wi >= 0) list[wi] = w;
+				else list.push(w);
+				this.shares.set(key, { ...cur, hostBoardWorkers: list });
+				this.touch();
+			}
+			const label = opts.boardLabel || opts.board || "this board";
+			if (opts.enabled) {
+				this.flash(opts.retryNow ? `Retrying ${agent} on ${label}.` : `${agent} is now watching ${label}.`, "good");
+			} else {
+				this.flash(`Paused ${agent} on ${label}.`);
+			}
+			return w;
+		} catch (err) {
+			this.flash(err instanceof Error ? err.message : String(err), "warn", 6000);
+			return undefined;
+		}
+	}
+
 	liveShareA2ATasksOf(id: string): A2ATask[] {
 		return this.liveShareA2ATasks.get(id) ?? [];
 	}
@@ -15194,6 +15280,23 @@ export class Store extends Model {
 			this.applyRoomPresence(`${p.agent}:${p.session}`, p.presence as SharePresenceEvent);
 			return;
 		}
+		if (e.topic === "pine/share-event" && typeof p?.agent === "string" && typeof p?.session === "string") {
+			if (p.kind === "board_workers") {
+				const key = `${p.agent}:${p.session}`;
+				const cur = this.shares.get(key);
+				if (cur) {
+					this.shares.set(key, {
+						...cur,
+						boardWorkers: Array.isArray(p.boardWorkers) ? (p.boardWorkers as import("./api.ts").RoomBoardWorkerInfo[]) : [],
+						hostBoardWorkers: Array.isArray(p.hostBoardWorkers) ? (p.hostBoardWorkers as import("./api.ts").RemoteBoardWorkerStatus[]) : [],
+					});
+					const open = this.tabs.find((t) => t.agent === p.agent && t.session === p.session);
+					if (open) this.dirty.add(open);
+					this.dirty.add(this);
+				}
+				return;
+			}
+		}
 		if (e.topic === "pine/remote-share-event" && typeof p?.id === "string") {
 			const id = p.id as string;
 			const cur = this.liveShareSnapshots.get(id);
@@ -15230,6 +15333,27 @@ export class Store extends Model {
 				const snap = (p.snapshot ?? null) as SharedDesignSnapshot | null;
 				this.liveShareDesigns.set(id, snap);
 				if (cur) this.liveShareSnapshots.set(id, { ...cur, hasDesign: Boolean(snap) });
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) this.dirty.add(open);
+				this.dirty.add(this);
+				return;
+			}
+			if (p.kind === "board_workers") {
+				const workers = Array.isArray(p.boardWorkers) ? (p.boardWorkers as import("./api.ts").RemoteBoardWorkerStatus[]) : [];
+				const idx = this.remoteShares.findIndex((r) => r.id === id);
+				if (idx >= 0) {
+					this.remoteShares = this.remoteShares.map((r, i) => (i === idx ? { ...r, boardWorkers: workers } : r));
+				}
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) this.dirty.add(open);
+				this.dirty.add(this);
+				return;
+			}
+			if (p.kind === "room_board_workers") {
+				const workers = Array.isArray(p.boardWorkers) ? (p.boardWorkers as import("./api.ts").RoomBoardWorkerInfo[]) : [];
+				if (cur) {
+					this.liveShareSnapshots.set(id, { ...cur, boardWorkers: workers });
+				}
 				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 				if (open) this.dirty.add(open);
 				this.dirty.add(this);
