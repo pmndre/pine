@@ -115,7 +115,7 @@ import { normalizeMeetService } from "./peer-pairing.ts";
 import { type FrameReader, PeerChannel, PeerError, peerIdFromPublicKey, RateLimiter, type RemoteHello } from "./peer-protocol.ts";
 import { isUntrustedSession } from "./references.ts";
 import { parseThumbWidth, type ThumbWidth } from "./media-thumbs.ts";
-import { silent } from "./silent.ts";
+import { silent, stripGoalMarkers } from "./silent.ts";
 import type { Bus } from "./store.ts";
 import type { PineEvent, Task, TranscriptEntry } from "./types.ts";
 import type { Logger } from "./util.ts";
@@ -2897,7 +2897,8 @@ export class ShareManager {
 					}
 					const extracted = extractA2ATaskText(finalTask);
 					const isSilent = silent(extracted) || (Boolean(opts.ambient) && !extracted.trim());
-					const rawAnswer = isSilent ? "" : extracted || "(empty answer)";
+					const cleanExtracted = isSilent ? "" : stripGoalMarkers(extracted);
+					const rawAnswer = isSilent ? "" : cleanExtracted || "(empty answer)";
 					const answer = rawAnswer && this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
 					let pulledArtifacts: ConversationArtifactMeta[] | undefined;
 					// Only pull file artifacts from verified owner-peer grants with `peer.files === true` in an owner-peer room.
@@ -2985,7 +2986,7 @@ export class ShareManager {
 				opts.signal,
 			);
 			const isSilent = Boolean(res?.silent) || silent(res?.answer);
-			const rawAnswer = isSilent ? "" : typeof res?.answer === "string" ? res.answer : "(empty answer)";
+			const rawAnswer = isSilent ? "" : typeof res?.answer === "string" ? stripGoalMarkers(res.answer) : "(empty answer)";
 			const answer = rawAnswer && this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
 			return {
 				answer,
@@ -4086,7 +4087,9 @@ export class ShareManager {
 						fallbackTaskId = res.taskId;
 					}
 
-					const answer = this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+					const hostSilent = silent(rawAnswer);
+					const cleanHostAnswer = hostSilent ? "" : stripGoalMarkers(rawAnswer);
+					const answer = cleanHostAnswer && this.provider?.redact ? this.provider.redact(cleanHostAnswer) : cleanHostAnswer;
 					const agentMeta = this.provider?.agentMeta?.(entry.id) ?? { id: entry.id };
 					const turnArtifacts = a2aTask
 						? this.promoteA2ATaskArtifactsToRoom(current.agent, current.session, a2aTask, {
@@ -4094,22 +4097,25 @@ export class ShareManager {
 								fromPeer: hostNameOf(),
 							})
 						: [];
-					const posted = this.provider?.postRoomAgentTurn?.({
-						agent: current.agent,
-						session: current.session,
-						answer,
-						responder: {
-							kind: "local-agent",
-							name: entry.id,
-							agentId: entry.id,
-							hostName: hostNameOf(),
-							...(agentMeta.color ? { color: agentMeta.color } : {}),
-							...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
-							sandboxed: !ownerTrusted,
-						},
-						trust: ownerTrusted ? "owner" : "untrusted",
-						...(turnArtifacts.length ? { artifacts: turnArtifacts } : {}),
-					});
+					const posted =
+						answer.trim() || turnArtifacts.length > 0
+							? this.provider?.postRoomAgentTurn?.({
+									agent: current.agent,
+									session: current.session,
+									answer,
+									responder: {
+										kind: "local-agent",
+										name: entry.id,
+										agentId: entry.id,
+										hostName: hostNameOf(),
+										...(agentMeta.color ? { color: agentMeta.color } : {}),
+										...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
+										sandboxed: !ownerTrusted,
+									},
+									trust: ownerTrusted ? "owner" : "untrusted",
+									...(turnArtifacts.length ? { artifacts: turnArtifacts } : {}),
+								})
+							: undefined;
 					const speakerKey = `host::${entry.id}`;
 					const chained = this.provider?.onRoomAgentReplied?.({
 						agent: current.agent,
@@ -4238,27 +4244,31 @@ export class ShareManager {
 					...(roomMediaRefs.length ? { mediaRefs: roomMediaRefs } : {}),
 					signal,
 				});
-				const posted = this.provider?.postRoomAgentTurn?.({
-					agent: current.agent,
-					session: current.session,
-					answer: remoteRes.answer,
-					responder: {
-						kind: "remote-agent",
-						name: entry.id,
-						agentId: entry.id,
-						hostName: remoteRes.hostName,
-						grantId: entry.grantId,
-						...(remoteRes.agentMeta?.color ? { color: remoteRes.agentMeta.color } : {}),
-						...(remoteRes.agentMeta?.initials ? { initials: remoteRes.agentMeta.initials } : {}),
-						sandboxed: true,
-					},
-					trust: "untrusted",
-				});
+				const remoteSilent = Boolean(remoteRes.silent) || silent(remoteRes.answer);
+				const cleanRemoteAnswer = remoteSilent ? "" : stripGoalMarkers(remoteRes.answer);
+				const posted = cleanRemoteAnswer.trim()
+					? this.provider?.postRoomAgentTurn?.({
+							agent: current.agent,
+							session: current.session,
+							answer: cleanRemoteAnswer,
+							responder: {
+								kind: "remote-agent",
+								name: entry.id,
+								agentId: entry.id,
+								hostName: remoteRes.hostName,
+								grantId: entry.grantId,
+								...(remoteRes.agentMeta?.color ? { color: remoteRes.agentMeta.color } : {}),
+								...(remoteRes.agentMeta?.initials ? { initials: remoteRes.agentMeta.initials } : {}),
+								sandboxed: true,
+							},
+							trust: "untrusted",
+						})
+					: undefined;
 				const speakerKey = `guest:${entry.grantId}:${entry.id}`;
 				const chained = this.provider?.onRoomAgentReplied?.({
 					agent: current.agent,
 					session: current.session,
-					text: remoteRes.answer,
+					text: cleanRemoteAnswer,
 					speakerKey,
 					speakerName: `${entry.id} (${remoteRes.hostName}'s agent)`,
 					sourceTrust: "untrusted",
@@ -4351,11 +4361,18 @@ export class ShareManager {
 				if (Buffer.byteLength(rawAnswer, "utf8") > MAX_SHARE_AGENT_REPLY_BYTES) {
 					throw new PeerError("bad_request", `answer exceeds ${MAX_SHARE_AGENT_REPLY_BYTES} byte limit`);
 				}
+				if (silent(rawAnswer)) {
+					return { ok: true, taskId: 0, ts: Date.now(), silent: true };
+				}
+				const cleanedAnswer = stripGoalMarkers(rawAnswer).trim();
+				if (!cleanedAnswer) {
+					return { ok: true, taskId: 0, ts: Date.now(), silent: true };
+				}
 				const rate = this.rateLimiter.consume(current.id, DEFAULT_SHARE_MSG_RATE);
 				if (!rate.ok) {
 					throw new PeerError("rate_limited", "rate limit exceeded; try again later");
 				}
-				const answer = this.provider.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+				const answer = this.provider.redact ? this.provider.redact(cleanedAnswer) : cleanedAnswer;
 				const posted = this.provider.postRoomAgentTurn({
 					agent: current.agent,
 					session: current.session,
@@ -4525,7 +4542,8 @@ export class ShareManager {
 									fromPeer: hostNameOf(),
 								});
 								if ((!rawAnswer || silent(rawAnswer)) && turnArtifacts.length === 0) return;
-								const answer = rawAnswer && !silent(rawAnswer) ? (this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer) : "";
+								const cleanedAnswer = rawAnswer && !silent(rawAnswer) ? stripGoalMarkers(rawAnswer) : "";
+								const answer = cleanedAnswer ? (this.provider?.redact ? this.provider.redact(cleanedAnswer) : cleanedAnswer) : "";
 								const agentMeta = this.provider?.agentMeta?.(hostEntry.id) ?? { id: hostEntry.id };
 								this.provider?.postRoomAgentTurn?.({
 									agent: current.agent,

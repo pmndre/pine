@@ -111,7 +111,7 @@ import {
 	type ShareAgentMeta,
 	sniffShareMedia,
 } from "./shares.ts";
-import { silent } from "./silent.ts";
+import { silent, stripGoalMarkers } from "./silent.ts";
 import type { Bus } from "./store.ts";
 import type { ImageRef } from "./types.ts";
 import { errText, type Logger } from "./util.ts";
@@ -1079,7 +1079,8 @@ export class RemoteShareManager {
 					if (res.silent || silent(res.answer) || (isAmbient && !res.answer.trim())) {
 						return { silent: true, answer: "", agent: agentId, agentMeta };
 					}
-					const redacted = this.provider.redact ? this.provider.redact(res.answer) : res.answer;
+					const cleanAns = stripGoalMarkers(res.answer);
+					const redacted = this.provider.redact ? this.provider.redact(cleanAns) : cleanAns;
 					const answer = await this.uploadAnswerMedia(redacted, agentId, undefined, channel);
 					return { answer, agent: agentId, agentMeta };
 				} finally {
@@ -1668,7 +1669,7 @@ export class RemoteShareManager {
 			if (activeChannel.isClosed) {
 				activeChannel = await this.ensureChannel(rec);
 			}
-			const rawAns = silent(localRes.answer) ? "" : localRes.answer;
+			const rawAns = silent(localRes.answer) ? "" : stripGoalMarkers(localRes.answer);
 			const redacted = this.provider.redact ? this.provider.redact(rawAns) : rawAns;
 			const withWsMedia = await this.uploadAnswerMedia(redacted, localAgent, `room-${rec.id}`, activeChannel);
 			const answer = await this.uploadToolImages(withWsMedia, localRes.toolImages, activeChannel);
@@ -1880,13 +1881,13 @@ export class RemoteShareManager {
 				...(images.length ? { images } : {}),
 			});
 			const hasToolImages = Boolean(localRes.toolImages?.length);
-			if ((localRes.silent || !localRes.answer.trim()) && !hasToolImages) {
+			if ((localRes.silent || silent(localRes.answer) || !localRes.answer.trim()) && !hasToolImages) {
 				throw new PeerError("internal", `${localAgent} returned an empty reply`);
 			}
 			if (activeChannel.isClosed) {
 				activeChannel = await this.ensureChannel(rec);
 			}
-			const rawAns = silent(localRes.answer) ? "" : localRes.answer;
+			const rawAns = silent(localRes.answer) ? "" : stripGoalMarkers(localRes.answer);
 			const redacted = this.provider!.redact ? this.provider!.redact(rawAns) : rawAns;
 			const withWsMedia = await this.uploadAnswerMedia(redacted, localAgent, `room-${rec.id}`, activeChannel);
 			const answer = await this.uploadToolImages(withWsMedia, localRes.toolImages, activeChannel);
